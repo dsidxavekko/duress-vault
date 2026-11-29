@@ -1,0 +1,4 @@
+[bindings.dart]
+# Must equal the `name:` in dart/duress/pubspec.yaml: the generated code locates the native library
+# through the Native Assets id `package:<package_name>/uniffi:duress_ffi`.
+package_name = "duress"

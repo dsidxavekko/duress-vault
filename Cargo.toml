@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/duress-core", "crates/duress-ffi"]
+members = ["crates/duress-core", "crates/duress-ffi", "crates/duress-dart-gen"]
 
 [workspace.package]
 version = "0.1.0"

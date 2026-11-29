@@ -13,8 +13,10 @@
 | Шлях | Що там |
 | --- | --- |
 | `crates/duress-core` | Rust-ядро: формат, KDF, розблокування, panic, управління профілями, BIP-85 |
-| `crates/duress-ffi` | Прив'язки UniFFI (Kotlin, Swift, Python) |
-| `scripts/gen-bindings.sh` | Збирає `duress-ffi` і генерує прив'язки в `bindings/` (не в git) |
+| `crates/duress-ffi` | Прив'язки UniFFI (Kotlin, Swift, Python, Dart), UniFFI 0.31.2 |
+| `crates/duress-dart-gen` | Генератор Dart-прив'язок на uniffi-dart (закріплений коміт тегу `v0.2.1+v0.31.2`) |
+| `dart/duress` | Dart-пакет: `pubspec`, build hook для Native Assets, тести; згенерований код і бібліотека не в git |
+| `scripts/gen-bindings.sh` | Збирає `duress-ffi` і генерує прив'язки в `bindings/` та `dart/duress` (не в git) |
 | `tests/python` | Smoke-тест згенерованих Python-прив'язок |
 | `test-vectors/v1` | Тест-вектори формату для перевірки інших реалізацій (див. SPEC §11) |
 | `docs/SPEC.md` | Специфікація формату й алгоритму розблокування |
@@ -22,7 +24,12 @@
 | `reference/python` | Незалежна реалізація читача на чистому Python за SPEC (лише для тестів) |
 
 Байти, що перетинають межу FFI (`secret`, `settings`, ключі), на боці Kotlin/Swift/Python — звичайні копії
-й не затираються в пам'яті. Dart поки не підтримано: UniFFI не генерує його з коробки.
+й не затираються в пам'яті.
+
+Dart-прив'язки генерує [uniffi-dart](https://github.com/Uniffi-Dart/uniffi-dart) (MIT, статус «experimental»).
+Він прив'язаний до однієї версії uniffi-rs, тому `duress-ffi` закріплено на UniFFI `=0.31.2`; оновлювати обидва
+разом. Build hook зараз реєструє лише бібліотеку для хост-платформи — для Android/iOS потрібні зібрані під кожну
+ціль бібліотеки.
 
 ## Короткий приклад
 
@@ -50,6 +57,10 @@ cargo test
 
 ```bash
 scripts/gen-bindings.sh && python3 tests/python/test_bindings.py
+```
+
+```bash
+cd dart/duress && dart pub get && dart test
 ```
 
 Незалежна Python-реалізація проти тест-векторів і сумісність файлів у обидва боки:

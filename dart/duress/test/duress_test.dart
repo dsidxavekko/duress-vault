@@ -1,0 +1,110 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:duress/duress.dart';
+import 'package:test/test.dart';
+
+Uint8List b(String s) => Uint8List.fromList(utf8.encode(s));
+String s(Uint8List b) => utf8.decode(b);
+Profile prof(String secret) => Profile(secret: b(secret), settings: b('{}'));
+
+final fast = CreateConfig(kdf: KdfConfig(mCostKib: 64, tCost: 1, pCost: 1));
+final noDelay = VaultConfig(minUnlockMs: 0);
+
+/// Storage implemented in Dart and called back from Rust.
+class MemStorage implements VaultStorage {
+  Uint8List? data;
+  int stores = 0;
+
+  @override
+  Uint8List? load() => data;
+
+  @override
+  void store(Uint8List bytes) {
+    stores++;
+    data = Uint8List.fromList(bytes);
+  }
+}
+
+void main() {
+  late MemStorage st;
+  late Vault v;
+  late int decoy;
+
+  setUp(() {
+    st = MemStorage();
+    v = Vault.withStorage(storage: st, config: noDelay);
+    final admin = v.create(config: fast, primaryPin: b('482915'), profile: prof('real'));
+    decoy = admin.addDecoy(pin: b('1379'), profile: prof('decoy'));
+    admin.addPanic(pin: b('0000'), opens: decoy, alsoWipe: []);
+  });
+
+  String secretOf(String pin) => s(v.unlock(pin: b(pin)).profile().secret);
+
+  test('primary, decoy and wrong PIN', () {
+    expect(secretOf('482915'), 'real');
+    expect(secretOf('1379'), 'decoy');
+    expect(() => v.unlock(pin: b('9999')), throwsA(isA<InvalidPinDuressException>()));
+    expect(st.data!.length, vaultFileLen());
+  });
+
+  test('panic wipes the real profile and opens the decoy', () {
+    expect(secretOf('0000'), 'decoy');
+    expect(() => v.unlock(pin: b('482915')), throwsA(isA<InvalidPinDuressException>()));
+    expect(secretOf('1379'), 'decoy');
+  });
+
+  test('same number of writes for decoy and panic', () {
+    final before = st.stores;
+    v.unlock(pin: b('1379'));
+    final decoyWrites = st.stores - before;
+    final mid = st.stores;
+    v.unlock(pin: b('0000'));
+    expect(st.stores - mid, decoyWrites);
+  });
+
+  test('management only with the primary PIN', () {
+    expect(() => v.openAdmin(pin: b('1379')), throwsA(isA<InvalidPinDuressException>()));
+    final infos = v.openAdmin(pin: b('482915')).profiles();
+    expect(infos.map((i) => i.kind).toSet(), {ProfileKind.decoy, ProfileKind.panic});
+    expect(infos.firstWhere((i) => i.kind == ProfileKind.panic).opens, decoy);
+  });
+
+  test('session writes only its own profile', () {
+    v.unlock(pin: b('1379')).save(profile: prof('decoy-2'));
+    expect(secretOf('1379'), 'decoy-2');
+    expect(secretOf('482915'), 'real');
+    expect(v.unlock(pin: b('1379')).blobName(logical: 'bdk.sqlite').length, 32);
+  });
+
+  test('device secret binds the file; bad input is rejected', () {
+    final dir = Directory.systemTemp.createTempSync('duress');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final path = '${dir.path}/c7';
+    final secret = Uint8List(32)..fillRange(0, 32, 7);
+    Vault.withFile(path: path, config: VaultConfig(deviceSecret: secret, minUnlockMs: 0))
+        .create(config: fast, primaryPin: b('1'), profile: prof('x'));
+    expect(
+      () => Vault.withFile(path: path, config: noDelay).unlock(pin: b('1')),
+      throwsA(isA<CorruptDuressException>()),
+    );
+    expect(
+      () => Vault.withFile(path: path, config: VaultConfig(deviceSecret: Uint8List(5))),
+      throwsA(isA<InvalidArgumentDuressException>()),
+    );
+  });
+
+  test('minimum unlock time', () {
+    final slow = Vault.withStorage(storage: MemStorage(), config: VaultConfig(minUnlockMs: 100));
+    slow.create(config: fast, primaryPin: b('1'), profile: prof('x'));
+    final sw = Stopwatch()..start();
+    expect(() => slow.unlock(pin: b('2')), throwsA(isA<InvalidPinDuressException>()));
+    expect(sw.elapsedMilliseconds, greaterThanOrEqualTo(100));
+  });
+
+  test('BIP-85', () {
+    expect(coldcardDecoyIndex(words: 24, n: 1), 1001);
+    expect(bip85MnemonicFromSeed(seed: Uint8List(64), words: 12, index: 0).split(' ').length, 12);
+  });
+}
