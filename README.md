@@ -18,6 +18,8 @@
 | `tests/python` | Smoke-тест згенерованих Python-прив'язок |
 | `test-vectors/v1` | Тест-вектори формату для перевірки інших реалізацій (див. SPEC §11) |
 | `docs/SPEC.md` | Специфікація формату й алгоритму розблокування |
+| `docs/INTEGRATION.md` | Чекліст інтеграції в гаманець: секрет пристрою, метадані ОС, UI, бекапи |
+| `reference/python` | Незалежна реалізація читача на чистому Python за SPEC (лише для тестів) |
 
 Байти, що перетинають межу FFI (`secret`, `settings`, ключі), на боці Kotlin/Swift/Python — звичайні копії
 й не затираються в пам'яті. Dart поки не підтримано: UniFFI не генерує його з коробки.
@@ -48,6 +50,16 @@ cargo test
 
 ```bash
 scripts/gen-bindings.sh && python3 tests/python/test_bindings.py
+```
+
+Незалежна Python-реалізація проти тест-векторів і сумісність файлів у обидва боки:
+
+```bash
+python3 -I reference/python/check_vectors.py
+```
+
+```bash
+python3 tests/python/test_interop.py
 ```
 
 Перевірка генерації тест-векторів і їх повторна генерація:

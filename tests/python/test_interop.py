@@ -1,0 +1,60 @@
+"""Interop between the independent Python reference (reference/python) and the Rust implementation
+(via generated bindings). Run: scripts/gen-bindings.sh && python3 tests/python/test_interop.py"""
+import json
+import os
+import sys
+import unittest
+
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
+sys.path.insert(0, os.path.join(ROOT, "reference", "python"))
+sys.path.insert(0, os.path.join(ROOT, "bindings", "python"))
+import duress_ffi as d  # noqa: E402
+import duress_ref as ref  # noqa: E402
+
+
+class Mem(d.VaultStorage):
+    def __init__(self, b=None):
+        self.b = b
+
+    def load(self):
+        return self.b
+
+    def store(self, b):
+        self.b = bytes(b)
+
+
+FAST = d.CreateConfig(kdf=d.KdfConfig(m_cost_kib=64, t_cost=1, p_cost=1), max_attempts=0)
+
+
+class Interop(unittest.TestCase):
+    def test_rust_reads_files_rewritten_by_reference(self):
+        v = json.load(open(os.path.join(ROOT, "test-vectors", "v1", "02-decoy-and-panic.json")))
+        ds = bytes.fromhex(v["device_secret"])
+        py = ref.Vault(bytes.fromhex(v["file"]), ds)
+        self.assertEqual(py.unlock(b"1379")["secret"], b"decoy secret")
+        self.assertEqual(py.unlock(b"0000")["secret"], b"decoy secret")  # panic performed by the reference
+        rust = d.Vault.with_storage(Mem(py.file), d.VaultConfig(device_secret=ds, min_unlock_ms=0))
+        self.assertEqual(bytes(rust.unlock(b"1379").profile().secret), b"decoy secret")
+        with self.assertRaises(d.DuressError.InvalidPin):
+            rust.unlock(b"482915")
+
+    def test_reference_reads_fresh_rust_vault(self):
+        st = Mem()
+        ds = os.urandom(32)
+        rust = d.Vault.with_storage(st, d.VaultConfig(device_secret=ds, min_unlock_ms=0))
+        admin = rust.create(FAST, b"2580", d.Profile(secret=b"real", settings=b"s"))
+        decoy = admin.add_decoy(b"1111", d.Profile(secret=b"decoy", settings=b""))
+        admin.add_panic(b"9999", decoy, [])
+        py = ref.Vault(st.b, ds)
+        self.assertEqual(py.unlock(b"2580")["secret"], b"real")
+        with self.assertRaises(ref.InvalidPin):
+            py.unlock(b"0000")
+        self.assertEqual(py.unlock(b"9999")["secret"], b"decoy")
+        with self.assertRaises(ref.InvalidPin):
+            py.unlock(b"2580")
+        with self.assertRaises(ref.Corrupt):
+            ref.Vault(st.b, os.urandom(32)).unlock(b"2580")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
