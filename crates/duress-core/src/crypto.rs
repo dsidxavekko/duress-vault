@@ -1,0 +1,92 @@
+//! Thin wrappers over the standard primitives: Argon2id, HKDF-SHA256, HMAC-SHA256, XChaCha20-Poly1305.
+
+use argon2::{Algorithm, Argon2, Params, Version};
+use chacha20poly1305::aead::{Aead, Payload};
+use chacha20poly1305::{KeyInit, XChaCha20Poly1305, XNonce};
+use hkdf::Hkdf;
+use hmac::{Hmac, Mac};
+use rand_core::{OsRng, RngCore};
+use sha2::Sha256;
+use zeroize::Zeroizing;
+
+use crate::error::{Error, Result};
+use crate::format::{KdfParams, NONCE_LEN};
+
+pub type Key = Zeroizing<[u8; 32]>;
+
+pub fn random_bytes(buf: &mut [u8]) {
+    OsRng.fill_bytes(buf);
+}
+
+pub fn random_key() -> Key {
+    let mut k = Zeroizing::new([0u8; 32]);
+    random_bytes(k.as_mut());
+    k
+}
+
+/// Uniform random index in `0..n` (rejection sampling).
+pub fn random_index(n: usize) -> usize {
+    assert!(n > 0 && n <= 256);
+    let limit = 256 - (256 % n);
+    loop {
+        let mut b = [0u8; 1];
+        random_bytes(&mut b);
+        if (b[0] as usize) < limit {
+            return b[0] as usize % n;
+        }
+    }
+}
+
+pub fn hkdf32(ikm: &[u8], salt: Option<&[u8]>, info: &[u8]) -> Key {
+    let hk = Hkdf::<Sha256>::new(salt, ikm);
+    let mut out = Zeroizing::new([0u8; 32]);
+    hk.expand(info, out.as_mut()).expect("32 bytes is a valid HKDF length");
+    out
+}
+
+pub fn hmac_sha256(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
+    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key).expect("HMAC accepts any key length");
+    for p in parts {
+        mac.update(p);
+    }
+    mac.finalize().into_bytes().into()
+}
+
+/// One Argon2id evaluation: PIN → 32-byte PIN key.
+pub fn argon2id(pin: &[u8], salt: &[u8], kdf: &KdfParams, secret: Option<&[u8]>) -> Result<Key> {
+    let params = Params::new(kdf.m_cost_kib, kdf.t_cost, kdf.p_cost, Some(32)).map_err(|_| Error::Kdf)?;
+    let argon = match secret {
+        Some(s) => Argon2::new_with_secret(s, Algorithm::Argon2id, Version::V0x13, params).map_err(|_| Error::Kdf)?,
+        None => Argon2::new(Algorithm::Argon2id, Version::V0x13, params),
+    };
+    let mut out = Zeroizing::new([0u8; 32]);
+    argon.hash_password_into(pin, salt, out.as_mut()).map_err(|_| Error::Kdf)?;
+    Ok(out)
+}
+
+/// Encrypts `plaintext` with a fresh random nonce. Output: `nonce || ciphertext || tag`.
+pub fn seal(key: &[u8; 32], aad: &[u8], plaintext: &[u8]) -> Vec<u8> {
+    let cipher = XChaCha20Poly1305::new(key.into());
+    let mut nonce = [0u8; NONCE_LEN];
+    random_bytes(&mut nonce);
+    let ct = cipher
+        .encrypt(XNonce::from_slice(&nonce), Payload { msg: plaintext, aad })
+        .expect("XChaCha20-Poly1305 encryption cannot fail for bounded input");
+    let mut out = Vec::with_capacity(NONCE_LEN + ct.len());
+    out.extend_from_slice(&nonce);
+    out.extend_from_slice(&ct);
+    out
+}
+
+/// Opens `nonce || ciphertext || tag`. Returns `None` on any authentication failure.
+pub fn open(key: &[u8; 32], aad: &[u8], data: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
+    if data.len() < NONCE_LEN {
+        return None;
+    }
+    let cipher = XChaCha20Poly1305::new(key.into());
+    let (nonce, ct) = data.split_at(NONCE_LEN);
+    cipher
+        .decrypt(XNonce::from_slice(nonce), Payload { msg: ct, aad })
+        .ok()
+        .map(Zeroizing::new)
+}

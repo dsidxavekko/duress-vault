@@ -1,0 +1,583 @@
+//! Unlock, sessions and profile management (see `docs/SPEC.md`, sections 5–7).
+
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use zeroize::Zeroizing;
+
+use crate::crypto::{self, Key};
+use crate::error::{Error, Result};
+use crate::format::{
+    check_profile_size, DirEntry, KdfParams, SlotContent, SlotKind, StoredProfile, VaultFile, FILE_LEN,
+    SLOT_COUNT, VERSION,
+};
+use crate::storage::Storage;
+
+const SLOT_KEY_INFO: &[u8] = b"duress/v1/slot-key";
+const OUTER_SALT: &[u8] = b"duress/v1/outer";
+const OUTER_INFO: &[u8] = b"outer-key";
+const KDF_SALT: &[u8] = b"duress/v1/kdf";
+const KDF_INFO: &[u8] = b"kdf-secret";
+const BLOB_NAME_LABEL: &[u8] = b"duress/v1/blob-name";
+const BLOB_KEY_INFO: &[u8] = b"duress/v1/blob-key";
+
+/// Data the user sees after unlocking. Same shape for the real profile and for decoys.
+#[derive(Clone)]
+pub struct Profile {
+    /// Any wallet secret: BIP-39 entropy or phrase, Monero seed, Zcash keys…
+    pub secret: Zeroizing<Vec<u8>>,
+    /// Opaque app settings. Give decoys full settings of their own (R7).
+    pub settings: Zeroizing<Vec<u8>>,
+}
+
+impl Profile {
+    pub fn new(secret: impl Into<Vec<u8>>, settings: impl Into<Vec<u8>>) -> Self {
+        Self { secret: Zeroizing::new(secret.into()), settings: Zeroizing::new(settings.into()) }
+    }
+}
+
+/// Runtime options; not stored in the vault file.
+#[derive(Clone)]
+pub struct VaultOptions {
+    /// 32 bytes from hardware-backed storage (Android Keystore/StrongBox, iOS Secure Enclave).
+    /// Without it a copied file can be brute-forced offline (R13).
+    pub device_secret: Option<[u8; 32]>,
+    /// Every unlock attempt — success, decoy, panic or failure — takes at least this long (R11).
+    pub min_unlock_duration: Duration,
+}
+
+impl Default for VaultOptions {
+    fn default() -> Self {
+        Self { device_secret: None, min_unlock_duration: Duration::from_millis(750) }
+    }
+}
+
+/// Parameters fixed when the vault is created.
+#[derive(Clone, Copy, Debug)]
+pub struct CreateOptions {
+    pub kdf: KdfParams,
+    /// Consecutive failed attempts after which every slot is wiped. `0` disables auto-wipe.
+    pub max_attempts: u32,
+}
+
+impl Default for CreateOptions {
+    fn default() -> Self {
+        Self { kdf: KdfParams::default(), max_attempts: 0 }
+    }
+}
+
+/// Opaque handle to a non-primary profile, valid for one [`Admin`] view of the vault.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ProfileId(u8);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProfileKind {
+    Decoy,
+    Panic,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProfileInfo {
+    pub id: ProfileId,
+    pub kind: ProfileKind,
+    /// For a panic PIN: the decoy it opens.
+    pub opens: Option<ProfileId>,
+}
+
+/// Which PIN [`Admin::change_pin`] replaces.
+#[derive(Clone, Copy, Debug)]
+pub enum PinTarget {
+    Primary,
+    Profile(ProfileId),
+}
+
+struct Shared {
+    storage: Box<dyn Storage>,
+    outer_key: Key,
+    kdf_secret: Option<Key>,
+    min_unlock: Duration,
+    lock: Mutex<()>,
+}
+
+impl Shared {
+    fn guard(&self) -> MutexGuard<'_, ()> {
+        self.lock.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn load(&self) -> Result<VaultFile> {
+        let bytes = self.storage.load()?.ok_or(Error::NotInitialized)?;
+        if bytes.len() != FILE_LEN || bytes[0] != VERSION {
+            return Err(Error::Corrupt);
+        }
+        let inner = crypto::open(&self.outer_key, &[VERSION], &bytes[1..]).ok_or(Error::Corrupt)?;
+        VaultFile::parse(&inner)
+    }
+
+    fn store(&self, file: &VaultFile) -> Result<()> {
+        let inner = Zeroizing::new(file.to_bytes());
+        let mut out = Vec::with_capacity(FILE_LEN);
+        out.push(VERSION);
+        out.extend_from_slice(&crypto::seal(&self.outer_key, &[VERSION], &inner));
+        debug_assert_eq!(out.len(), FILE_LEN);
+        self.storage.store(&out)?;
+        Ok(())
+    }
+
+    fn slot_key(&self, pin: &[u8], file: &VaultFile) -> Result<Key> {
+        if pin.is_empty() {
+            return Err(Error::InvalidArgument("PIN must not be empty"));
+        }
+        let k = crypto::argon2id(pin, &file.header.salt, &file.header.kdf, self.kdf_secret.as_ref().map(|s| &s[..]))?;
+        Ok(crypto::hkdf32(k.as_ref(), None, SLOT_KEY_INFO))
+    }
+
+    /// One unlock attempt (SPEC §5, steps 1–7).
+    fn attempt(&self, pin: &[u8]) -> Result<Opened> {
+        let _g = self.guard();
+        let mut file = self.load()?;
+
+        // Step 2: count the attempt durably before doing any PIN work.
+        file.header.failed_attempts = file.header.failed_attempts.saturating_add(1);
+        self.store(&file)?;
+
+        // Steps 3–4: one KDF, then every slot in fixed order without early exit.
+        let key = self.slot_key(pin, &file)?;
+        let mut matched: Option<(usize, Zeroizing<Vec<u8>>)> = None;
+        for i in 0..SLOT_COUNT {
+            let pt = file.try_open(i, &key);
+            if matched.is_none() {
+                matched = pt.map(|p| (i, p));
+            }
+        }
+
+        let Some((index, pt)) = matched else {
+            let h = &file.header;
+            if h.max_attempts > 0 && h.failed_attempts >= h.max_attempts {
+                for i in 0..SLOT_COUNT {
+                    file.randomize_slot(i);
+                }
+                self.store(&file)?;
+            }
+            return Err(Error::InvalidPin);
+        };
+
+        let content = SlotContent::decode(&pt)?;
+        let opened = match content {
+            SlotContent::Primary { profile, dir } => {
+                file.header.failed_attempts = 0;
+                file.write_plaintext(index, &key, &pt);
+                Opened { index: index as u8, key, profile, dir: Some(dir) }
+            }
+            SlotContent::Decoy { profile } => {
+                file.header.failed_attempts -= 1;
+                file.write_plaintext(index, &key, &pt);
+                Opened { index: index as u8, key, profile, dir: None }
+            }
+            SlotContent::Panic { decoy_index, decoy_key, wipe } => {
+                file.header.failed_attempts -= 1;
+                let d = decoy_index as usize;
+                for &w in &wipe {
+                    let w = w as usize;
+                    if w != index && w != d {
+                        file.randomize_slot(w);
+                    }
+                }
+                let decoy = file.try_open(d, &decoy_key);
+                let profile = match decoy.as_ref().map(|pt| SlotContent::decode(pt)) {
+                    Some(Ok(SlotContent::Decoy { profile })) => profile,
+                    _ => {
+                        // Never leave the real profile behind because the decoy is broken.
+                        self.store(&file)?;
+                        return Err(Error::Corrupt);
+                    }
+                };
+                file.write_plaintext(d, &decoy_key, decoy.as_ref().unwrap());
+                Opened { index: decoy_index, key: decoy_key, profile, dir: None }
+            }
+        };
+
+        // Step 7: a single atomic write for every outcome.
+        self.store(&file)?;
+        Ok(opened)
+    }
+}
+
+struct Opened {
+    index: u8,
+    key: Key,
+    profile: StoredProfile,
+    /// `Some` only for the primary profile. Never exposed through [`Session`].
+    dir: Option<Vec<DirEntry>>,
+}
+
+/// Entry point. Cheap to clone; clones share the same storage and lock.
+#[derive(Clone)]
+pub struct Vault {
+    shared: Arc<Shared>,
+}
+
+impl Vault {
+    pub fn new(storage: impl Storage + 'static, options: VaultOptions) -> Self {
+        let ikm = options.device_secret.unwrap_or([0u8; 32]);
+        let outer_key = crypto::hkdf32(&ikm, Some(OUTER_SALT), OUTER_INFO);
+        let kdf_secret = options.device_secret.map(|d| crypto::hkdf32(&d, Some(KDF_SALT), KDF_INFO));
+        Self {
+            shared: Arc::new(Shared {
+                storage: Box::new(storage),
+                outer_key,
+                kdf_secret,
+                min_unlock: options.min_unlock_duration,
+                lock: Mutex::new(()),
+            }),
+        }
+    }
+
+    /// Whether a vault file exists. Says nothing about how many profiles it holds.
+    pub fn is_initialized(&self) -> Result<bool> {
+        Ok(self.shared.storage.load()?.is_some())
+    }
+
+    /// Creates a new vault holding only the real profile. Add decoys and panic PINs via the returned [`Admin`].
+    pub fn create(&self, options: CreateOptions, primary_pin: &[u8], profile: Profile) -> Result<Admin> {
+        options.kdf.validate()?;
+        check_profile_size(profile.secret.len(), profile.settings.len())?;
+        let _g = self.shared.guard();
+        if self.shared.storage.load()?.is_some() {
+            return Err(Error::AlreadyInitialized);
+        }
+        let mut salt = [0u8; 32];
+        crypto::random_bytes(&mut salt);
+        let mut file = VaultFile {
+            header: crate::format::Header { kdf: options.kdf, max_attempts: options.max_attempts, failed_attempts: 0, salt },
+            slots: vec![vec![0u8; crate::format::SLOT_LEN]; SLOT_COUNT],
+        };
+        for i in 0..SLOT_COUNT {
+            file.randomize_slot(i);
+        }
+        let key = self.shared.slot_key(primary_pin, &file)?;
+        let index = crypto::random_index(SLOT_COUNT);
+        let profile = StoredProfile { storage_key: crypto::random_key(), secret: profile.secret, settings: profile.settings };
+        file.write_slot(index, &key, &SlotContent::Primary { profile: profile.clone(), dir: Vec::new() })?;
+        self.shared.store(&file)?;
+        Ok(Admin { session: Session { shared: self.shared.clone(), index: index as u8, key, profile } })
+    }
+
+    /// Unlocks whichever profile `pin` belongs to. The returned session does not reveal which kind it is.
+    ///
+    /// A panic PIN wipes its targets and returns the decoy session it points to.
+    pub fn unlock(&self, pin: &[u8]) -> Result<Session> {
+        self.padded(|| self.shared.attempt(pin)).map(|o| self.session(o))
+    }
+
+    /// Opens profile management. Succeeds only for the primary PIN; any other PIN behaves exactly like
+    /// [`Vault::unlock`] (a panic PIN still wipes) and then returns [`Error::InvalidPin`].
+    pub fn open_admin(&self, pin: &[u8]) -> Result<Admin> {
+        let opened = self.padded(|| self.shared.attempt(pin))?;
+        if opened.dir.is_none() {
+            return Err(Error::InvalidPin);
+        }
+        Ok(Admin { session: self.session(opened) })
+    }
+
+    fn session(&self, o: Opened) -> Session {
+        Session { shared: self.shared.clone(), index: o.index, key: o.key, profile: o.profile }
+    }
+
+    fn padded<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
+        let start = Instant::now();
+        let r = f();
+        if let Some(rest) = self.shared.min_unlock.checked_sub(start.elapsed()) {
+            std::thread::sleep(rest);
+        }
+        r
+    }
+}
+
+/// An unlocked profile. Writes go only to this profile's own slot (R8).
+pub struct Session {
+    shared: Arc<Shared>,
+    index: u8,
+    key: Key,
+    profile: StoredProfile,
+}
+
+impl Session {
+    pub fn secret(&self) -> &[u8] {
+        &self.profile.secret
+    }
+
+    pub fn settings(&self) -> &[u8] {
+        &self.profile.settings
+    }
+
+    pub fn profile(&self) -> Profile {
+        Profile { secret: self.profile.secret.clone(), settings: self.profile.settings.clone() }
+    }
+
+    /// Random per-profile key. Destroyed together with the slot, which crypto-shreds anything
+    /// encrypted under it.
+    pub fn storage_key(&self) -> &[u8; 32] {
+        &self.profile.storage_key
+    }
+
+    /// Key for encrypting SDK files (wallet databases etc.) of this profile (R10).
+    pub fn blob_key(&self) -> Zeroizing<[u8; 32]> {
+        crypto::hkdf32(self.profile.storage_key.as_ref(), None, BLOB_KEY_INFO)
+    }
+
+    /// Neutral, profile-specific file name for a logical name such as `"bdk.sqlite"` (R10).
+    pub fn blob_name(&self, logical: &str) -> String {
+        let mac = crypto::hmac_sha256(self.profile.storage_key.as_ref(), &[BLOB_NAME_LABEL, logical.as_bytes()]);
+        mac[..16].iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// Replaces this profile's secret and settings.
+    pub fn save(&mut self, profile: Profile) -> Result<()> {
+        check_profile_size(profile.secret.len(), profile.settings.len())?;
+        let new = StoredProfile { storage_key: self.profile.storage_key.clone(), secret: profile.secret, settings: profile.settings };
+        let _g = self.shared.guard();
+        let mut file = self.shared.load()?;
+        let i = self.index as usize;
+        let content = match file.read_slot(i, &self.key)? {
+            SlotContent::Primary { dir, .. } => SlotContent::Primary { profile: new.clone(), dir },
+            SlotContent::Decoy { .. } => SlotContent::Decoy { profile: new.clone() },
+            SlotContent::Panic { .. } => return Err(Error::Corrupt),
+        };
+        file.write_slot(i, &self.key, &content)?;
+        self.shared.store(&file)?;
+        self.profile = new;
+        Ok(())
+    }
+
+    pub fn set_settings(&mut self, settings: impl Into<Vec<u8>>) -> Result<()> {
+        let mut p = self.profile();
+        p.settings = Zeroizing::new(settings.into());
+        self.save(p)
+    }
+}
+
+/// Management of decoys and panic PINs. Only obtainable with the primary PIN.
+pub struct Admin {
+    session: Session,
+}
+
+impl Admin {
+    /// The primary profile's session.
+    pub fn session(&self) -> &Session {
+        &self.session
+    }
+
+    pub fn session_mut(&mut self) -> &mut Session {
+        &mut self.session
+    }
+
+    pub fn into_session(self) -> Session {
+        self.session
+    }
+
+    pub fn profiles(&self) -> Result<Vec<ProfileInfo>> {
+        let _g = self.session.shared.guard();
+        let file = self.session.shared.load()?;
+        let (_, dir) = self.primary(&file)?;
+        dir.iter()
+            .map(|e| {
+                let (kind, opens) = match e.kind {
+                    SlotKind::Decoy => (ProfileKind::Decoy, None),
+                    _ => match file.read_slot(e.index as usize, &e.key)? {
+                        SlotContent::Panic { decoy_index, .. } => (ProfileKind::Panic, Some(ProfileId(decoy_index))),
+                        _ => return Err(Error::Corrupt),
+                    },
+                };
+                Ok(ProfileInfo { id: ProfileId(e.index), kind, opens })
+            })
+            .collect()
+    }
+
+    /// Adds a decoy profile opened by `pin`.
+    pub fn add_decoy(&mut self, pin: &[u8], profile: Profile) -> Result<ProfileId> {
+        check_profile_size(profile.secret.len(), profile.settings.len())?;
+        let key = self.new_pin_key(pin)?;
+        self.mutate(|file, dir, primary| {
+            ensure_pin_free(file, &key)?;
+            let index = free_slot(dir, primary)?;
+            let profile = StoredProfile { storage_key: crypto::random_key(), secret: profile.secret, settings: profile.settings };
+            file.write_slot(index as usize, &key, &SlotContent::Decoy { profile })?;
+            dir.push(DirEntry { index, kind: SlotKind::Decoy, key });
+            Ok(ProfileId(index))
+        })
+    }
+
+    /// Adds a panic PIN: wipes the real profile (plus `also_wipe`) and opens the decoy `opens`.
+    pub fn add_panic(&mut self, pin: &[u8], opens: ProfileId, also_wipe: &[ProfileId]) -> Result<ProfileId> {
+        let key = self.new_pin_key(pin)?;
+        self.mutate(|file, dir, primary| {
+            ensure_pin_free(file, &key)?;
+            let decoy = find(dir, opens)?;
+            if decoy.kind != SlotKind::Decoy {
+                return Err(Error::InvalidArgument("a panic PIN must open a decoy"));
+            }
+            let decoy_key = decoy.key.clone();
+            let mut wipe = vec![primary];
+            for id in also_wipe {
+                find(dir, *id)?;
+                if *id == opens {
+                    return Err(Error::InvalidArgument("a panic PIN cannot wipe the decoy it opens"));
+                }
+                if !wipe.contains(&id.0) {
+                    wipe.push(id.0);
+                }
+            }
+            let index = free_slot(dir, primary)?;
+            file.write_slot(index as usize, &key, &SlotContent::Panic { decoy_index: opens.0, decoy_key, wipe })?;
+            dir.push(DirEntry { index, kind: SlotKind::Panic, key });
+            Ok(ProfileId(index))
+        })
+    }
+
+    pub fn read_decoy(&self, id: ProfileId) -> Result<Profile> {
+        let _g = self.session.shared.guard();
+        let file = self.session.shared.load()?;
+        let (_, dir) = self.primary(&file)?;
+        let e = find(&dir, id)?;
+        match file.read_slot(e.index as usize, &e.key)? {
+            SlotContent::Decoy { profile } => Ok(Profile { secret: profile.secret, settings: profile.settings }),
+            _ => Err(Error::InvalidArgument("not a decoy")),
+        }
+    }
+
+    pub fn update_decoy(&mut self, id: ProfileId, profile: Profile) -> Result<()> {
+        check_profile_size(profile.secret.len(), profile.settings.len())?;
+        self.mutate(|file, dir, _| {
+            let e = find(dir, id)?;
+            let i = e.index as usize;
+            let SlotContent::Decoy { profile: old } = file.read_slot(i, &e.key)? else {
+                return Err(Error::InvalidArgument("not a decoy"));
+            };
+            let new = StoredProfile { storage_key: old.storage_key, secret: profile.secret, settings: profile.settings };
+            file.write_slot(i, &e.key, &SlotContent::Decoy { profile: new })
+        })
+    }
+
+    /// Removes a decoy or panic PIN. A decoy still opened by a panic PIN cannot be removed.
+    pub fn remove(&mut self, id: ProfileId) -> Result<()> {
+        self.mutate(|file, dir, _| {
+            let pos = dir.iter().position(|e| e.index == id.0).ok_or(Error::UnknownProfile)?;
+            for e in dir.iter().filter(|e| e.kind == SlotKind::Panic && e.index != id.0) {
+                let i = e.index as usize;
+                let SlotContent::Panic { decoy_index, decoy_key, mut wipe } = file.read_slot(i, &e.key)? else {
+                    return Err(Error::Corrupt);
+                };
+                if decoy_index == id.0 {
+                    return Err(Error::InUse);
+                }
+                // A freed slot may be reused later; a stale wipe target would destroy the new profile.
+                if wipe.contains(&id.0) {
+                    wipe.retain(|w| *w != id.0);
+                    file.write_slot(i, &e.key, &SlotContent::Panic { decoy_index, decoy_key, wipe })?;
+                }
+            }
+            file.randomize_slot(id.0 as usize);
+            dir.remove(pos);
+            Ok(())
+        })
+    }
+
+    pub fn change_pin(&mut self, target: PinTarget, new_pin: &[u8]) -> Result<()> {
+        let key = self.new_pin_key(new_pin)?;
+        match target {
+            PinTarget::Primary => {
+                let shared = self.session.shared.clone();
+                let _g = shared.guard();
+                let mut file = shared.load()?;
+                ensure_pin_free(&file, &key)?;
+                let i = self.session.index as usize;
+                let content = file.read_slot(i, &self.session.key)?;
+                if content.kind() != SlotKind::Primary {
+                    return Err(Error::Corrupt);
+                }
+                file.write_slot(i, &key, &content)?;
+                shared.store(&file)?;
+                self.session.key = key;
+                Ok(())
+            }
+            PinTarget::Profile(id) => self.mutate(|file, dir, _| {
+                ensure_pin_free(file, &key)?;
+                let pos = dir.iter().position(|e| e.index == id.0).ok_or(Error::UnknownProfile)?;
+                let old_key = dir[pos].key.clone();
+                let content = file.read_slot(id.0 as usize, &old_key)?;
+                if content.kind() == SlotKind::Decoy {
+                    // Panic PINs carry the decoy's key; re-point them.
+                    for e in dir.iter().filter(|e| e.kind == SlotKind::Panic) {
+                        let i = e.index as usize;
+                        if let SlotContent::Panic { decoy_index, wipe, .. } = file.read_slot(i, &e.key)? {
+                            if decoy_index == id.0 {
+                                let c = SlotContent::Panic { decoy_index, decoy_key: key.clone(), wipe };
+                                file.write_slot(i, &e.key, &c)?;
+                            }
+                        }
+                    }
+                }
+                file.write_slot(id.0 as usize, &key, &content)?;
+                dir[pos].key = key;
+                Ok(())
+            }),
+        }
+    }
+
+    /// Changes the auto-wipe threshold (`0` disables it).
+    pub fn set_max_attempts(&mut self, max_attempts: u32) -> Result<()> {
+        self.mutate(|file, _, _| {
+            file.header.max_attempts = max_attempts;
+            Ok(())
+        })
+    }
+
+    fn primary(&self, file: &VaultFile) -> Result<(StoredProfile, Vec<DirEntry>)> {
+        match file.read_slot(self.session.index as usize, &self.session.key)? {
+            SlotContent::Primary { profile, dir } => Ok((profile, dir)),
+            _ => Err(Error::Corrupt),
+        }
+    }
+
+    /// Argon2id for a new PIN, done outside the lock.
+    fn new_pin_key(&self, pin: &[u8]) -> Result<Key> {
+        let file = {
+            let _g = self.session.shared.guard();
+            self.session.shared.load()?
+        };
+        self.session.shared.slot_key(pin, &file)
+    }
+
+    /// Load → verify primary → apply `f` → re-encrypt primary with its directory → one atomic write.
+    fn mutate<R>(&mut self, f: impl FnOnce(&mut VaultFile, &mut Vec<DirEntry>, u8) -> Result<R>) -> Result<R> {
+        let shared = self.session.shared.clone();
+        let _g = shared.guard();
+        let mut file = shared.load()?;
+        let (profile, mut dir) = self.primary(&file)?;
+        let primary = self.session.index;
+        let r = f(&mut file, &mut dir, primary)?;
+        file.write_slot(primary as usize, &self.session.key, &SlotContent::Primary { profile, dir })?;
+        shared.store(&file)?;
+        Ok(r)
+    }
+}
+
+fn find(dir: &[DirEntry], id: ProfileId) -> Result<&DirEntry> {
+    dir.iter().find(|e| e.index == id.0).ok_or(Error::UnknownProfile)
+}
+
+fn free_slot(dir: &[DirEntry], primary: u8) -> Result<u8> {
+    let free: Vec<u8> = (0..SLOT_COUNT as u8).filter(|i| *i != primary && dir.iter().all(|e| e.index != *i)).collect();
+    if free.is_empty() {
+        return Err(Error::NoFreeSlot);
+    }
+    Ok(free[crypto::random_index(free.len())])
+}
+
+fn ensure_pin_free(file: &VaultFile, key: &[u8; 32]) -> Result<()> {
+    if file.any_opens(key) {
+        Err(Error::PinInUse)
+    } else {
+        Ok(())
+    }
+}

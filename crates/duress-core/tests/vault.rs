@@ -1,0 +1,380 @@
+use std::io;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use duress_core::*;
+
+const PRIMARY: &[u8] = b"482915";
+const DECOY: &[u8] = b"1379";
+const PANIC: &[u8] = b"0000";
+
+fn fast() -> CreateOptions {
+    CreateOptions { kdf: KdfParams { m_cost_kib: 64, t_cost: 1, p_cost: 1 }, max_attempts: 0 }
+}
+
+fn opts() -> VaultOptions {
+    VaultOptions { device_secret: None, min_unlock_duration: Duration::ZERO }
+}
+
+/// Memory storage that counts writes, to check the I/O pattern.
+#[derive(Default)]
+struct Counting {
+    inner: MemoryStorage,
+    stores: AtomicUsize,
+}
+
+impl Storage for Counting {
+    fn load(&self) -> io::Result<Option<Vec<u8>>> {
+        self.inner.load()
+    }
+    fn store(&self, b: &[u8]) -> io::Result<()> {
+        self.stores.fetch_add(1, Ordering::SeqCst);
+        self.inner.store(b)
+    }
+}
+
+fn p(secret: &str) -> Profile {
+    Profile::new(secret.as_bytes().to_vec(), format!("settings:{secret}").into_bytes())
+}
+
+/// Vault with primary, one decoy and a panic PIN opening that decoy.
+fn setup() -> (Vault, Arc<Counting>, ProfileId) {
+    let st = Arc::new(Counting::default());
+    let v = Vault::new(st.clone(), opts());
+    let mut admin = v.create(fast(), PRIMARY, p("real")).unwrap();
+    let d = admin.add_decoy(DECOY, p("decoy")).unwrap();
+    admin.add_panic(PANIC, d, &[]).unwrap();
+    (v, st, d)
+}
+
+fn secret(v: &Vault, pin: &[u8]) -> Result<String> {
+    v.unlock(pin).map(|s| String::from_utf8(s.secret().to_vec()).unwrap())
+}
+
+#[test]
+fn primary_decoy_and_wrong_pin() {
+    let (v, _, _) = setup();
+    assert_eq!(secret(&v, PRIMARY).unwrap(), "real");
+    assert_eq!(secret(&v, DECOY).unwrap(), "decoy");
+    assert_eq!(v.unlock(PRIMARY).unwrap().settings(), b"settings:real");
+    assert!(matches!(v.unlock(b"9999"), Err(Error::InvalidPin)));
+    assert!(matches!(v.unlock(b""), Err(Error::InvalidArgument(_))));
+}
+
+#[test]
+fn only_primary_opens_admin() {
+    let (v, _, _) = setup();
+    assert!(v.open_admin(PRIMARY).is_ok());
+    assert!(matches!(v.open_admin(DECOY), Err(Error::InvalidPin)));
+    assert!(matches!(v.open_admin(b"9999"), Err(Error::InvalidPin)));
+}
+
+#[test]
+fn panic_wipes_real_and_opens_decoy() {
+    let (v, _, _) = setup();
+    assert_eq!(secret(&v, PANIC).unwrap(), "decoy");
+    assert!(matches!(v.unlock(PRIMARY), Err(Error::InvalidPin)));
+    assert_eq!(secret(&v, DECOY).unwrap(), "decoy");
+    assert_eq!(secret(&v, PANIC).unwrap(), "decoy");
+}
+
+#[test]
+fn panic_via_admin_still_wipes() {
+    let (v, _, _) = setup();
+    assert!(matches!(v.open_admin(PANIC), Err(Error::InvalidPin)));
+    assert!(matches!(v.unlock(PRIMARY), Err(Error::InvalidPin)));
+}
+
+#[test]
+fn panic_can_wipe_other_decoys() {
+    let st = MemoryStorage::new();
+    let v = Vault::new(st, opts());
+    let mut a = v.create(fast(), PRIMARY, p("real")).unwrap();
+    let d1 = a.add_decoy(DECOY, p("decoy")).unwrap();
+    let _d2 = a.add_decoy(b"2468", p("second")).unwrap();
+    let d2 = a.profiles().unwrap().into_iter().find(|i| i.id != d1).unwrap().id;
+    a.add_panic(PANIC, d1, &[d2]).unwrap();
+    assert_eq!(secret(&v, PANIC).unwrap(), "decoy");
+    assert!(matches!(v.unlock(b"2468"), Err(Error::InvalidPin)));
+    assert!(matches!(v.unlock(PRIMARY), Err(Error::InvalidPin)));
+}
+
+#[test]
+fn file_size_is_constant_and_whole_file_changes() {
+    let st = Arc::new(MemoryStorage::new());
+    let v = Vault::new(st.clone(), opts());
+    let mut a = v.create(fast(), PRIMARY, p("real")).unwrap();
+    let only_primary = st.snapshot().unwrap();
+    assert_eq!(only_primary.len(), FILE_LEN);
+    let d = a.add_decoy(DECOY, p("decoy")).unwrap();
+    a.add_panic(PANIC, d, &[]).unwrap();
+    assert_eq!(st.snapshot().unwrap().len(), FILE_LEN);
+
+    let before = st.snapshot().unwrap();
+    v.unlock(DECOY).unwrap();
+    let after = st.snapshot().unwrap();
+    let same = before.iter().zip(&after).filter(|(a, b)| a == b).count();
+    // Only the version byte is stable; everything else is re-sealed (≈1/256 of bytes coincide).
+    assert!(same < FILE_LEN / 64, "{same} bytes unchanged");
+    assert_eq!(after[0], before[0]);
+}
+
+#[test]
+fn same_number_of_writes_for_every_outcome() {
+    let count = |pin: &[u8]| {
+        let (v, st, _) = setup();
+        let before = st.stores.load(Ordering::SeqCst);
+        let _ = v.unlock(pin);
+        st.stores.load(Ordering::SeqCst) - before
+    };
+    assert_eq!(count(b"9999"), 1, "failed attempt: only the pre-KDF counter write");
+    assert_eq!(count(PRIMARY), 2);
+    assert_eq!(count(DECOY), 2);
+    assert_eq!(count(PANIC), 2, "panic must look like a decoy unlock");
+}
+
+#[test]
+fn decoy_unlock_does_not_reset_attempt_counter() {
+    let (v, _, _) = setup();
+    v.open_admin(PRIMARY).unwrap().set_max_attempts(3).unwrap();
+    let _ = v.unlock(b"1111");
+    let _ = v.unlock(b"2222");
+    v.unlock(DECOY).unwrap(); // returns only its own attempt
+    assert!(matches!(v.unlock(b"3333"), Err(Error::InvalidPin))); // third failure → wipe
+    assert!(matches!(v.unlock(PRIMARY), Err(Error::InvalidPin)));
+    assert!(matches!(v.unlock(DECOY), Err(Error::InvalidPin)));
+}
+
+#[test]
+fn primary_unlock_resets_attempt_counter() {
+    let (v, _, _) = setup();
+    v.open_admin(PRIMARY).unwrap().set_max_attempts(3).unwrap();
+    for _ in 0..3 {
+        let _ = v.unlock(b"1111");
+        let _ = v.unlock(b"2222");
+        v.unlock(PRIMARY).unwrap();
+    }
+    assert_eq!(secret(&v, DECOY).unwrap(), "decoy");
+}
+
+#[test]
+fn device_secret_binds_the_file() {
+    let st = Arc::new(MemoryStorage::new());
+    let with = |s: Option<[u8; 32]>| Vault::new(st.clone(), VaultOptions { device_secret: s, ..opts() });
+    with(Some([7; 32])).create(fast(), PRIMARY, p("real")).unwrap();
+    assert!(matches!(with(None).unlock(PRIMARY), Err(Error::Corrupt)));
+    assert!(matches!(with(Some([8; 32])).unlock(PRIMARY), Err(Error::Corrupt)));
+    assert_eq!(secret(&with(Some([7; 32])), PRIMARY).unwrap(), "real");
+}
+
+#[test]
+fn tampering_fails_closed() {
+    let st = Arc::new(MemoryStorage::new());
+    let v = Vault::new(st.clone(), opts());
+    v.create(fast(), PRIMARY, p("real")).unwrap();
+    let good = st.snapshot().unwrap();
+    for pos in [0, 1, 30, FILE_LEN / 2, FILE_LEN - 1] {
+        let mut bad = good.clone();
+        bad[pos] ^= 1;
+        st.replace(Some(bad));
+        assert!(matches!(v.unlock(PRIMARY), Err(Error::Corrupt)), "byte {pos}");
+    }
+    st.replace(Some(good[..100].to_vec()));
+    assert!(matches!(v.unlock(PRIMARY), Err(Error::Corrupt)));
+    st.replace(None);
+    assert!(matches!(v.unlock(PRIMARY), Err(Error::NotInitialized)));
+    assert!(!v.is_initialized().unwrap());
+}
+
+#[test]
+fn create_refuses_existing_vault() {
+    let (v, _, _) = setup();
+    assert!(matches!(v.create(fast(), b"1", p("x")), Err(Error::AlreadyInitialized)));
+}
+
+#[test]
+fn sessions_write_only_their_own_slot() {
+    let (v, _, _) = setup();
+    let mut s = v.unlock(DECOY).unwrap();
+    s.save(p("decoy-2")).unwrap();
+    assert_eq!(secret(&v, DECOY).unwrap(), "decoy-2");
+    assert_eq!(secret(&v, PRIMARY).unwrap(), "real");
+
+    let mut s = v.unlock(PRIMARY).unwrap();
+    s.set_settings(b"new".to_vec()).unwrap();
+    // Primary keeps its directory: management still sees both profiles, panic still works.
+    assert_eq!(v.open_admin(PRIMARY).unwrap().profiles().unwrap().len(), 2);
+    assert_eq!(v.unlock(PRIMARY).unwrap().settings(), b"new");
+    assert_eq!(secret(&v, PANIC).unwrap(), "decoy-2");
+}
+
+#[test]
+fn session_refuses_to_write_after_its_slot_is_wiped() {
+    let (v, _, _) = setup();
+    let mut real = v.unlock(PRIMARY).unwrap();
+    v.unlock(PANIC).unwrap();
+    assert!(matches!(real.save(p("resurrect")), Err(Error::Corrupt)));
+    assert!(matches!(v.unlock(PRIMARY), Err(Error::InvalidPin)));
+}
+
+#[test]
+fn pins_must_be_unique() {
+    let (v, _, _) = setup();
+    let mut a = v.open_admin(PRIMARY).unwrap();
+    assert!(matches!(a.add_decoy(PRIMARY, p("x")), Err(Error::PinInUse)));
+    assert!(matches!(a.add_decoy(DECOY, p("x")), Err(Error::PinInUse)));
+    assert!(matches!(a.change_pin(PinTarget::Primary, PANIC), Err(Error::PinInUse)));
+}
+
+#[test]
+fn slot_capacity() {
+    let v = Vault::new(MemoryStorage::new(), opts());
+    let mut a = v.create(fast(), PRIMARY, p("real")).unwrap();
+    for (i, pin) in [b"11", b"22", b"33"].iter().enumerate() {
+        a.add_decoy(*pin, p(&format!("d{i}"))).unwrap();
+    }
+    assert!(matches!(a.add_decoy(b"44", p("x")), Err(Error::NoFreeSlot)));
+    assert_eq!(SLOT_COUNT, 4);
+}
+
+#[test]
+fn remove_and_references() {
+    let (v, _, d) = setup();
+    let mut a = v.open_admin(PRIMARY).unwrap();
+    assert!(matches!(a.remove(d), Err(Error::InUse)));
+    let panic = a.profiles().unwrap().into_iter().find(|i| i.kind == ProfileKind::Panic).unwrap();
+    assert_eq!(panic.opens, Some(d));
+    a.remove(panic.id).unwrap();
+    a.remove(d).unwrap();
+    assert!(a.profiles().unwrap().is_empty());
+    assert!(matches!(v.unlock(DECOY), Err(Error::InvalidPin)));
+    assert!(matches!(v.unlock(PANIC), Err(Error::InvalidPin)));
+    assert_eq!(secret(&v, PRIMARY).unwrap(), "real");
+}
+
+#[test]
+fn removed_slot_is_dropped_from_wipe_lists() {
+    let v = Vault::new(MemoryStorage::new(), opts());
+    let mut a = v.create(fast(), PRIMARY, p("real")).unwrap();
+    let d1 = a.add_decoy(DECOY, p("decoy")).unwrap();
+    let d2 = a.add_decoy(b"2468", p("second")).unwrap();
+    a.add_panic(PANIC, d1, &[d2]).unwrap();
+    a.remove(d2).unwrap();
+    a.add_decoy(b"1357", p("third")).unwrap(); // reuses the freed slot
+    v.unlock(PANIC).unwrap();
+    assert_eq!(secret(&v, b"1357").unwrap(), "third");
+}
+
+#[test]
+fn change_pins() {
+    let (v, _, d) = setup();
+    let mut a = v.open_admin(PRIMARY).unwrap();
+    a.change_pin(PinTarget::Primary, b"111111").unwrap();
+    a.change_pin(PinTarget::Profile(d), b"2222").unwrap();
+    // The admin session keeps working with the new primary key.
+    a.update_decoy(d, p("decoy-x")).unwrap();
+    assert_eq!(a.read_decoy(d).unwrap().secret.as_slice(), b"decoy-x");
+    drop(a);
+    assert!(matches!(v.unlock(PRIMARY), Err(Error::InvalidPin)));
+    assert!(matches!(v.unlock(DECOY), Err(Error::InvalidPin)));
+    assert_eq!(secret(&v, b"111111").unwrap(), "real");
+    assert_eq!(secret(&v, b"2222").unwrap(), "decoy-x");
+    // Panic was re-pointed to the decoy's new key.
+    assert_eq!(secret(&v, PANIC).unwrap(), "decoy-x");
+    assert!(matches!(v.unlock(b"111111"), Err(Error::InvalidPin)));
+}
+
+#[test]
+fn panic_must_open_a_decoy() {
+    let (v, _, d) = setup();
+    let mut a = v.open_admin(PRIMARY).unwrap();
+    let panic = a.profiles().unwrap().into_iter().find(|i| i.kind == ProfileKind::Panic).unwrap().id;
+    assert!(matches!(a.add_panic(b"5555", panic, &[]), Err(Error::InvalidArgument(_))));
+    assert!(matches!(a.add_panic(b"5555", d, &[d]), Err(Error::InvalidArgument(_))));
+}
+
+#[test]
+fn blob_names_are_neutral_and_per_profile() {
+    let (v, _, _) = setup();
+    let real = v.unlock(PRIMARY).unwrap();
+    let decoy = v.unlock(DECOY).unwrap();
+    let n = real.blob_name("bdk.sqlite");
+    assert_eq!(n.len(), 32);
+    assert!(n.chars().all(|c| c.is_ascii_hexdigit()));
+    assert_eq!(n, v.unlock(PRIMARY).unwrap().blob_name("bdk.sqlite"));
+    assert_ne!(n, decoy.blob_name("bdk.sqlite"));
+    assert_ne!(real.storage_key(), decoy.storage_key());
+    assert_ne!(*real.blob_key(), *real.storage_key());
+    // A panic session is the decoy session.
+    assert_eq!(v.unlock(PANIC).unwrap().blob_name("bdk.sqlite"), decoy.blob_name("bdk.sqlite"));
+}
+
+#[test]
+fn profile_size_limit_is_the_same_for_all_profiles() {
+    let v = Vault::new(MemoryStorage::new(), opts());
+    let big = Profile::new(vec![1u8; MAX_PROFILE_DATA_LEN - 10], vec![2u8; 10]);
+    let mut a = v.create(fast(), PRIMARY, big.clone()).unwrap();
+    for pin in [b"11", b"22", b"33"] {
+        a.add_decoy(pin, big.clone()).unwrap();
+    }
+    let too_big = Profile::new(vec![0u8; MAX_PROFILE_DATA_LEN + 1], vec![]);
+    assert!(matches!(a.session_mut().save(too_big), Err(Error::ProfileTooLarge { .. })));
+    assert_eq!(v.unlock(b"33").unwrap().secret().len(), MAX_PROFILE_DATA_LEN - 10);
+}
+
+#[test]
+fn minimum_unlock_duration_applies_to_every_outcome() {
+    let st = Arc::new(MemoryStorage::new());
+    let min = Duration::from_millis(150);
+    let v = Vault::new(st, VaultOptions { device_secret: None, min_unlock_duration: min });
+    let mut a = v.create(fast(), PRIMARY, p("real")).unwrap();
+    let d = a.add_decoy(DECOY, p("decoy")).unwrap();
+    a.add_panic(PANIC, d, &[]).unwrap();
+    for pin in [b"9999".as_slice(), DECOY, PRIMARY, PANIC] {
+        let t = Instant::now();
+        let _ = v.unlock(pin);
+        assert!(t.elapsed() >= min);
+    }
+}
+
+#[test]
+fn file_storage_round_trip() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("c7");
+    let v = Vault::new(FileStorage::new(&path), opts());
+    v.create(fast(), PRIMARY, p("real")).unwrap();
+    assert_eq!(std::fs::metadata(&path).unwrap().len() as usize, FILE_LEN);
+    let v2 = Vault::new(FileStorage::new(&path), opts());
+    assert_eq!(secret(&v2, PRIMARY).unwrap(), "real");
+    let names: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(names, vec![std::ffi::OsString::from("c7")], "no temp files left behind");
+}
+
+#[test]
+fn random_files_never_panic() {
+    let st = Arc::new(MemoryStorage::new());
+    let v = Vault::new(st.clone(), opts());
+    let mut seed = 0x1234_5678_u64;
+    for len in [0, 1, FILE_LEN - 1, FILE_LEN, FILE_LEN + 1] {
+        let bytes: Vec<u8> = (0..len)
+            .map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                seed as u8
+            })
+            .collect();
+        st.replace(Some(bytes));
+        assert!(matches!(v.unlock(PRIMARY), Err(Error::Corrupt)));
+    }
+}
+
+#[test]
+fn default_kdf_is_memory_hard() {
+    let k = KdfParams::default();
+    assert_eq!((k.m_cost_kib, k.t_cost, k.p_cost), (65536, 3, 1));
+    let v = Vault::new(MemoryStorage::new(), opts());
+    let weak = CreateOptions { kdf: KdfParams { m_cost_kib: 1, t_cost: 0, p_cost: 1 }, max_attempts: 0 };
+    assert!(matches!(v.create(weak, PRIMARY, p("x")), Err(Error::InvalidArgument(_))));
+}

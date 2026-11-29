@@ -1,0 +1,355 @@
+//! On-disk format v1 (see `docs/SPEC.md`, sections 2–3).
+
+use zeroize::Zeroizing;
+
+use crate::crypto::{self, Key};
+use crate::error::{Error, Result};
+
+pub const VERSION: u8 = 0x01;
+pub const SLOT_COUNT: usize = 4;
+pub const SLOT_PLAINTEXT_LEN: usize = 4096;
+pub const NONCE_LEN: usize = 24;
+pub const TAG_LEN: usize = 16;
+pub const SLOT_LEN: usize = NONCE_LEN + SLOT_PLAINTEXT_LEN + TAG_LEN;
+pub const HEADER_LEN: usize = 4 * 5 + 32;
+pub const INNER_LEN: usize = HEADER_LEN + SLOT_COUNT * SLOT_LEN;
+pub const FILE_LEN: usize = 1 + NONCE_LEN + INNER_LEN + TAG_LEN;
+
+const KEY_LEN: usize = 32;
+const SLOT_HEADER_LEN: usize = 1 + 4;
+const DIR_ENTRY_LEN: usize = 1 + 1 + KEY_LEN;
+const MAX_DIR_LEN: usize = 1 + (SLOT_COUNT - 1) * DIR_ENTRY_LEN;
+const PROFILE_FIXED_LEN: usize = KEY_LEN + 4 + 4;
+
+/// Maximum `secret.len() + settings.len()` of one profile. Identical for every profile kind, so a
+/// decoy can hold exactly what the real profile can.
+pub const MAX_PROFILE_DATA_LEN: usize = SLOT_PLAINTEXT_LEN - SLOT_HEADER_LEN - PROFILE_FIXED_LEN - MAX_DIR_LEN;
+
+const SLOT_AAD_LABEL: &[u8] = b"duress/v1/slot";
+
+/// Argon2id cost parameters, stored in the vault header.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KdfParams {
+    pub m_cost_kib: u32,
+    pub t_cost: u32,
+    pub p_cost: u32,
+}
+
+impl Default for KdfParams {
+    /// 64 MiB, 3 passes, 1 lane.
+    fn default() -> Self {
+        Self { m_cost_kib: 64 * 1024, t_cost: 3, p_cost: 1 }
+    }
+}
+
+impl KdfParams {
+    pub(crate) fn validate(&self) -> Result<()> {
+        if self.m_cost_kib < 8 * self.p_cost.max(1) || self.t_cost < 1 || self.p_cost < 1 {
+            return Err(Error::InvalidArgument("KDF parameters are too low"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Header {
+    pub kdf: KdfParams,
+    pub max_attempts: u32,
+    pub failed_attempts: u32,
+    pub salt: [u8; 32],
+}
+
+/// The vault after removing the outer seal: header plus fixed-size slot ciphertexts.
+#[derive(Clone)]
+pub struct VaultFile {
+    pub header: Header,
+    pub slots: Vec<Vec<u8>>,
+}
+
+impl VaultFile {
+    pub fn parse(inner: &[u8]) -> Result<Self> {
+        if inner.len() != INNER_LEN {
+            return Err(Error::Corrupt);
+        }
+        let mut r = Reader::new(&inner[..HEADER_LEN]);
+        let kdf = KdfParams { m_cost_kib: r.u32()?, t_cost: r.u32()?, p_cost: r.u32()? };
+        let max_attempts = r.u32()?;
+        let failed_attempts = r.u32()?;
+        let salt = r.array32()?;
+        kdf.validate().map_err(|_| Error::Corrupt)?;
+        let slots = inner[HEADER_LEN..].chunks_exact(SLOT_LEN).map(<[u8]>::to_vec).collect();
+        Ok(Self { header: Header { kdf, max_attempts, failed_attempts, salt }, slots })
+    }
+
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(INNER_LEN);
+        let h = &self.header;
+        for v in [h.kdf.m_cost_kib, h.kdf.t_cost, h.kdf.p_cost, h.max_attempts, h.failed_attempts] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        out.extend_from_slice(&h.salt);
+        for s in &self.slots {
+            debug_assert_eq!(s.len(), SLOT_LEN);
+            out.extend_from_slice(s);
+        }
+        debug_assert_eq!(out.len(), INNER_LEN);
+        out
+    }
+
+    pub fn slot_aad(&self, index: usize) -> Vec<u8> {
+        let h = &self.header;
+        let mut aad = Vec::with_capacity(SLOT_AAD_LABEL.len() + 1 + 12 + 32);
+        aad.extend_from_slice(SLOT_AAD_LABEL);
+        aad.push(index as u8);
+        for v in [h.kdf.m_cost_kib, h.kdf.t_cost, h.kdf.p_cost] {
+            aad.extend_from_slice(&v.to_le_bytes());
+        }
+        aad.extend_from_slice(&h.salt);
+        aad
+    }
+
+    /// Fills a slot with fresh random bytes (empty slot / wipe).
+    pub fn randomize_slot(&mut self, index: usize) {
+        crypto::random_bytes(&mut self.slots[index]);
+    }
+
+    /// Tries to decrypt a slot; `None` if `key` does not open it.
+    pub fn try_open(&self, index: usize, key: &[u8; 32]) -> Option<Zeroizing<Vec<u8>>> {
+        crypto::open(key, &self.slot_aad(index), &self.slots[index])
+    }
+
+    /// Decrypts and decodes a slot that is expected to open with `key`.
+    pub fn read_slot(&self, index: usize, key: &[u8; 32]) -> Result<SlotContent> {
+        let pt = self.try_open(index, key).ok_or(Error::Corrupt)?;
+        SlotContent::decode(&pt)
+    }
+
+    /// Re-encrypts a plaintext slot with a fresh nonce.
+    pub fn write_plaintext(&mut self, index: usize, key: &[u8; 32], plaintext: &[u8]) {
+        debug_assert_eq!(plaintext.len(), SLOT_PLAINTEXT_LEN);
+        let aad = self.slot_aad(index);
+        self.slots[index] = crypto::seal(key, &aad, plaintext);
+    }
+
+    pub fn write_slot(&mut self, index: usize, key: &[u8; 32], content: &SlotContent) -> Result<()> {
+        let pt = content.encode()?;
+        self.write_plaintext(index, key, &pt);
+        Ok(())
+    }
+
+    /// Returns `true` if any slot opens with `key`. Always checks every slot.
+    pub fn any_opens(&self, key: &[u8; 32]) -> bool {
+        let mut found = false;
+        for i in 0..SLOT_COUNT {
+            found |= self.try_open(i, key).is_some();
+        }
+        found
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum SlotKind {
+    Primary = 1,
+    Decoy = 2,
+    Panic = 3,
+}
+
+impl SlotKind {
+    fn from_u8(b: u8) -> Result<Self> {
+        match b {
+            1 => Ok(Self::Primary),
+            2 => Ok(Self::Decoy),
+            3 => Ok(Self::Panic),
+            _ => Err(Error::Corrupt),
+        }
+    }
+}
+
+/// A profile as stored inside a slot.
+#[derive(Clone)]
+pub struct StoredProfile {
+    pub storage_key: Key,
+    pub secret: Zeroizing<Vec<u8>>,
+    pub settings: Zeroizing<Vec<u8>>,
+}
+
+#[derive(Clone)]
+pub struct DirEntry {
+    pub index: u8,
+    pub kind: SlotKind,
+    pub key: Key,
+}
+
+#[derive(Clone)]
+pub enum SlotContent {
+    Primary { profile: StoredProfile, dir: Vec<DirEntry> },
+    Decoy { profile: StoredProfile },
+    Panic { decoy_index: u8, decoy_key: Key, wipe: Vec<u8> },
+}
+
+impl SlotContent {
+    pub fn kind(&self) -> SlotKind {
+        match self {
+            Self::Primary { .. } => SlotKind::Primary,
+            Self::Decoy { .. } => SlotKind::Decoy,
+            Self::Panic { .. } => SlotKind::Panic,
+        }
+    }
+
+    pub fn encode(&self) -> Result<Zeroizing<Vec<u8>>> {
+        let mut body = Zeroizing::new(Vec::with_capacity(SLOT_PLAINTEXT_LEN));
+        match self {
+            Self::Primary { profile, dir } => {
+                encode_profile(&mut body, profile)?;
+                if dir.len() > SLOT_COUNT - 1 {
+                    return Err(Error::NoFreeSlot);
+                }
+                body.push(dir.len() as u8);
+                for e in dir {
+                    body.push(e.index);
+                    body.push(e.kind as u8);
+                    body.extend_from_slice(e.key.as_ref());
+                }
+            }
+            Self::Decoy { profile } => encode_profile(&mut body, profile)?,
+            Self::Panic { decoy_index, decoy_key, wipe } => {
+                body.push(*decoy_index);
+                body.extend_from_slice(decoy_key.as_ref());
+                body.push(wipe.len() as u8);
+                body.extend_from_slice(wipe);
+            }
+        }
+        debug_assert!(body.len() <= SLOT_PLAINTEXT_LEN - SLOT_HEADER_LEN);
+        let mut out = Zeroizing::new(vec![0u8; SLOT_PLAINTEXT_LEN]);
+        out[0] = self.kind() as u8;
+        out[1..5].copy_from_slice(&(body.len() as u32).to_le_bytes());
+        out[5..5 + body.len()].copy_from_slice(&body);
+        Ok(out)
+    }
+
+    pub fn decode(pt: &[u8]) -> Result<Self> {
+        if pt.len() != SLOT_PLAINTEXT_LEN {
+            return Err(Error::Corrupt);
+        }
+        let kind = SlotKind::from_u8(pt[0])?;
+        let body_len = u32::from_le_bytes(pt[1..5].try_into().unwrap()) as usize;
+        if body_len > SLOT_PLAINTEXT_LEN - SLOT_HEADER_LEN {
+            return Err(Error::Corrupt);
+        }
+        let mut r = Reader::new(&pt[5..5 + body_len]);
+        let content = match kind {
+            SlotKind::Primary => {
+                let profile = decode_profile(&mut r)?;
+                let n = r.u8()? as usize;
+                if n > SLOT_COUNT - 1 {
+                    return Err(Error::Corrupt);
+                }
+                let mut dir = Vec::with_capacity(n);
+                for _ in 0..n {
+                    let index = r.index()?;
+                    let kind = SlotKind::from_u8(r.u8()?)?;
+                    if kind == SlotKind::Primary {
+                        return Err(Error::Corrupt);
+                    }
+                    dir.push(DirEntry { index, kind, key: r.key()? });
+                }
+                Self::Primary { profile, dir }
+            }
+            SlotKind::Decoy => Self::Decoy { profile: decode_profile(&mut r)? },
+            SlotKind::Panic => {
+                let decoy_index = r.index()?;
+                let decoy_key = r.key()?;
+                let n = r.u8()? as usize;
+                if n > SLOT_COUNT {
+                    return Err(Error::Corrupt);
+                }
+                let mut wipe = Vec::with_capacity(n);
+                for _ in 0..n {
+                    wipe.push(r.index()?);
+                }
+                Self::Panic { decoy_index, decoy_key, wipe }
+            }
+        };
+        r.finish()?;
+        Ok(content)
+    }
+}
+
+pub fn check_profile_size(secret_len: usize, settings_len: usize) -> Result<()> {
+    if secret_len.saturating_add(settings_len) > MAX_PROFILE_DATA_LEN {
+        return Err(Error::ProfileTooLarge { max: MAX_PROFILE_DATA_LEN });
+    }
+    Ok(())
+}
+
+fn encode_profile(out: &mut Vec<u8>, p: &StoredProfile) -> Result<()> {
+    check_profile_size(p.secret.len(), p.settings.len())?;
+    out.extend_from_slice(p.storage_key.as_ref());
+    out.extend_from_slice(&(p.secret.len() as u32).to_le_bytes());
+    out.extend_from_slice(&p.secret);
+    out.extend_from_slice(&(p.settings.len() as u32).to_le_bytes());
+    out.extend_from_slice(&p.settings);
+    Ok(())
+}
+
+fn decode_profile(r: &mut Reader<'_>) -> Result<StoredProfile> {
+    let storage_key = r.key()?;
+    let n = r.u32()? as usize;
+    let secret = Zeroizing::new(r.bytes(n)?.to_vec());
+    let n = r.u32()? as usize;
+    let settings = Zeroizing::new(r.bytes(n)?.to_vec());
+    check_profile_size(secret.len(), settings.len()).map_err(|_| Error::Corrupt)?;
+    Ok(StoredProfile { storage_key, secret, settings })
+}
+
+struct Reader<'a> {
+    buf: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> Reader<'a> {
+    fn new(buf: &'a [u8]) -> Self {
+        Self { buf, pos: 0 }
+    }
+
+    fn bytes(&mut self, n: usize) -> Result<&'a [u8]> {
+        let end = self.pos.checked_add(n).ok_or(Error::Corrupt)?;
+        let s = self.buf.get(self.pos..end).ok_or(Error::Corrupt)?;
+        self.pos = end;
+        Ok(s)
+    }
+
+    fn u8(&mut self) -> Result<u8> {
+        Ok(self.bytes(1)?[0])
+    }
+
+    fn u32(&mut self) -> Result<u32> {
+        Ok(u32::from_le_bytes(self.bytes(4)?.try_into().unwrap()))
+    }
+
+    fn array32(&mut self) -> Result<[u8; 32]> {
+        Ok(self.bytes(32)?.try_into().unwrap())
+    }
+
+    fn key(&mut self) -> Result<Key> {
+        Ok(Zeroizing::new(self.array32()?))
+    }
+
+    fn index(&mut self) -> Result<u8> {
+        let i = self.u8()?;
+        if (i as usize) < SLOT_COUNT {
+            Ok(i)
+        } else {
+            Err(Error::Corrupt)
+        }
+    }
+
+    fn finish(&self) -> Result<()> {
+        if self.pos == self.buf.len() {
+            Ok(())
+        } else {
+            Err(Error::Corrupt)
+        }
+    }
+}
