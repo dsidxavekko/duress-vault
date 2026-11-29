@@ -43,9 +43,17 @@ impl Default for KdfParams {
 }
 
 impl KdfParams {
+    /// Upper bounds stop a crafted header from making unlock allocate gigabytes or spin for hours.
+    pub const MAX_M_COST_KIB: u32 = 1024 * 1024;
+    pub const MAX_T_COST: u32 = 64;
+    pub const MAX_P_COST: u32 = 16;
+
     pub(crate) fn validate(&self) -> Result<()> {
-        if self.m_cost_kib < 8 * self.p_cost.max(1) || self.t_cost < 1 || self.p_cost < 1 {
+        if self.t_cost < 1 || self.p_cost < 1 || u64::from(self.m_cost_kib) < 8 * u64::from(self.p_cost) {
             return Err(Error::InvalidArgument("KDF parameters are too low"));
+        }
+        if self.m_cost_kib > Self::MAX_M_COST_KIB || self.t_cost > Self::MAX_T_COST || self.p_cost > Self::MAX_P_COST {
+            return Err(Error::InvalidArgument("KDF parameters are too high"));
         }
         Ok(())
     }
@@ -186,6 +194,25 @@ pub enum SlotContent {
     Primary { profile: StoredProfile, dir: Vec<DirEntry> },
     Decoy { profile: StoredProfile },
     Panic { decoy_index: u8, decoy_key: Key, wipe: Vec<u8> },
+}
+
+/// Redacted: shows only the kind and sizes, never keys or secrets.
+impl std::fmt::Debug for SlotContent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Primary { profile, dir } => write!(
+                f,
+                "Primary {{ secret: {}B, settings: {}B, dir: {:?} }}",
+                profile.secret.len(),
+                profile.settings.len(),
+                dir.iter().map(|e| (e.index, e.kind)).collect::<Vec<_>>()
+            ),
+            Self::Decoy { profile } => {
+                write!(f, "Decoy {{ secret: {}B, settings: {}B }}", profile.secret.len(), profile.settings.len())
+            }
+            Self::Panic { decoy_index, wipe, .. } => write!(f, "Panic {{ opens: {decoy_index}, wipe: {wipe:?} }}"),
+        }
+    }
 }
 
 impl SlotContent {
@@ -351,5 +378,93 @@ impl<'a> Reader<'a> {
         } else {
             Err(Error::Corrupt)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn key(b: u8) -> Key {
+        Zeroizing::new([b; 32])
+    }
+
+    fn profile(secret: Vec<u8>, settings: Vec<u8>) -> StoredProfile {
+        StoredProfile { storage_key: key(9), secret: Zeroizing::new(secret), settings: Zeroizing::new(settings) }
+    }
+
+    fn content() -> impl Strategy<Value = SlotContent> {
+        let data = (0..=MAX_PROFILE_DATA_LEN).prop_flat_map(|n| {
+            (proptest::collection::vec(any::<u8>(), n), proptest::collection::vec(any::<u8>(), 0..=MAX_PROFILE_DATA_LEN - n))
+        });
+        let dir = proptest::collection::vec(
+            (0..SLOT_COUNT as u8, prop_oneof![Just(SlotKind::Decoy), Just(SlotKind::Panic)], any::<u8>()),
+            0..SLOT_COUNT,
+        );
+        prop_oneof![
+            (data.clone(), dir).prop_map(|((s, t), dir)| SlotContent::Primary {
+                profile: profile(s, t),
+                dir: dir.into_iter().map(|(index, kind, k)| DirEntry { index, kind, key: key(k) }).collect(),
+            }),
+            data.prop_map(|(s, t)| SlotContent::Decoy { profile: profile(s, t) }),
+            (0..SLOT_COUNT as u8, any::<u8>(), proptest::collection::vec(0..SLOT_COUNT as u8, 0..=SLOT_COUNT))
+                .prop_map(|(decoy_index, k, wipe)| SlotContent::Panic { decoy_index, decoy_key: key(k), wipe }),
+        ]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(512))]
+
+        /// Every encodable slot decodes back to the same bytes.
+        #[test]
+        fn encode_decode_round_trip(c in content()) {
+            let pt = c.encode().unwrap();
+            prop_assert_eq!(pt.len(), SLOT_PLAINTEXT_LEN);
+            let back = SlotContent::decode(&pt).unwrap();
+            prop_assert_eq!(&*back.encode().unwrap(), &*pt);
+        }
+
+        /// Arbitrary plaintext never panics; it either decodes or is `Corrupt`.
+        #[test]
+        fn decode_arbitrary_bytes(bytes in proptest::collection::vec(any::<u8>(), SLOT_PLAINTEXT_LEN)) {
+            match SlotContent::decode(&bytes) {
+                Ok(c) => { c.encode().unwrap(); }
+                Err(e) => prop_assert!(matches!(e, Error::Corrupt)),
+            }
+        }
+
+        /// Flipping bytes of a valid slot (as a buggy or hostile writer might) never panics, and anything that
+        /// still decodes re-encodes cleanly.
+        #[test]
+        fn decode_mutated(c in content(), flips in proptest::collection::vec((0..64usize, any::<u8>()), 1..8)) {
+            let mut pt = c.encode().unwrap().to_vec();
+            for (pos, b) in flips {
+                pt[pos] = b;
+            }
+            if let Ok(d) = SlotContent::decode(&pt) {
+                d.encode().unwrap();
+            }
+        }
+
+        /// Arbitrary inner files never panic the header parser.
+        #[test]
+        fn parse_arbitrary_inner(header in proptest::collection::vec(any::<u8>(), HEADER_LEN)) {
+            let mut inner = header;
+            inner.resize(INNER_LEN, 0);
+            if let Ok(f) = VaultFile::parse(&inner) {
+                prop_assert_eq!(f.to_bytes(), inner);
+            }
+        }
+    }
+
+    #[test]
+    fn wrong_lengths_are_corrupt() {
+        assert!(matches!(SlotContent::decode(&[0u8; 10]), Err(Error::Corrupt)));
+        assert!(matches!(VaultFile::parse(&[0u8; 10]), Err(Error::Corrupt)));
+        let mut pt = vec![0u8; SLOT_PLAINTEXT_LEN];
+        pt[0] = 2;
+        pt[1..5].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(matches!(SlotContent::decode(&pt), Err(Error::Corrupt)));
     }
 }

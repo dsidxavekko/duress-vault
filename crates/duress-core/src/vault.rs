@@ -67,7 +67,7 @@ impl Default for CreateOptions {
 }
 
 /// Opaque handle to a non-primary profile, valid for one [`Admin`] view of the vault.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ProfileId(u8);
 
 impl ProfileId {

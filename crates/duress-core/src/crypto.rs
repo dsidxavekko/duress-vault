@@ -14,7 +14,17 @@ use crate::format::{KdfParams, NONCE_LEN};
 
 pub type Key = Zeroizing<[u8; 32]>;
 
+#[cfg(feature = "insecure-test-rng")]
+thread_local! {
+    pub(crate) static TEST_RNG: std::cell::RefCell<Option<rand_chacha::ChaCha20Rng>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 pub fn random_bytes(buf: &mut [u8]) {
+    #[cfg(feature = "insecure-test-rng")]
+    if TEST_RNG.with(|r| r.borrow_mut().as_mut().map(|g| g.fill_bytes(buf)).is_some()) {
+        return;
+    }
     OsRng.fill_bytes(buf);
 }
 

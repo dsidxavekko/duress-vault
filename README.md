@@ -16,6 +16,7 @@
 | `crates/duress-ffi` | Прив'язки UniFFI (Kotlin, Swift, Python) |
 | `scripts/gen-bindings.sh` | Збирає `duress-ffi` і генерує прив'язки в `bindings/` (не в git) |
 | `tests/python` | Smoke-тест згенерованих Python-прив'язок |
+| `test-vectors/v1` | Тест-вектори формату для перевірки інших реалізацій (див. SPEC §11) |
 | `docs/SPEC.md` | Специфікація формату й алгоритму розблокування |
 
 Байти, що перетинають межу FFI (`secret`, `settings`, ключі), на боці Kotlin/Swift/Python — звичайні копії
@@ -48,6 +49,21 @@ cargo test
 ```bash
 scripts/gen-bindings.sh && python3 tests/python/test_bindings.py
 ```
+
+Перевірка генерації тест-векторів і їх повторна генерація:
+
+```bash
+cargo test -p duress-core --features insecure-test-rng
+```
+
+```bash
+cargo run -p duress-core --example gen_vectors --features insecure-test-rng
+```
+
+Тести, крім звичайних, включають:
+- `tests/model.rs` — модельний property-тест: випадкові послідовності дій адміністратора й розблокувань
+  звіряються з еталонною моделлю (справжній профіль зникає лише після panic PIN; panic стирає рівно свої цілі);
+- property-тести розбору слотів і заголовка на випадкових і пошкоджених даних (`src/format.rs`).
 
 ## Ліцензія
 

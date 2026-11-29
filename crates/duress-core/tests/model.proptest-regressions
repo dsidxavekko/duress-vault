@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc e4a30640f2a594ee520bceaecdf8eb7c7d20b0bb25253204069976141b013660 # shrinks to ops = [AddDecoy { pin: 0, secret: 0 }, AddPanic { pin: 4, opens: 0, wipe: [] }, Unlock { pin: 4 }]
+cc 1949b3d6c20e306db87920ed9b3c99fdc3ba7c1c86c5ed8d341f41bf9970f3e7 # shrinks to ops = [Unlock { pin: 7 }, AddDecoy { pin: 2, secret: 96 }, AddPanic { pin: 4, opens: 0, wipe: [3, 3] }, AddDecoy { pin: 2, secret: 255 }, Unlock { pin: 1 }, Unlock { pin: 5 }, AddPanic { pin: 3, opens: 3, wipe: [2] }, ChangePin { pick: None, pin: 5 }, SaveFromSession { pin: 5, secret: 108 }, Remove { pick: 0 }, AddPanic { pin: 5, opens: 0, wipe: [] }, AddDecoy { pin: 4, secret: 139 }, Unlock { pin: 5 }, ChangePin { pick: None, pin: 5 }, Unlock { pin: 6 }, AddPanic { pin: 3, opens: 1, wipe: [] }, AddPanic { pin: 3, opens: 3, wipe: [] }, Unlock { pin: 0 }, Unlock { pin: 3 }, AddDecoy { pin: 5, secret: 13 }, SaveFromSession { pin: 2, secret: 242 }, AddPanic { pin: 3, opens: 0, wipe: [2, 2] }]

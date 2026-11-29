@@ -30,6 +30,25 @@ mod format;
 mod storage;
 mod vault;
 
+/// Deterministic randomness for reproducible test vectors. Insecure by design.
+#[cfg(feature = "insecure-test-rng")]
+pub mod testing {
+    use rand_core::SeedableRng;
+
+    /// Runs `f` with every random byte on this thread drawn from ChaCha20 seeded with `seed`.
+    pub fn with_seed<R>(seed: [u8; 32], f: impl FnOnce() -> R) -> R {
+        crate::crypto::TEST_RNG.with(|r| *r.borrow_mut() = Some(rand_chacha::ChaCha20Rng::from_seed(seed)));
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                crate::crypto::TEST_RNG.with(|r| *r.borrow_mut() = None);
+            }
+        }
+        let _reset = Reset;
+        f()
+    }
+}
+
 pub use error::{Error, Result};
 pub use format::{KdfParams, FILE_LEN, MAX_PROFILE_DATA_LEN, SLOT_COUNT};
 pub use storage::{FileStorage, MemoryStorage, Storage};
