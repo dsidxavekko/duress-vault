@@ -13,7 +13,13 @@
 | Шлях | Що там |
 | --- | --- |
 | `crates/duress-core` | Rust-ядро: формат, KDF, розблокування, panic, управління профілями, BIP-85 |
+| `crates/duress-ffi` | Прив'язки UniFFI (Kotlin, Swift, Python) |
+| `scripts/gen-bindings.sh` | Збирає `duress-ffi` і генерує прив'язки в `bindings/` (не в git) |
+| `tests/python` | Smoke-тест згенерованих Python-прив'язок |
 | `docs/SPEC.md` | Специфікація формату й алгоритму розблокування |
+
+Байти, що перетинають межу FFI (`secret`, `settings`, ключі), на боці Kotlin/Swift/Python — звичайні копії
+й не затираються в пам'яті. Dart поки не підтримано: UniFFI не генерує його з коробки.
 
 ## Короткий приклад
 
@@ -37,6 +43,10 @@ let session = vault.unlock(pin)?; // сесія не повідомляє, як�
 
 ```bash
 cargo test
+```
+
+```bash
+scripts/gen-bindings.sh && python3 tests/python/test_bindings.py
 ```
 
 ## Ліцензія

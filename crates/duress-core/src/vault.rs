@@ -70,6 +70,17 @@ impl Default for CreateOptions {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ProfileId(u8);
 
+impl ProfileId {
+    /// Raw slot index, for passing across FFI. Admin calls validate it against the directory.
+    pub fn to_raw(self) -> u8 {
+        self.0
+    }
+
+    pub fn from_raw(raw: u8) -> Self {
+        Self(raw)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProfileKind {
     Decoy,
