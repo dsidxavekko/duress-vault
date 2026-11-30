@@ -10,6 +10,28 @@ pub trait Storage: Send + Sync {
     fn load(&self) -> io::Result<Option<Vec<u8>>>;
     /// Atomically replaces the stored bytes: a reader sees either the old or the new content.
     fn store(&self, bytes: &[u8]) -> io::Result<()>;
+    /// Takes an exclusive lock for one read–change–write of the vault, blocking until it is free, so that another
+    /// process (or another [`crate::Vault`] on the same file) cannot interleave with it and lose an update — for
+    /// example a counted failed attempt. The lock is released when the returned value is dropped.
+    ///
+    /// The default does nothing. Storage provided by the app must serialise writers itself if the vault can be
+    /// opened from more than one process.
+    fn lock(&self) -> io::Result<StorageLock> {
+        Ok(StorageLock::none())
+    }
+}
+
+/// An exclusive lock on a vault's storage, held while it is alive. See [`Storage::lock`].
+#[must_use = "the lock is released as soon as this value is dropped"]
+pub struct StorageLock {
+    _file: Option<File>,
+}
+
+impl StorageLock {
+    /// A lock that holds nothing, for storages that need no cross-process locking.
+    pub fn none() -> Self {
+        Self { _file: None }
+    }
 }
 
 /// A single file. Pick a neutral file name in the app (R10): nothing about the name should hint at
@@ -28,8 +50,18 @@ impl FileStorage {
     }
 
     fn tmp_path(&self) -> PathBuf {
+        self.sibling(".tmp")
+    }
+
+    /// The lock file next to the vault (`<name>.lock`). It holds no data; it exists because the vault file itself
+    /// is replaced by rename on every write, so a lock on it would not survive the write.
+    fn lock_path(&self) -> PathBuf {
+        self.sibling(".lock")
+    }
+
+    fn sibling(&self, suffix: &str) -> PathBuf {
         let mut name = self.path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
-        name.push(".tmp");
+        name.push(suffix);
         self.path.with_file_name(name)
     }
 }
@@ -57,6 +89,14 @@ impl Storage for FileStorage {
             File::open(dir)?.sync_all()?;
         }
         Ok(())
+    }
+
+    /// `flock` on Unix, `LockFileEx` on Windows, on `<name>.lock`. Advisory: it excludes other users of this
+    /// library (any process, any `Vault` instance), not arbitrary programs.
+    fn lock(&self) -> io::Result<StorageLock> {
+        let f = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(self.lock_path())?;
+        f.lock()?;
+        Ok(StorageLock { _file: Some(f) })
     }
 }
 
@@ -98,5 +138,9 @@ impl<S: Storage + ?Sized> Storage for std::sync::Arc<S> {
 
     fn store(&self, bytes: &[u8]) -> io::Result<()> {
         (**self).store(bytes)
+    }
+
+    fn lock(&self) -> io::Result<StorageLock> {
+        (**self).lock()
     }
 }

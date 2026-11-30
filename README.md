@@ -63,7 +63,7 @@ PINs must have at least 6 digits (SPEC §10.2). A decoy can be derived from the 
 
 ## Development
 
-Rust 1.85 or newer. CI (`.github/workflows`) runs everything below, plus the Android emulator and iOS simulator tests.
+Rust 1.89 or newer. CI (`.github/workflows`) runs everything below, plus the Android emulator and iOS simulator tests.
 
 ```bash
 cargo test

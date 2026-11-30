@@ -78,7 +78,8 @@ impl From<uniffi::UnexpectedUniFFICallbackError> for StorageError {
 }
 
 /// Storage implemented on the platform side (e.g. Android file API, iOS file protection classes).
-/// `store` must replace the bytes atomically.
+/// `store` must replace the bytes atomically. The library takes no cross-process lock on such storage: if more
+/// than one process can open the vault, serialise writers yourself, or use `Vault.open(path)`, which does.
 #[uniffi::export(with_foreign)]
 pub trait VaultStorage: Send + Sync {
     fn load(&self) -> std::result::Result<Option<Vec<u8>>, StorageError>;

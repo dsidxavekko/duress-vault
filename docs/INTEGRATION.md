@@ -108,4 +108,6 @@ sets from the same IP — which links the decoy to the real wallet. Sync only th
 
 - No protection against a forensic lab (A4) or malware on the device (A5).
 - No help if the attacker knows the xpub or the expected balance (A3) — then only panic helps.
-- One vault, one process: the library serialises access within a process, not across processes.
+- Several processes or Flutter isolates may open the same vault file: `FileStorage` (`Vault.open(path)` in the
+  bindings) takes a lock on `<name>.lock` for every read–change–write. Storage you implement yourself
+  (`VaultStorage`) gets no such lock — serialise writers yourself if more than one process can reach it.

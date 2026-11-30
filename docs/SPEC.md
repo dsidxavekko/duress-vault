@@ -90,6 +90,11 @@ The PIN is not stored anywhere; the only "verifier" is that a slot decrypts unde
 
 ## 5. Unlocking
 
+Every read–change–write of the file — an unlock attempt or a management call — holds an exclusive lock for its whole
+duration, across processes as well as threads, so that no update is lost (a lost failed attempt would let guesses
+go uncounted). The reference implementation uses an advisory lock on a separate empty file `<name>.lock`, since the
+vault file itself is replaced by rename on every write.
+
 1. Read the file and remove the outer layer. Any error → `Corrupt`.
 2. `failed_attempts += 1`; **write the file synchronously** (atomically) before any PIN work (R4).
 3. Compute `K` and `SK` — exactly one Argon2id per attempt.

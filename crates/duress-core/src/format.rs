@@ -85,7 +85,7 @@ impl VaultFile {
         let failed_attempts = r.u32()?;
         let salt = r.array32()?;
         kdf.validate().map_err(|_| Error::Corrupt)?;
-        let slots = inner[HEADER_LEN..].chunks_exact(SLOT_LEN).map(<[u8]>::to_vec).collect();
+        let slots = inner[HEADER_LEN..].as_chunks::<SLOT_LEN>().0.iter().map(|s| s.to_vec()).collect();
         Ok(Self { header: Header { kdf, max_attempts, failed_attempts, salt }, slots })
     }
 

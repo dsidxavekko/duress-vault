@@ -95,7 +95,7 @@ pub mod fuzzing {
 
 pub use error::{Error, Result};
 pub use format::{KdfParams, FILE_LEN, MAX_PROFILE_DATA_LEN, SLOT_COUNT};
-pub use storage::{FileStorage, MemoryStorage, Storage};
+pub use storage::{FileStorage, MemoryStorage, Storage, StorageLock};
 pub use vault::{
     Admin, CreateOptions, PinTarget, Profile, ProfileId, ProfileInfo, ProfileKind, Session, Vault, VaultOptions,
 };

@@ -347,8 +347,9 @@ fn file_storage_round_trip() {
     assert_eq!(std::fs::metadata(&path).unwrap().len() as usize, FILE_LEN);
     let v2 = Vault::new(FileStorage::new(&path), opts());
     assert_eq!(secret(&v2, PRIMARY).unwrap(), "real");
-    let names: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
-    assert_eq!(names, vec![std::ffi::OsString::from("c7")], "no temp files left behind");
+    let mut names: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+    names.sort();
+    assert_eq!(names, ["c7", "c7.lock"], "no temp files left behind; only the empty lock file");
 }
 
 #[test]

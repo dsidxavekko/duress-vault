@@ -11,7 +11,7 @@ use crate::format::{
     check_profile_size, DirEntry, KdfParams, SlotContent, SlotKind, StoredProfile, VaultFile, FILE_LEN, SLOT_COUNT,
     VERSION,
 };
-use crate::storage::Storage;
+use crate::storage::{Storage, StorageLock};
 
 const SLOT_KEY_INFO: &[u8] = b"duress/v1/slot-key";
 const OUTER_SALT: &[u8] = b"duress/v1/outer";
@@ -104,9 +104,17 @@ struct Shared {
     lock: Mutex<()>,
 }
 
+/// Both locks for one read–change–write: threads of this `Vault`, then the storage (other processes and other
+/// `Vault` instances on the same file). Fields drop in order, so the storage lock is released first.
+struct Guard<'a> {
+    _storage: StorageLock,
+    _threads: MutexGuard<'a, ()>,
+}
+
 impl Shared {
-    fn guard(&self) -> MutexGuard<'_, ()> {
-        self.lock.lock().unwrap_or_else(|e| e.into_inner())
+    fn guard(&self) -> Result<Guard<'_>> {
+        let threads = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(Guard { _storage: self.storage.lock()?, _threads: threads })
     }
 
     fn load(&self) -> Result<VaultFile> {
@@ -138,7 +146,7 @@ impl Shared {
 
     /// One unlock attempt (SPEC §5, steps 1–7).
     fn attempt(&self, pin: &[u8]) -> Result<Opened> {
-        let _g = self.guard();
+        let _g = self.guard()?;
         let mut file = self.load()?;
 
         // Step 2: count the attempt durably before doing any PIN work.
@@ -246,7 +254,7 @@ impl Vault {
     pub fn create(&self, options: CreateOptions, primary_pin: &[u8], profile: Profile) -> Result<Admin> {
         options.kdf.validate()?;
         check_profile_size(profile.secret.len(), profile.settings.len())?;
-        let _g = self.shared.guard();
+        let _g = self.shared.guard()?;
         if self.shared.storage.load()?.is_some() {
             return Err(Error::AlreadyInitialized);
         }
@@ -350,7 +358,7 @@ impl Session {
             secret: profile.secret,
             settings: profile.settings,
         };
-        let _g = self.shared.guard();
+        let _g = self.shared.guard()?;
         let mut file = self.shared.load()?;
         let i = self.index as usize;
         let content = match file.read_slot(i, &self.key)? {
@@ -391,7 +399,7 @@ impl Admin {
     }
 
     pub fn profiles(&self) -> Result<Vec<ProfileInfo>> {
-        let _g = self.session.shared.guard();
+        let _g = self.session.shared.guard()?;
         let file = self.session.shared.load()?;
         let (_, dir) = self.primary(&file)?;
         dir.iter()
@@ -451,7 +459,7 @@ impl Admin {
     }
 
     pub fn read_decoy(&self, id: ProfileId) -> Result<Profile> {
-        let _g = self.session.shared.guard();
+        let _g = self.session.shared.guard()?;
         let file = self.session.shared.load()?;
         let (_, dir) = self.primary(&file)?;
         let e = find(&dir, id)?;
@@ -504,7 +512,7 @@ impl Admin {
         match target {
             PinTarget::Primary => {
                 let shared = self.session.shared.clone();
-                let _g = shared.guard();
+                let _g = shared.guard()?;
                 let mut file = shared.load()?;
                 ensure_pin_free(&file, &key)?;
                 let i = self.session.index as usize;
@@ -559,7 +567,7 @@ impl Admin {
     /// Argon2id for a new PIN, done outside the lock.
     fn new_pin_key(&self, pin: &[u8]) -> Result<Key> {
         let file = {
-            let _g = self.session.shared.guard();
+            let _g = self.session.shared.guard()?;
             self.session.shared.load()?
         };
         self.session.shared.slot_key(pin, &file)
@@ -568,7 +576,7 @@ impl Admin {
     /// Load → verify primary → apply `f` → re-encrypt primary with its directory → one atomic write.
     fn mutate<R>(&mut self, f: impl FnOnce(&mut VaultFile, &mut Vec<DirEntry>, u8) -> Result<R>) -> Result<R> {
         let shared = self.session.shared.clone();
-        let _g = shared.guard();
+        let _g = shared.guard()?;
         let mut file = shared.load()?;
         let (profile, mut dir) = self.primary(&file)?;
         let primary = self.session.index;
