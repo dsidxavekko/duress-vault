@@ -22,17 +22,22 @@ void main(List<String> args) async {
       OS.windows => 'native/duress_ffi.dll',
       _ => 'native/libduress_ffi.so',
     };
-    final file = input.packageRoot.resolve(path);
-    if (!File.fromUri(file).existsSync()) {
+    final source = File.fromUri(input.packageRoot.resolve(path));
+    if (!source.existsSync()) {
       throw StateError('duress: prebuilt library missing at $path for ${code.targetOS}/${code.targetArchitecture}; '
           'run scripts/gen-bindings.sh, scripts/build-android.sh or scripts/build-ios.sh');
     }
+    // Hand the build a copy in the hook's own output directory, never the package's source file: the staged
+    // libraries in native/ must survive whatever the build does with registered assets.
+    final copy = input.outputDirectory.resolve(source.uri.pathSegments.last);
+    await source.copy(copy.toFilePath());
+    output.dependencies.add(source.uri);
     output.assets.code.add(
       CodeAsset(
         package: input.packageName,
         name: 'uniffi:duress_ffi',
         linkMode: DynamicLoadingBundled(),
-        file: file,
+        file: copy,
       ),
     );
   });

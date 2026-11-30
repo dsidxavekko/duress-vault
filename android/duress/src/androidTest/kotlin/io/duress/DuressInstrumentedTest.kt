@@ -133,6 +133,25 @@ class DuressInstrumentedTest {
         assertTrue("unlock took $ms ms", ms < 30_000)
     }
 
+    /**
+     * Unlock cost for several Argon2id memory sizes (t=3, p=1), median of 3, logged under "DuressBench" as
+     * `device|m_mib|median_ms|min_ms|max_ms`. Used to choose the default parameters for real phones.
+     */
+    @Test
+    fun kdfBenchmark() {
+        val device = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} (Android ${android.os.Build.VERSION.RELEASE})"
+        for (mib in listOf(16u, 32u, 64u, 128u)) {
+            val v = Vault.withStorage(MemStorage(), VaultConfig(null, 0uL))
+            v.create(CreateConfig(KdfConfig(mib * 1024u, 3u, 1u), 0u), b("1"), prof("x"))
+            val runs = (1..3).map {
+                val start = System.nanoTime()
+                v.unlock(b("1"))
+                (System.nanoTime() - start) / 1_000_000
+            }.sorted()
+            android.util.Log.i("DuressBench", "$device|$mib|${runs[1]}|${runs[0]}|${runs[2]}")
+        }
+    }
+
     @Test
     fun bip85() {
         assertEquals(1001u, coldcardDecoyIndex(24u, 1u))
