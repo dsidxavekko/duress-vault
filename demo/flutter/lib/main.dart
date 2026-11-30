@@ -3,15 +3,17 @@
 //   duress PIN -> a decoy wallet that looks exactly the same
 //   panic PIN  -> the same decoy, and the real wallet is silently wiped
 //
-// DEMO ONLY: "wallets" here are a name and a made-up balance; no keys, no network. The device secret
-// (Android Keystore / Secure Enclave, see docs/INTEGRATION.md) is not wired in, so a copied vault file
-// could be brute-forced offline.
+// DEMO ONLY: "wallets" here are a name and a made-up balance; no keys, no network.
+//
+// The vault is bound to this phone with a device secret from the platform (Android Keystore / iOS Secure
+// Enclave, see MainActivity.kt and AppDelegate.swift, docs/INTEGRATION.md §1): a copied vault file cannot be
+// opened, or brute-forced, anywhere else.
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
-import 'dart:typed_data';
 
 import 'package:duress/duress.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
 
@@ -40,36 +42,62 @@ Future<void> resetDemo() async {
   if (f.existsSync()) f.deleteSync();
 }
 
+const _device = MethodChannel('duress/device');
+
+/// 32 bytes from the platform's hardware-backed key store; the same for every profile.
+Future<Uint8List> deviceSecret() async {
+  final secret = await _device.invokeMethod<Uint8List>('deviceSecret');
+  if (secret == null || secret.length != 32) {
+    throw StateError('device secret unavailable');
+  }
+  return secret;
+}
+
 // Vault work (Argon2id, 64 MiB) runs in a background isolate so the UI never freezes; only plain data
 // crosses the isolate boundary.
 
-Future<void> _setup(String path, Map<String, String> v) => Isolate.run(() {
-  final vault = Vault.withFile(path: path, config: VaultConfig());
-  final admin = vault.create(
-    config: CreateConfig(kdf: KdfConfig()),
-    primaryPin: _bytes(v['realPin']!),
-    profile: _profile(v['realName']!, v['realBalance']!),
-  );
-  final decoy = admin.addDecoy(
-    pin: _bytes(v['decoyPin']!),
-    profile: _profile(v['decoyName']!, v['decoyBalance']!),
-  );
-  admin.addPanic(pin: _bytes(v['panicPin']!), opens: decoy, alsoWipe: []);
-});
+Future<void> _setup(String path, Uint8List secret, Map<String, String> v) =>
+    Isolate.run(() {
+      final vault = Vault.withFile(
+        path: path,
+        config: VaultConfig(deviceSecret: secret),
+      );
+      final admin = vault.create(
+        config: CreateConfig(kdf: KdfConfig()),
+        primaryPin: _bytes(v['realPin']!),
+        profile: _profile(v['realName']!, v['realBalance']!),
+      );
+      final decoy = admin.addDecoy(
+        pin: _bytes(v['decoyPin']!),
+        profile: _profile(v['decoyName']!, v['decoyBalance']!),
+      );
+      admin.addPanic(pin: _bytes(v['panicPin']!), opens: decoy, alsoWipe: []);
+    });
 
-/// Returns the opened wallet, or null for a wrong PIN. Never says which kind of profile was opened.
-Future<WalletView?> _unlock(String path, String pin) => Isolate.run(() {
-  try {
-    final p = Vault.withFile(
-      path: path,
-      config: VaultConfig(),
-    ).unlock(pin: _bytes(pin)).profile();
-    final s = jsonDecode(utf8.decode(p.settings)) as Map<String, dynamic>;
-    return WalletView(s['name'] as String, s['balance'] as String);
-  } on InvalidPinDuressException {
-    return null;
-  }
-});
+class UnlockOutcome {
+  final WalletView? wallet; // null: wrong PIN
+  final bool unreadable; // the file cannot be opened on this device (other device secret, or damaged)
+  const UnlockOutcome(this.wallet, {this.unreadable = false});
+}
+
+/// Opens whichever profile the PIN belongs to. Never says which kind of profile was opened.
+Future<UnlockOutcome> _unlock(String path, Uint8List secret, String pin) =>
+    Isolate.run(() {
+      try {
+        final p = Vault.withFile(
+          path: path,
+          config: VaultConfig(deviceSecret: secret),
+        ).unlock(pin: _bytes(pin)).profile();
+        final s = jsonDecode(utf8.decode(p.settings)) as Map<String, dynamic>;
+        return UnlockOutcome(
+          WalletView(s['name'] as String, s['balance'] as String),
+        );
+      } on InvalidPinDuressException {
+        return const UnlockOutcome(null);
+      } on CorruptDuressException {
+        return const UnlockOutcome(null, unreadable: true);
+      }
+    });
 
 class DemoApp extends StatelessWidget {
   const DemoApp({super.key});
@@ -91,7 +119,9 @@ class Root extends StatefulWidget {
 
 class _RootState extends State<Root> {
   String? _path;
+  Uint8List? _secret;
   bool? _exists;
+  bool _unreadable = false;
   WalletView? _open;
 
   @override
@@ -102,8 +132,10 @@ class _RootState extends State<Root> {
 
   Future<void> _load() async {
     final path = await vaultPath();
+    final secret = await deviceSecret();
     setState(() {
       _path = path;
+      _secret = secret;
       _exists = File(path).existsSync();
     });
   }
@@ -116,7 +148,7 @@ class _RootState extends State<Root> {
     if (!_exists!) {
       return SetupScreen(
         onCreate: (values) async {
-          await _setup(_path!, values);
+          await _setup(_path!, _secret!, values);
           setState(() => _exists = true);
         },
       );
@@ -127,11 +159,25 @@ class _RootState extends State<Root> {
         onLock: () => setState(() => _open = null),
       );
     }
+    if (_unreadable) {
+      return UnreadableScreen(
+        onReset: () async {
+          await resetDemo();
+          setState(() {
+            _unreadable = false;
+            _exists = false;
+          });
+        },
+      );
+    }
     return LockScreen(
       onUnlock: (pin) async {
-        final w = await _unlock(_path!, pin);
-        if (w != null) setState(() => _open = w);
-        return w != null;
+        final r = await _unlock(_path!, _secret!, pin);
+        setState(() {
+          _open = r.wallet;
+          _unreadable = r.unreadable;
+        });
+        return r.wallet != null;
       },
       onReset: () async {
         await resetDemo();
@@ -188,6 +234,10 @@ class _SetupScreenState extends State<SetupScreen> {
     final pins = [v['realPin']!, v['decoyPin']!, v['panicPin']!];
     if (v.values.any((s) => s.isEmpty)) {
       return setState(() => _error = 'Fill in every field');
+    }
+    // At least 6 digits: online guessing through the app costs ≥ 750 ms per try (docs/SPEC.md §10.2).
+    if (pins.any((p) => !RegExp(r'^\d{6,}$').hasMatch(p))) {
+      return setState(() => _error = 'PINs must have at least 6 digits');
     }
     if (pins.toSet().length != 3) {
       return setState(() => _error = 'The three PINs must differ');
@@ -354,6 +404,33 @@ class WalletScreen extends StatelessWidget {
             icon: const Icon(Icons.lock),
             label: const Text('Lock'),
           ),
+        ],
+      ),
+    ),
+  );
+}
+
+/// Shown when the vault file cannot be opened on this device, e.g. a file from another phone or from an older
+/// demo build without the device secret. Never shown for a wrong PIN.
+class UnreadableScreen extends StatelessWidget {
+  final Future<void> Function() onReset;
+  const UnreadableScreen({super.key, required this.onReset});
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('Wallet')),
+    body: Padding(
+      padding: const EdgeInsets.all(24),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          const Text(
+            'This vault cannot be opened on this device.',
+            key: Key('unreadable'),
+            textAlign: TextAlign.center,
+          ),
+          const SizedBox(height: 16),
+          OutlinedButton(onPressed: onReset, child: const Text('Reset demo')),
         ],
       ),
     ),

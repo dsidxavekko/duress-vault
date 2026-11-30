@@ -8,8 +8,11 @@ One PIN screen, three PINs — the flow a wallet would ship:
 | Duress PIN | Decoy wallet (looks identical) | — |
 | Panic PIN | The same decoy | Real wallet silently overwritten with random bytes |
 
-**Demo only:** a "wallet" is a name and a made-up balance — no keys, no network. The device secret
-(Android Keystore / Secure Enclave, see `docs/INTEGRATION.md`) is not wired in.
+**Demo only:** a "wallet" is a name and a made-up balance — no keys, no network.
+
+The vault is bound to the phone with a device secret from the platform — Android Keystore (StrongBox when
+available) in `MainActivity.kt`, iOS Secure Enclave (Keychain fallback) in `AppDelegate.swift` — passed over the
+`duress/device` method channel. A copied vault file does not open, or brute-force, anywhere else.
 
 | Setup | Lock | Duress PIN | Real PIN | Panic PIN | Real PIN after panic |
 | --- | --- | --- | --- | --- | --- |
@@ -38,15 +41,20 @@ Then:
 flutter run
 ```
 
-End-to-end test (setup → duress → wrong → real → panic → real PIN rejected) on a device, emulator or simulator:
+End-to-end test (setup → duress → wrong → real → panic → real PIN rejected → file does not open without the
+device secret) on a device, emulator or simulator:
 
 ```bash
 flutter test integration_test -d <device-id>
 ```
+
+On phones where adb cannot install apps (e.g. HyperOS without a Mi account) the same test can run as an on-device
+instrumentation — see `android/app/src/androidTest/.../MainActivityTest.java`.
 
 ## What it shows
 
 - Vault work (Argon2id, 64 MiB) runs in a background isolate; the UI never freezes.
 - Unlock never reveals which profile opened: the wallet screen is identical for all profiles.
 - PIN entry needs a manual "Unlock" (PIN length reveals nothing) and keyboard learning/suggestions are off.
+- PINs must have at least 6 digits (`docs/SPEC.md` §10.2).
 - The vault file has a neutral name (`c7`) in the app support directory.

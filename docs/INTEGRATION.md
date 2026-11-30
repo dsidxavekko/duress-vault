@@ -4,7 +4,8 @@
 були **поза** сховищем: прапорці в налаштуваннях, імена файлів, різний UI.
 Цей документ — що має зробити застосунок, щоб не звести захист нанівець.
 
-Рецепт для Android перевірено на емуляторі (`keystoreDeviceSecretBindsTheFile` в `android/`), рецепт Secure
+Обидва рецепти під'єднано в демо (`demo/flutter`: `MainActivity.kt`, `AppDelegate.swift`) і перевірено його
+наскрізним тестом на емуляторі й симуляторі. Рецепт для Android перевірено на емуляторі (`keystoreDeviceSecretBindsTheFile` в `android/`), рецепт Secure
 Enclave — на симуляторі iOS (`testSecureEnclaveDeviceSecretIsStable` в `ios/`). На справжніх телефонах — ще ні.
 Варіант із Keychain не перевірено: тестам Swift-пакета без застосунку-хоста Keychain недоступний.
 
@@ -64,6 +65,8 @@ let deviceSecret = shared.hkdfDerivedSymmetricKey(
   навчання клавіатури (Android `IME_FLAG_NO_PERSONALIZED_LEARNING`; Flutter `enableIMEPersonalizedLearning: false`,
   `enableSuggestions: false`, `autocorrect: false`), інакше клавіатура може запам'ятати й підказувати PIN приманки
   чи справжній PIN.
+- **PIN щонайменше з 6 цифр** для всіх профілів (справжнього, приманки, panic). Ціна спроби ≥ 750 мс + Argon2id,
+  тож 6 цифр — це ≈ 200 годин перебору через застосунок, а 4 цифри — лише ≈ 2 години (`docs/SPEC.md` §10.2).
 - **Ручне підтвердження PIN** (кнопка «OK»), без автоперевірки на N-й цифрі — інакше довжина PIN видає профіль.
 - **Один і той самий час розблокування.** Бібліотека вже вирівнює час (`min_unlock_duration`); не додавати
   поверх нього анімацій чи запитів до мережі, які залежать від профілю, *до* показу головного екрана.

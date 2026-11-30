@@ -1,5 +1,59 @@
 package io.duress.duress_demo
 
+import android.content.Context
+import android.os.Build
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.security.keystore.StrongBoxUnavailableException
 import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+import java.security.KeyStore
+import javax.crypto.KeyGenerator
+import javax.crypto.Mac
 
-class MainActivity : FlutterActivity()
+class MainActivity : FlutterActivity() {
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "duress/device").setMethodCallHandler { call, result ->
+            when (call.method) {
+                "deviceSecret" -> try {
+                    result.success(DeviceSecret.get(applicationContext))
+                } catch (e: Exception) {
+                    result.error("device_secret", e.message, null)
+                }
+                else -> result.notImplemented()
+            }
+        }
+    }
+}
+
+/**
+ * 32-byte device secret for the vault (docs/INTEGRATION.md §1): HMAC-SHA256 over a fixed label with a
+ * non-exportable Keystore key (StrongBox when the phone has one). A copied vault file is useless without it.
+ */
+object DeviceSecret {
+    private const val ALIAS = "c7" // neutral: nothing about duress or profiles
+    private val LABEL = "duress/v1/device-secret".toByteArray()
+
+    fun get(@Suppress("UNUSED_PARAMETER") context: Context): ByteArray {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        if (!ks.containsAlias(ALIAS)) generate()
+        val mac = Mac.getInstance("HmacSHA256").apply { init(ks.getKey(ALIAS, null)) }
+        return mac.doFinal(LABEL)
+    }
+
+    private fun generate() {
+        fun spec(strongBox: Boolean) = KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_SIGN).apply {
+            if (strongBox && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) setIsStrongBoxBacked(true)
+        }.build()
+        val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_HMAC_SHA256, "AndroidKeyStore")
+        try {
+            gen.init(spec(strongBox = true))
+            gen.generateKey()
+        } catch (e: StrongBoxUnavailableException) {
+            gen.init(spec(strongBox = false))
+            gen.generateKey()
+        }
+    }
+}
