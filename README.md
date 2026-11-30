@@ -17,6 +17,7 @@
 | `crates/duress-core` | Rust-ядро: формат, KDF, розблокування, panic, управління профілями, BIP-85 |
 | `crates/duress-ffi` | Прив'язки UniFFI (Kotlin, Swift, Python, Dart), UniFFI 0.31.2 |
 | `crates/duress-dart-gen` | Генератор Dart-прив'язок на uniffi-dart (закріплений коміт тегу `v0.2.1+v0.31.2`) |
+| `demo/flutter` | Flutter-демо: справжній, duress і panic PIN на одному екрані; наскрізний тест на Android та iOS ([скріншоти](demo/flutter/README.md)) |
 | `ios/` | Swift-пакет з XCFramework (iPhone + симулятор) і тестами; `scripts/build-ios.sh` збирає бібліотеки й генерує Swift |
 | `android/` | Android-бібліотека (Gradle) з Kotlin-прив'язками й інструментальними тестами; `scripts/build-android.sh` збирає `.so` і генерує Kotlin |
 | `dart/duress` | Dart-пакет: `pubspec`, build hook для Native Assets, тести; згенерований код і бібліотека не в git |

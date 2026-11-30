@@ -28,4 +28,12 @@ for t in $TARGETS; do
 done
 xcodebuild -create-xcframework "${ARGS[@]}" -output ios/DuressFFI.xcframework >/dev/null
 cp "$GEN/duress_ffi.swift" ios/Sources/Duress/duress_ffi.swift
-echo "ios/DuressFFI.xcframework and ios/Sources/Duress/duress_ffi.swift are ready"
+# Dynamic libraries for the Dart package's build hook (Flutter wraps them into frameworks).
+mkdir -p dart/duress/native/ios/iphoneos dart/duress/native/ios/iphonesimulator
+cp target/aarch64-apple-ios/release/libduress_ffi.dylib dart/duress/native/ios/iphoneos/
+cp target/aarch64-apple-ios-sim/release/libduress_ffi.dylib dart/duress/native/ios/iphonesimulator/
+# rustc records the build path as the install name; apps load it from their bundle via @rpath.
+for sdk in iphoneos iphonesimulator; do
+  install_name_tool -id @rpath/libduress_ffi.dylib "dart/duress/native/ios/$sdk/libduress_ffi.dylib" 2>/dev/null
+done
+echo "iOS: ios/DuressFFI.xcframework + Swift sources, and dart/duress/native/ios (Dart/Flutter)"

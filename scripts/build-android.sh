@@ -13,4 +13,9 @@ cargo build -p duress-ffi
 case "$(uname)" in Darwin) HOST_LIB=target/debug/libduress_ffi.dylib ;; *) HOST_LIB=target/debug/libduress_ffi.so ;; esac
 cargo run -q -p duress-ffi --features cli --bin uniffi-bindgen -- \
   generate --library "$HOST_LIB" --language kotlin --out-dir android/duress/src/main/kotlin --no-format
-echo "Android libraries and Kotlin bindings are in android/duress"
+# Stage the same libraries for the Dart package's build hook (Flutter apps).
+for abi in arm64-v8a armeabi-v7a x86_64; do
+  mkdir -p "dart/duress/native/android/$abi"
+  cp "android/duress/src/main/jniLibs/$abi/libduress_ffi.so" "dart/duress/native/android/$abi/"
+done
+echo "Android libraries: android/duress (Kotlin) and dart/duress/native/android (Dart/Flutter)"
