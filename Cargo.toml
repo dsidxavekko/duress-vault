@@ -7,7 +7,7 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/dsidxavekko/duress-vault"
-rust-version = "1.75"
+rust-version = "1.85"
 
 # Crypto dependencies are unusably slow unoptimized; keep debug builds and tests fast.
 [profile.dev.package."*"]

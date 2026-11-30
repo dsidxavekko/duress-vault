@@ -396,7 +396,10 @@ mod tests {
 
     fn content() -> impl Strategy<Value = SlotContent> {
         let data = (0..=MAX_PROFILE_DATA_LEN).prop_flat_map(|n| {
-            (proptest::collection::vec(any::<u8>(), n), proptest::collection::vec(any::<u8>(), 0..=MAX_PROFILE_DATA_LEN - n))
+            (
+                proptest::collection::vec(any::<u8>(), n),
+                proptest::collection::vec(any::<u8>(), 0..=MAX_PROFILE_DATA_LEN - n),
+            )
         });
         let dir = proptest::collection::vec(
             (0..SLOT_COUNT as u8, prop_oneof![Just(SlotKind::Decoy), Just(SlotKind::Panic)], any::<u8>()),

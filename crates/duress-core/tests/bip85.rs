@@ -6,7 +6,8 @@ use bitcoin::bip32::Xpriv;
 use duress_core::bip85;
 
 // Test vectors from BIP-85.
-const MASTER: &str = "xprv9s21ZrQH143K2LBWUUQRFXhucrQqBpKdRRxNVq2zBqsx8HVqFk2uYo8kmbaLLHRdqtQpUm98uKfu3vca1LqdGhUtyoFnCNkfmXRyPXLjbKb";
+const MASTER: &str =
+    "xprv9s21ZrQH143K2LBWUUQRFXhucrQqBpKdRRxNVq2zBqsx8HVqFk2uYo8kmbaLLHRdqtQpUm98uKfu3vca1LqdGhUtyoFnCNkfmXRyPXLjbKb";
 
 fn master() -> Xpriv {
     Xpriv::from_str(MASTER).unwrap()

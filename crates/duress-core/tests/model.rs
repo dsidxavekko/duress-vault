@@ -83,7 +83,8 @@ impl Model {
         if self.primary_alive && pin == self.primary_pin {
             return Expect::Opens(self.primary_secret.clone());
         }
-        let Some((id, e)) = self.profiles.iter().find(|(_, e)| Self::pin_of(e) == pin).map(|(i, e)| (*i, e.clone())) else {
+        let Some((id, e)) = self.profiles.iter().find(|(_, e)| Self::pin_of(e) == pin).map(|(i, e)| (*i, e.clone()))
+        else {
             return Expect::Invalid;
         };
         match e {
@@ -107,10 +108,18 @@ fn pin(i: usize) -> String {
 }
 
 fn run(ops: Vec<Op>) -> std::result::Result<(), TestCaseError> {
-    let v = Vault::new(MemoryStorage::new(), VaultOptions { device_secret: Some([5; 32]), min_unlock_duration: Duration::ZERO });
+    let v = Vault::new(
+        MemoryStorage::new(),
+        VaultOptions { device_secret: Some([5; 32]), min_unlock_duration: Duration::ZERO },
+    );
     let fast = CreateOptions { kdf: KdfParams { m_cost_kib: 8, t_cost: 1, p_cost: 1 }, max_attempts: 0 };
     let mut admin = v.create(fast, b"primary", Profile::new(b"REAL".to_vec(), vec![])).unwrap();
-    let mut m = Model { primary_pin: "primary".into(), primary_alive: true, primary_secret: b"REAL".to_vec(), profiles: BTreeMap::new() };
+    let mut m = Model {
+        primary_pin: "primary".into(),
+        primary_alive: true,
+        primary_secret: b"REAL".to_vec(),
+        profiles: BTreeMap::new(),
+    };
 
     for op in ops {
         match op {
@@ -120,7 +129,9 @@ fn run(ops: Vec<Op>) -> std::result::Result<(), TestCaseError> {
                 match m.unlock(&p) {
                     Expect::Opens(s) => prop_assert_eq!(got.map(|x| x.secret().to_vec()).ok(), Some(s), "unlock {}", p),
                     Expect::Invalid => prop_assert!(matches!(got, Err(Error::InvalidPin)), "unlock {} should fail", p),
-                    Expect::Corrupt => prop_assert!(matches!(got, Err(Error::Corrupt)), "unlock {} should be corrupt", p),
+                    Expect::Corrupt => {
+                        prop_assert!(matches!(got, Err(Error::Corrupt)), "unlock {} should be corrupt", p)
+                    }
                 }
             }
             Op::SaveFromSession { pin: p, secret } => {
@@ -135,7 +146,9 @@ fn run(ops: Vec<Op>) -> std::result::Result<(), TestCaseError> {
                 s.save(Profile::new(vec![secret], vec![])).unwrap();
                 if m.primary_alive && p == m.primary_pin {
                     m.primary_secret = vec![secret];
-                } else if let Some(Entry::Decoy { secret: old, .. }) = m.profiles.values_mut().find(|e| Model::pin_of(e) == p) {
+                } else if let Some(Entry::Decoy { secret: old, .. }) =
+                    m.profiles.values_mut().find(|e| Model::pin_of(e) == p)
+                {
                     *old = vec![secret];
                 }
             }
@@ -163,7 +176,8 @@ fn run(ops: Vec<Op>) -> std::result::Result<(), TestCaseError> {
                 }
                 let p = pin(p);
                 let opens = decoys[opens % decoys.len()];
-                let mut wipe: Vec<ProfileId> = wipe.into_iter().filter_map(|i| m.pick(i)).filter(|w| *w != opens).collect();
+                let mut wipe: Vec<ProfileId> =
+                    wipe.into_iter().filter_map(|i| m.pick(i)).filter(|w| *w != opens).collect();
                 wipe.dedup();
                 let got = admin.add_panic(p.as_bytes(), opens, &wipe);
                 if m.pin_in_use(&p) {

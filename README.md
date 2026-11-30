@@ -1,5 +1,8 @@
 # duress-vault
 
+[![CI](https://github.com/dsidxavekko/duress-vault/actions/workflows/ci.yml/badge.svg)](https://github.com/dsidxavekko/duress-vault/actions/workflows/ci.yml)
+[![Mobile](https://github.com/dsidxavekko/duress-vault/actions/workflows/mobile.yml/badge.svg)](https://github.com/dsidxavekko/duress-vault/actions/workflows/mobile.yml)
+
 An open plausible-deniability vault library for wallets (independent of the blockchain):
 
 - the **real PIN** opens the real profile;
@@ -56,6 +59,8 @@ PINs must have at least 6 digits (SPEC §10.2). A decoy can be derived from the 
 (`duress_core::bip85`); the indexes are compatible with Coldcard.
 
 ## Development
+
+Rust 1.85 or newer. CI (`.github/workflows`) runs everything below, plus the Android emulator and iOS simulator tests.
 
 ```bash
 cargo test

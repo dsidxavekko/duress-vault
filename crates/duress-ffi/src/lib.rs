@@ -160,9 +160,10 @@ pub struct ProfileInfo {
 fn options(config: VaultConfig) -> Result<core::VaultOptions> {
     let device_secret = match config.device_secret {
         None => None,
-        Some(v) => Some(<[u8; 32]>::try_from(v.as_slice()).map_err(|_| DuressError::InvalidArgument {
-            msg: "device_secret must be 32 bytes".into(),
-        })?),
+        Some(v) => Some(
+            <[u8; 32]>::try_from(v.as_slice())
+                .map_err(|_| DuressError::InvalidArgument { msg: "device_secret must be 32 bytes".into() })?,
+        ),
     };
     Ok(core::VaultOptions { device_secret, min_unlock_duration: Duration::from_millis(config.min_unlock_ms) })
 }
@@ -202,7 +203,11 @@ impl Vault {
 
     pub fn create(&self, config: CreateConfig, primary_pin: Vec<u8>, profile: Profile) -> Result<Arc<Admin>> {
         let opts = core::CreateOptions {
-            kdf: core::KdfParams { m_cost_kib: config.kdf.m_cost_kib, t_cost: config.kdf.t_cost, p_cost: config.kdf.p_cost },
+            kdf: core::KdfParams {
+                m_cost_kib: config.kdf.m_cost_kib,
+                t_cost: config.kdf.t_cost,
+                p_cost: config.kdf.p_cost,
+            },
             max_attempts: config.max_attempts,
         };
         let admin = self.inner.create(opts, &primary_pin, profile.into())?;

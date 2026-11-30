@@ -8,10 +8,22 @@ use duress_core::*;
 use serde_json::{json, Value};
 
 pub enum Op {
-    Create { pin: &'static str, secret: &'static [u8], settings: &'static [u8] },
-    AddDecoy { pin: &'static str, secret: &'static [u8], settings: &'static [u8] },
+    Create {
+        pin: &'static str,
+        secret: &'static [u8],
+        settings: &'static [u8],
+    },
+    AddDecoy {
+        pin: &'static str,
+        secret: &'static [u8],
+        settings: &'static [u8],
+    },
     /// `opens` / `also_wipe` are indexes of earlier `AddDecoy` steps in `setup`.
-    AddPanic { pin: &'static str, opens: usize, also_wipe: &'static [usize] },
+    AddPanic {
+        pin: &'static str,
+        opens: usize,
+        also_wipe: &'static [usize],
+    },
 }
 
 pub struct Scenario {
@@ -92,7 +104,10 @@ pub fn scenarios() -> Vec<Scenario> {
 pub fn run(s: &Scenario) -> Value {
     testing::with_seed(s.seed, || {
         let st = Arc::new(MemoryStorage::new());
-        let v = Vault::new(st.clone(), VaultOptions { device_secret: s.device_secret, min_unlock_duration: Duration::ZERO });
+        let v = Vault::new(
+            st.clone(),
+            VaultOptions { device_secret: s.device_secret, min_unlock_duration: Duration::ZERO },
+        );
         let mut admin = None;
         let mut ids: Vec<Option<ProfileId>> = Vec::new();
         let mut setup = Vec::new();
@@ -100,20 +115,25 @@ pub fn run(s: &Scenario) -> Value {
             match op {
                 Op::Create { pin, secret, settings } => {
                     let opts = CreateOptions { kdf: s.kdf, max_attempts: s.max_attempts };
-                    admin = Some(v.create(opts, pin.as_bytes(), Profile::new(secret.to_vec(), settings.to_vec())).unwrap());
+                    admin =
+                        Some(v.create(opts, pin.as_bytes(), Profile::new(secret.to_vec(), settings.to_vec())).unwrap());
                     ids.push(None);
                     setup.push(json!({"op": "create", "pin": pin, "secret": hex::encode(secret), "settings": hex::encode(settings)}));
                 }
                 Op::AddDecoy { pin, secret, settings } => {
                     let a = admin.as_mut().unwrap();
-                    ids.push(Some(a.add_decoy(pin.as_bytes(), Profile::new(secret.to_vec(), settings.to_vec())).unwrap()));
+                    ids.push(Some(
+                        a.add_decoy(pin.as_bytes(), Profile::new(secret.to_vec(), settings.to_vec())).unwrap(),
+                    ));
                     setup.push(json!({"op": "add_decoy", "pin": pin, "secret": hex::encode(secret), "settings": hex::encode(settings)}));
                 }
                 Op::AddPanic { pin, opens, also_wipe } => {
                     let a = admin.as_mut().unwrap();
                     let wipe: Vec<ProfileId> = also_wipe.iter().map(|i| ids[*i].unwrap()).collect();
                     ids.push(Some(a.add_panic(pin.as_bytes(), ids[*opens].unwrap(), &wipe).unwrap()));
-                    setup.push(json!({"op": "add_panic", "pin": pin, "opens_step": opens, "also_wipe_steps": also_wipe}));
+                    setup.push(
+                        json!({"op": "add_panic", "pin": pin, "opens_step": opens, "also_wipe_steps": also_wipe}),
+                    );
                 }
             }
         }
@@ -137,7 +157,9 @@ pub fn run(s: &Scenario) -> Value {
 
 pub fn unlock_json(v: &Vault, pin: &str) -> Value {
     match v.unlock(pin.as_bytes()) {
-        Ok(s) => json!({"pin": pin, "result": "ok", "secret": hex::encode(s.secret()), "settings": hex::encode(s.settings())}),
+        Ok(s) => {
+            json!({"pin": pin, "result": "ok", "secret": hex::encode(s.secret()), "settings": hex::encode(s.settings())})
+        }
         Err(Error::InvalidPin) => json!({"pin": pin, "result": "invalid_pin"}),
         Err(Error::Corrupt) => json!({"pin": pin, "result": "corrupt"}),
         Err(e) => panic!("unexpected error for {pin}: {e}"),

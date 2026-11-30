@@ -8,8 +8,8 @@ use zeroize::Zeroizing;
 use crate::crypto::{self, Key};
 use crate::error::{Error, Result};
 use crate::format::{
-    check_profile_size, DirEntry, KdfParams, SlotContent, SlotKind, StoredProfile, VaultFile, FILE_LEN,
-    SLOT_COUNT, VERSION,
+    check_profile_size, DirEntry, KdfParams, SlotContent, SlotKind, StoredProfile, VaultFile, FILE_LEN, SLOT_COUNT,
+    VERSION,
 };
 use crate::storage::Storage;
 
@@ -52,18 +52,12 @@ impl Default for VaultOptions {
     }
 }
 
-/// Parameters fixed when the vault is created.
-#[derive(Clone, Copy, Debug)]
+/// Parameters fixed when the vault is created. The default is the default KDF and auto-wipe disabled.
+#[derive(Clone, Copy, Debug, Default)]
 pub struct CreateOptions {
     pub kdf: KdfParams,
     /// Consecutive failed attempts after which every slot is wiped. `0` disables auto-wipe.
     pub max_attempts: u32,
-}
-
-impl Default for CreateOptions {
-    fn default() -> Self {
-        Self { kdf: KdfParams::default(), max_attempts: 0 }
-    }
 }
 
 /// Opaque handle to a non-primary profile, valid for one [`Admin`] view of the vault.
@@ -259,7 +253,12 @@ impl Vault {
         let mut salt = [0u8; 32];
         crypto::random_bytes(&mut salt);
         let mut file = VaultFile {
-            header: crate::format::Header { kdf: options.kdf, max_attempts: options.max_attempts, failed_attempts: 0, salt },
+            header: crate::format::Header {
+                kdf: options.kdf,
+                max_attempts: options.max_attempts,
+                failed_attempts: 0,
+                salt,
+            },
             slots: vec![vec![0u8; crate::format::SLOT_LEN]; SLOT_COUNT],
         };
         for i in 0..SLOT_COUNT {
@@ -267,7 +266,8 @@ impl Vault {
         }
         let key = self.shared.slot_key(primary_pin, &file)?;
         let index = crypto::random_index(SLOT_COUNT);
-        let profile = StoredProfile { storage_key: crypto::random_key(), secret: profile.secret, settings: profile.settings };
+        let profile =
+            StoredProfile { storage_key: crypto::random_key(), secret: profile.secret, settings: profile.settings };
         file.write_slot(index, &key, &SlotContent::Primary { profile: profile.clone(), dir: Vec::new() })?;
         self.shared.store(&file)?;
         Ok(Admin { session: Session { shared: self.shared.clone(), index: index as u8, key, profile } })
@@ -345,7 +345,11 @@ impl Session {
     /// Replaces this profile's secret and settings.
     pub fn save(&mut self, profile: Profile) -> Result<()> {
         check_profile_size(profile.secret.len(), profile.settings.len())?;
-        let new = StoredProfile { storage_key: self.profile.storage_key.clone(), secret: profile.secret, settings: profile.settings };
+        let new = StoredProfile {
+            storage_key: self.profile.storage_key.clone(),
+            secret: profile.secret,
+            settings: profile.settings,
+        };
         let _g = self.shared.guard();
         let mut file = self.shared.load()?;
         let i = self.index as usize;
@@ -411,7 +415,8 @@ impl Admin {
         self.mutate(|file, dir, primary| {
             ensure_pin_free(file, &key)?;
             let index = free_slot(dir, primary)?;
-            let profile = StoredProfile { storage_key: crypto::random_key(), secret: profile.secret, settings: profile.settings };
+            let profile =
+                StoredProfile { storage_key: crypto::random_key(), secret: profile.secret, settings: profile.settings };
             file.write_slot(index as usize, &key, &SlotContent::Decoy { profile })?;
             dir.push(DirEntry { index, kind: SlotKind::Decoy, key });
             Ok(ProfileId(index))
@@ -464,7 +469,8 @@ impl Admin {
             let SlotContent::Decoy { profile: old } = file.read_slot(i, &e.key)? else {
                 return Err(Error::InvalidArgument("not a decoy"));
             };
-            let new = StoredProfile { storage_key: old.storage_key, secret: profile.secret, settings: profile.settings };
+            let new =
+                StoredProfile { storage_key: old.storage_key, secret: profile.secret, settings: profile.settings };
             file.write_slot(i, &e.key, &SlotContent::Decoy { profile: new })
         })
     }

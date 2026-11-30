@@ -32,7 +32,9 @@ fn vectors() -> Vec<(PathBuf, Value)> {
 
 fn result(v: &Vault, pin: &str) -> Value {
     match v.unlock(pin.as_bytes()) {
-        Ok(s) => serde_json::json!({"pin": pin, "result": "ok", "secret": hex::encode(s.secret()), "settings": hex::encode(s.settings())}),
+        Ok(s) => {
+            serde_json::json!({"pin": pin, "result": "ok", "secret": hex::encode(s.secret()), "settings": hex::encode(s.settings())})
+        }
         Err(Error::InvalidPin) => serde_json::json!({"pin": pin, "result": "invalid_pin"}),
         Err(Error::Corrupt) => serde_json::json!({"pin": pin, "result": "corrupt"}),
         Err(e) => panic!("unexpected error for {pin}: {e}"),
