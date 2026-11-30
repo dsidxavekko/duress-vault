@@ -49,6 +49,50 @@ pub mod testing {
     }
 }
 
+/// Hooks for the fuzz targets in `fuzz/`: they reach the format below the outer seal, which random bytes never
+/// get through. Not a public API; may change at any time.
+#[cfg(feature = "fuzzing")]
+#[doc(hidden)]
+pub mod fuzzing {
+    use crate::format::{SlotContent, VaultFile};
+    pub use crate::format::{INNER_LEN, SLOT_PLAINTEXT_LEN};
+    use crate::KdfParams;
+
+    /// Parses an inner file (header + slots). A parsed file must serialise back to the same bytes.
+    pub fn parse_inner(inner: &[u8]) {
+        if let Ok(f) = VaultFile::parse(inner) {
+            assert_eq!(f.to_bytes(), inner, "inner file does not round-trip");
+        }
+    }
+
+    /// Decodes a slot plaintext. A decoded slot must re-encode, and decoding that must give the same encoding.
+    pub fn decode_slot(pt: &[u8]) {
+        if let Ok(c) = SlotContent::decode(pt) {
+            let once = c.encode().expect("a decoded slot must re-encode");
+            let again = SlotContent::decode(&once).expect("a re-encoded slot must decode").encode().unwrap();
+            assert_eq!(*once, *again, "slot encoding is not stable");
+        }
+    }
+
+    /// Slot key that `pin` derives for a vault with this salt, KDF and device secret (SPEC §4).
+    pub fn slot_key(device_secret: Option<[u8; 32]>, kdf: KdfParams, salt: &[u8; 32], pin: &[u8]) -> [u8; 32] {
+        crate::vault::slot_key_for(device_secret, kdf, salt, pin)
+    }
+
+    /// Builds a complete sealed vault file: each slot is either random bytes or `plaintext` (exactly
+    /// `SLOT_PLAINTEXT_LEN` bytes) encrypted under `key`.
+    pub fn seal_file(
+        device_secret: Option<[u8; 32]>,
+        kdf: KdfParams,
+        max_attempts: u32,
+        failed_attempts: u32,
+        salt: [u8; 32],
+        slots: &[Option<([u8; 32], Vec<u8>)>; crate::SLOT_COUNT],
+    ) -> Vec<u8> {
+        crate::vault::seal_file_for(device_secret, kdf, max_attempts, failed_attempts, salt, slots)
+    }
+}
+
 pub use error::{Error, Result};
 pub use format::{KdfParams, FILE_LEN, MAX_PROFILE_DATA_LEN, SLOT_COUNT};
 pub use storage::{FileStorage, MemoryStorage, Storage};

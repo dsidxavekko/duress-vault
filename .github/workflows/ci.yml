@@ -35,7 +35,9 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo fmt --all --check
+      - run: cargo fmt --manifest-path fuzz/Cargo.toml --check
       - run: cargo clippy --workspace --all-targets --features duress-core/insecure-test-rng -- -D warnings
+      - run: cargo clippy -p duress-core --all-targets --features fuzzing,insecure-test-rng -- -D warnings
       # Includes the test vectors (byte-for-byte regeneration) and the model-based property test.
       - run: cargo test --workspace --features duress-core/insecure-test-rng
       # The documented build, without the deterministic test RNG.

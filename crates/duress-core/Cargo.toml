@@ -12,6 +12,8 @@ default = ["bip85"]
 bip85 = ["dep:bitcoin", "dep:bip39"]
 # Replaces the OS RNG with a seeded one inside `testing::with_seed`. NEVER enable in production builds.
 insecure-test-rng = ["dep:rand_chacha"]
+# Exposes internal format hooks for the fuzz targets in fuzz/. Not a public API.
+fuzzing = []
 
 [dependencies]
 argon2 = { version = "0.5", default-features = false, features = ["alloc", "zeroize"] }

@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = ["crates/duress-core", "crates/duress-ffi", "crates/duress-dart-gen"]
+exclude = ["fuzz"]
 
 [workspace.package]
 version = "0.1.0"

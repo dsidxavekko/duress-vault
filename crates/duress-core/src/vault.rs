@@ -598,3 +598,39 @@ fn ensure_pin_free(file: &VaultFile, key: &[u8; 32]) -> Result<()> {
         Ok(())
     }
 }
+
+#[cfg(feature = "fuzzing")]
+pub(crate) fn slot_key_for(device_secret: Option<[u8; 32]>, kdf: KdfParams, salt: &[u8; 32], pin: &[u8]) -> [u8; 32] {
+    let vault =
+        Vault::new(crate::MemoryStorage::new(), VaultOptions { device_secret, min_unlock_duration: Duration::ZERO });
+    let file = VaultFile {
+        header: crate::format::Header { kdf, max_attempts: 0, failed_attempts: 0, salt: *salt },
+        slots: Vec::new(),
+    };
+    *vault.shared.slot_key(pin, &file).expect("valid PIN and KDF parameters")
+}
+
+#[cfg(feature = "fuzzing")]
+pub(crate) fn seal_file_for(
+    device_secret: Option<[u8; 32]>,
+    kdf: KdfParams,
+    max_attempts: u32,
+    failed_attempts: u32,
+    salt: [u8; 32],
+    slots: &[Option<([u8; 32], Vec<u8>)>; SLOT_COUNT],
+) -> Vec<u8> {
+    let storage = Arc::new(crate::MemoryStorage::new());
+    let vault = Vault::new(storage.clone(), VaultOptions { device_secret, min_unlock_duration: Duration::ZERO });
+    let mut file = VaultFile {
+        header: crate::format::Header { kdf, max_attempts, failed_attempts, salt },
+        slots: vec![vec![0u8; crate::format::SLOT_LEN]; SLOT_COUNT],
+    };
+    for (i, slot) in slots.iter().enumerate() {
+        match slot {
+            Some((key, pt)) => file.write_plaintext(i, key, pt),
+            None => file.randomize_slot(i),
+        }
+    }
+    vault.shared.store(&file).expect("memory storage");
+    storage.snapshot().expect("just stored")
+}

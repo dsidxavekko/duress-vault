@@ -32,6 +32,7 @@ The file format is described in [docs/SPEC.md](docs/SPEC.md) (v0.1, draft, not a
 | `docs/SPEC.md` | Specification of the format and the unlock algorithm, decisions, threat model |
 | `docs/INTEGRATION.md` | Wallet integration checklist: device secret, OS metadata, UI, backups |
 | `reference/python` | Independent pure-Python reader written from SPEC only (tests only) |
+| `fuzz/` | cargo-fuzz targets (nightly Rust; separate workspace) |
 
 Bytes that cross the FFI boundary (`secret`, `settings`, keys) are ordinary copies on the Kotlin/Swift/Python/Dart
 side and are not zeroised.
@@ -97,7 +98,9 @@ cargo run -p duress-core --example gen_vectors --features insecure-test-rng
 Besides the regular tests there are:
 - `tests/model.rs` — a model-based property test: random sequences of management actions and unlocks are checked
   against a reference model (the real profile disappears only after a panic PIN; panic wipes exactly its targets);
-- property tests of slot and header parsing on random and corrupted data (`src/format.rs`).
+- property tests of slot and header parsing on random and corrupted data (`src/format.rs`);
+- `cargo-fuzz` targets in `fuzz/` (nightly): the slot decoder, the header parser, and crafted vault files followed
+  by unlocks and management calls.
 
 Android, iOS and the Flutter demo: see [docs/STATUS.md](docs/STATUS.md#how-to-run-everything).
 
