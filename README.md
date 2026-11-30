@@ -8,6 +8,8 @@
 
 Формат файлу описано в [docs/SPEC.md](docs/SPEC.md) (v0.1, чернетка, без аудиту).
 
+**Що готово, ухвалені рішення й наступні кроки — [docs/STATUS.md](docs/STATUS.md).**
+
 ## Структура
 
 | Шлях | Що там |
@@ -15,6 +17,8 @@
 | `crates/duress-core` | Rust-ядро: формат, KDF, розблокування, panic, управління профілями, BIP-85 |
 | `crates/duress-ffi` | Прив'язки UniFFI (Kotlin, Swift, Python, Dart), UniFFI 0.31.2 |
 | `crates/duress-dart-gen` | Генератор Dart-прив'язок на uniffi-dart (закріплений коміт тегу `v0.2.1+v0.31.2`) |
+| `ios/` | Swift-пакет з XCFramework (iPhone + симулятор) і тестами; `scripts/build-ios.sh` збирає бібліотеки й генерує Swift |
+| `android/` | Android-бібліотека (Gradle) з Kotlin-прив'язками й інструментальними тестами; `scripts/build-android.sh` збирає `.so` і генерує Kotlin |
 | `dart/duress` | Dart-пакет: `pubspec`, build hook для Native Assets, тести; згенерований код і бібліотека не в git |
 | `scripts/gen-bindings.sh` | Збирає `duress-ffi` і генерує прив'язки в `bindings/` та `dart/duress` (не в git) |
 | `tests/python` | Smoke-тест згенерованих Python-прив'язок |

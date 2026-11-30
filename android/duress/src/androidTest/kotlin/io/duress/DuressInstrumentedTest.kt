@@ -1,0 +1,140 @@
+package io.duress
+
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
+import java.security.KeyStore
+import javax.crypto.KeyGenerator
+import javax.crypto.Mac
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import uniffi.duress_ffi.CreateConfig
+import uniffi.duress_ffi.DuressException
+import uniffi.duress_ffi.KdfConfig
+import uniffi.duress_ffi.Profile
+import uniffi.duress_ffi.ProfileKind
+import uniffi.duress_ffi.Vault
+import uniffi.duress_ffi.VaultConfig
+import uniffi.duress_ffi.VaultStorage
+import uniffi.duress_ffi.coldcardDecoyIndex
+import uniffi.duress_ffi.vaultFileLen
+
+/** Runs on a device or emulator: the real Android build of duress-ffi through the Kotlin bindings. */
+@RunWith(AndroidJUnit4::class)
+class DuressInstrumentedTest {
+    private val fast = CreateConfig(KdfConfig(64u, 1u, 1u), 0u)
+    private val noDelay = VaultConfig(null, 0uL)
+
+    private fun b(s: String) = s.toByteArray()
+    private fun prof(s: String) = Profile(b(s), b("{}"))
+
+    /** Storage implemented in Kotlin and called back from Rust. */
+    class MemStorage : VaultStorage {
+        var data: ByteArray? = null
+        var stores = 0
+        override fun load(): ByteArray? = data
+        override fun store(bytes: ByteArray) {
+            stores++
+            data = bytes.copyOf()
+        }
+    }
+
+    private lateinit var st: MemStorage
+    private lateinit var vault: Vault
+    private var decoy: UInt = 0u
+
+    @Before
+    fun setUp() {
+        st = MemStorage()
+        vault = Vault.withStorage(st, noDelay)
+        val admin = vault.create(fast, b("482915"), prof("real"))
+        decoy = admin.addDecoy(b("1379"), prof("decoy"))
+        admin.addPanic(b("0000"), decoy, emptyList())
+    }
+
+    private fun secretOf(pin: String) = String(vault.unlock(b(pin)).profile().secret)
+
+    private inline fun <reified T : Throwable> assertThrows(block: () -> Unit) {
+        try {
+            block()
+        } catch (e: Throwable) {
+            assertTrue("expected ${T::class.simpleName}, got $e", e is T)
+            return
+        }
+        throw AssertionError("expected ${T::class.simpleName}")
+    }
+
+    @Test
+    fun primaryDecoyAndWrongPin() {
+        assertEquals("real", secretOf("482915"))
+        assertEquals("decoy", secretOf("1379"))
+        assertThrows<DuressException.InvalidPin> { vault.unlock(b("9999")) }
+        assertEquals(vaultFileLen().toInt(), st.data!!.size)
+    }
+
+    @Test
+    fun panicWipesRealProfile() {
+        assertEquals("decoy", secretOf("0000"))
+        assertThrows<DuressException.InvalidPin> { vault.unlock(b("482915")) }
+        assertEquals("decoy", secretOf("1379"))
+    }
+
+    @Test
+    fun managementOnlyWithPrimaryPin() {
+        assertThrows<DuressException.InvalidPin> { vault.openAdmin(b("1379")) }
+        val kinds = vault.openAdmin(b("482915")).profiles().map { it.kind }.toSet()
+        assertEquals(setOf(ProfileKind.DECOY, ProfileKind.PANIC), kinds)
+    }
+
+    /** The device-secret recipe from docs/INTEGRATION.md, checked on a real Android Keystore. */
+    @Test
+    fun keystoreDeviceSecretBindsTheFile() {
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        val alias = "c7-test"
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        if (!ks.containsAlias(alias)) {
+            KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_HMAC_SHA256, "AndroidKeyStore").apply {
+                init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN).build())
+            }.generateKey()
+        }
+        fun deviceSecret(): ByteArray =
+            Mac.getInstance("HmacSHA256").apply { init(ks.getKey(alias, null)) }
+                .doFinal("duress/v1/device-secret".toByteArray())
+
+        val secret = deviceSecret()
+        assertEquals(32, secret.size)
+        assertTrue("device secret must be stable", secret.contentEquals(deviceSecret()))
+
+        val file = File(ctx.filesDir, "c7").apply { delete() }
+        Vault.withFile(file.path, VaultConfig(secret, 0uL)).create(fast, b("2580"), prof("real"))
+        assertEquals(vaultFileLen().toLong(), file.length())
+        assertEquals("real", String(Vault.withFile(file.path, VaultConfig(secret, 0uL)).unlock(b("2580")).profile().secret))
+        // A copy of the file is useless without the Keystore key.
+        assertThrows<DuressException.Corrupt> { Vault.withFile(file.path, noDelay).unlock(b("2580")) }
+
+        file.delete()
+        ks.deleteEntry(alias)
+    }
+
+    /** Real Argon2id cost on this device with the default parameters (64 MiB, t=3). */
+    @Test
+    fun defaultKdfTiming() {
+        val v = Vault.withStorage(MemStorage(), VaultConfig(null, 0uL))
+        v.create(CreateConfig(KdfConfig(65536u, 3u, 1u), 0u), b("1"), prof("x"))
+        val start = System.nanoTime()
+        v.unlock(b("1"))
+        val ms = (System.nanoTime() - start) / 1_000_000
+        android.util.Log.i("DuressTiming", "default Argon2id unlock: $ms ms")
+        assertTrue("unlock took $ms ms", ms < 30_000)
+    }
+
+    @Test
+    fun bip85() {
+        assertEquals(1001u, coldcardDecoyIndex(24u, 1u))
+    }
+}

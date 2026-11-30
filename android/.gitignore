@@ -1,0 +1,6 @@
+.gradle/
+build/
+local.properties
+duress/build/
+duress/src/main/jniLibs/
+duress/src/main/kotlin/uniffi/

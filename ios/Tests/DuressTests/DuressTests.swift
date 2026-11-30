@@ -1,0 +1,141 @@
+import CryptoKit
+import Foundation
+import Security
+import XCTest
+
+@testable import Duress
+
+/// Runs the iOS build of duress-ffi (simulator or device) through the Swift bindings.
+final class DuressTests: XCTestCase {
+    let fast = CreateConfig(kdf: KdfConfig(mCostKib: 64, tCost: 1, pCost: 1), maxAttempts: 0)
+    let noDelay = VaultConfig(deviceSecret: nil, minUnlockMs: 0)
+
+    func b(_ s: String) -> Data { Data(s.utf8) }
+    func prof(_ s: String) -> Profile { Profile(secret: b(s), settings: b("{}")) }
+
+    /// Storage implemented in Swift and called back from Rust.
+    final class MemStorage: VaultStorage, @unchecked Sendable {
+        var data: Data?
+        var stores = 0
+        func load() throws -> Data? { data }
+        func store(bytes: Data) throws {
+            stores += 1
+            data = bytes
+        }
+    }
+
+    var st: MemStorage!
+    var vault: Vault!
+    var decoy: UInt32 = 0
+
+    override func setUpWithError() throws {
+        st = MemStorage()
+        vault = try Vault.withStorage(storage: st, config: noDelay)
+        let admin = try vault.create(config: fast, primaryPin: b("482915"), profile: prof("real"))
+        decoy = try admin.addDecoy(pin: b("1379"), profile: prof("decoy"))
+        _ = try admin.addPanic(pin: b("0000"), opens: decoy, alsoWipe: [])
+    }
+
+    func secretOf(_ pin: String) throws -> String {
+        String(decoding: try vault.unlock(pin: b(pin)).profile().secret, as: UTF8.self)
+    }
+
+    func assertInvalidPin(_ block: () throws -> Void, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertThrowsError(try block(), file: file, line: line) { error in
+            guard case DuressError.InvalidPin = error else {
+                return XCTFail("expected InvalidPin, got \(error)", file: file, line: line)
+            }
+        }
+    }
+
+    func testPrimaryDecoyAndWrongPin() throws {
+        XCTAssertEqual(try secretOf("482915"), "real")
+        XCTAssertEqual(try secretOf("1379"), "decoy")
+        assertInvalidPin { _ = try vault.unlock(pin: b("9999")) }
+        XCTAssertEqual(UInt64(st.data!.count), vaultFileLen())
+    }
+
+    func testPanicWipesRealProfile() throws {
+        XCTAssertEqual(try secretOf("0000"), "decoy")
+        assertInvalidPin { _ = try vault.unlock(pin: b("482915")) }
+        XCTAssertEqual(try secretOf("1379"), "decoy")
+    }
+
+    func testManagementOnlyWithPrimaryPin() throws {
+        assertInvalidPin { _ = try vault.openAdmin(pin: b("1379")) }
+        let kinds = Set(try vault.openAdmin(pin: b("482915")).profiles().map { $0.kind })
+        XCTAssertEqual(kinds, [.decoy, .panic])
+    }
+
+    /// Keychain variant of the device-secret recipe from docs/INTEGRATION.md.
+    func testKeychainDeviceSecretBindsTheFile() throws {
+        let account = "c7-test"
+        let base: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "duress-tests",
+            kSecAttrAccount as String: account,
+        ]
+        SecItemDelete(base as CFDictionary)
+        var secret = Data(count: 32)
+        _ = secret.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, 32, $0.baseAddress!) }
+        var add = base
+        add[kSecValueData as String] = secret
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        let addStatus = SecItemAdd(add as CFDictionary, nil)
+        try XCTSkipIf(addStatus == errSecMissingEntitlement, "Keychain needs a host app with entitlements here")
+        XCTAssertEqual(addStatus, errSecSuccess)
+        defer { SecItemDelete(base as CFDictionary) }
+
+        var query = base
+        query[kSecReturnData as String] = true
+        var out: AnyObject?
+        XCTAssertEqual(SecItemCopyMatching(query as CFDictionary, &out), errSecSuccess)
+        let loaded = try XCTUnwrap(out as? Data)
+        XCTAssertEqual(loaded, secret)
+
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("c7")
+        try? FileManager.default.removeItem(at: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        _ = try Vault.withFile(path: url.path, config: VaultConfig(deviceSecret: loaded, minUnlockMs: 0))
+            .create(config: fast, primaryPin: b("2580"), profile: prof("real"))
+        let reopened = try Vault.withFile(path: url.path, config: VaultConfig(deviceSecret: loaded, minUnlockMs: 0))
+        XCTAssertEqual(String(decoding: try reopened.unlock(pin: b("2580")).profile().secret, as: UTF8.self), "real")
+        XCTAssertThrowsError(try Vault.withFile(path: url.path, config: noDelay).unlock(pin: b("2580"))) { error in
+            guard case DuressError.Corrupt = error else { return XCTFail("expected Corrupt, got \(error)") }
+        }
+    }
+
+    /// Secure Enclave variant: P-256 key in the enclave, ECDH with a fixed app public key, HKDF to 32 bytes.
+    /// The simulator has no Secure Enclave, so this only runs on a device.
+    func testSecureEnclaveDeviceSecretIsStable() throws {
+        try XCTSkipUnless(SecureEnclave.isAvailable, "no Secure Enclave (simulator)")
+        let enclaveKey = try SecureEnclave.P256.KeyAgreement.PrivateKey()
+        let fixedPeer = P256.KeyAgreement.PrivateKey().publicKey  // in an app: a constant public key
+        func derive() throws -> Data {
+            let shared = try enclaveKey.sharedSecretFromKeyAgreement(with: fixedPeer)
+            return shared.hkdfDerivedSymmetricKey(
+                using: SHA256.self, salt: Data(), sharedInfo: Data("duress/v1/device-secret".utf8),
+                outputByteCount: 32
+            ).withUnsafeBytes { Data($0) }
+        }
+        let a = try derive()
+        XCTAssertEqual(a.count, 32)
+        XCTAssertEqual(a, try derive())
+    }
+
+    /// Real Argon2id cost with the default parameters (64 MiB, t=3).
+    func testDefaultKdfTiming() throws {
+        let v = try Vault.withStorage(storage: MemStorage(), config: noDelay)
+        _ = try v.create(config: CreateConfig(kdf: KdfConfig(mCostKib: 65536, tCost: 3, pCost: 1), maxAttempts: 0),
+                         primaryPin: b("1"), profile: prof("x"))
+        let start = Date()
+        _ = try v.unlock(pin: b("1"))
+        let ms = Int(Date().timeIntervalSince(start) * 1000)
+        print("DuressTiming: default Argon2id unlock: \(ms) ms")
+        XCTAssertLessThan(ms, 30_000)
+    }
+
+    func testBip85() throws {
+        XCTAssertEqual(try coldcardDecoyIndex(words: 24, n: 1), 1001)
+    }
+}

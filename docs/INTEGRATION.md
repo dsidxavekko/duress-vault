@@ -4,7 +4,9 @@
 були **поза** сховищем: прапорці в налаштуваннях, імена файлів, різний UI.
 Цей документ — що має зробити застосунок, щоб не звести захист нанівець.
 
-Фрагменти коду нижче — ескізи, ще не перевірені на пристрої.
+Рецепт для Android перевірено на емуляторі (`keystoreDeviceSecretBindsTheFile` в `android/`), рецепт Secure
+Enclave — на симуляторі iOS (`testSecureEnclaveDeviceSecretIsStable` в `ios/`). На справжніх телефонах — ще ні.
+Варіант із Keychain не перевірено: тестам Swift-пакета без застосунку-хоста Keychain недоступний.
 
 ## 1. Секрет пристрою (R13)
 
@@ -27,9 +29,19 @@ val mac = Mac.getInstance("HmacSHA256").apply { init(ks.getKey(alias, null)) }
 val deviceSecret = mac.doFinal("duress/v1/device-secret".toByteArray())  // 32 байти
 ```
 
-**iOS.** Ключ P-256 у Secure Enclave, секрет = ECDH із фіксованим публічним ключем застосунку → HKDF; або, простіше
-й слабше, 32 випадкові байти в Keychain з `kSecAttrAccessibleWhenUnlockedThisDeviceOnly` (не потрапляє в бекап і
-на інший пристрій).
+**iOS.** Ключ P-256 у Secure Enclave, секрет = ECDH із фіксованим публічним ключем застосунку → HKDF:
+
+```swift
+// enclaveKey створюється один раз і зберігається через його dataRepresentation (у Keychain);
+// appPublicKey — константа застосунку.
+let shared = try enclaveKey.sharedSecretFromKeyAgreement(with: appPublicKey)
+let deviceSecret = shared.hkdfDerivedSymmetricKey(
+    using: SHA256.self, salt: Data(), sharedInfo: Data("duress/v1/device-secret".utf8), outputByteCount: 32
+).withUnsafeBytes { Data($0) }
+```
+
+Простіший і слабший варіант — 32 випадкові байти в Keychain з `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`
+(не потрапляє в бекап і на інший пристрій).
 
 Секрет пристрою **один на всі профілі** і не залежить від PIN — його наявність нічого не каже про приманки.
 
