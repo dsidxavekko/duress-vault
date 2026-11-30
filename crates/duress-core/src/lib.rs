@@ -15,10 +15,10 @@
 //!
 //! let vault = Vault::new(FileStorage::new("/data/app/files/c7"), VaultOptions::default());
 //! let mut admin = vault.create(CreateOptions::default(), b"482915", Profile::new(b"real seed".to_vec(), b"{}".to_vec()))?;
-//! let decoy = admin.add_decoy(b"1379", Profile::new(b"decoy seed".to_vec(), b"{}".to_vec()))?;
-//! admin.add_panic(b"0000", decoy, &[])?;
+//! let decoy = admin.add_decoy(b"135791", Profile::new(b"decoy seed".to_vec(), b"{}".to_vec()))?;
+//! admin.add_panic(b"246802", decoy, &[])?;
 //!
-//! let session = vault.unlock(b"1379")?; // decoy; the app cannot tell, and neither can the attacker
+//! let session = vault.unlock(b"135791")?; // decoy; the app cannot tell, and neither can the attacker
 //! # Ok::<(), duress_core::Error>(())
 //! ```
 

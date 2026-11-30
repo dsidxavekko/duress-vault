@@ -1,109 +1,111 @@
-# Інтеграція в гаманець — чекліст (R10, R13, R14)
+# Integrating into a wallet — checklist (R10, R13, R14)
 
-Бібліотека ховає структуру профілів у файлі сховища. Але більшість витоків у розібраних гаманцях
-були **поза** сховищем: прапорці в налаштуваннях, імена файлів, різний UI.
-Цей документ — що має зробити застосунок, щоб не звести захист нанівець.
+The library hides the structure of profiles inside the vault file. But most leaks found in existing wallets were
+**outside** the vault: flags in settings, file names, a different UI. This document lists what the application has
+to do so it does not undo the protection.
 
-Обидва рецепти під'єднано в демо (`demo/flutter`: `MainActivity.kt`, `AppDelegate.swift`) і перевірено його
-наскрізним тестом на емуляторі й симуляторі. Рецепт для Android перевірено на емуляторі (`keystoreDeviceSecretBindsTheFile` в `android/`), рецепт Secure
-Enclave — на симуляторі iOS (`testSecureEnclaveDeviceSecretIsStable` в `ios/`). На справжніх телефонах — ще ні.
-Варіант із Keychain не перевірено: тестам Swift-пакета без застосунку-хоста Keychain недоступний.
+Both device-secret recipes below are wired into the demo (`demo/flutter`: `MainActivity.kt`, `AppDelegate.swift`)
+and checked by its end-to-end test on the Android emulator and the iOS simulator. The Android recipe also passes
+on real phones (`keystoreDeviceSecretBindsTheFile` in `android/`: Pixel 10 Pro, Redmi Note 11, Redmi Note 12); the
+Secure Enclave recipe so far only on the iOS simulator (`testSecureEnclaveDeviceSecretIsStable` in `ios/`). The
+Keychain-only fallback has not been tested on a device.
 
-## 1. Секрет пристрою (R13)
+## 1. Device secret (R13)
 
-Без `device_secret` копію файлу можна підбирати офлайн, а зовнішній шар — лише вибілювання. Секрет має бути
-32 байти, однакові між запусками й недоступні поза пристроєм.
+Without `device_secret` a copy of the file can be brute-forced offline, and the outer layer is only whitening. The
+secret must be 32 bytes, stable across launches and unavailable outside the device.
 
-**Android.** HMAC-ключ у Android Keystore (StrongBox, якщо є), секрет = HMAC від фіксованої мітки:
+**Android.** An HMAC key in the Android Keystore (StrongBox when available); the secret is an HMAC of a fixed label:
 
 ```kotlin
-val alias = "c7"  // нейтральне ім'я, без "duress"/"decoy"
+val alias = "c7"  // neutral name: no "duress"/"decoy"
 val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
 if (!ks.containsAlias(alias)) {
     KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_HMAC_SHA256, "AndroidKeyStore").apply {
         init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN)
-            .setIsStrongBoxBacked(hasStrongBox)   // якщо пристрій підтримує
+            .setIsStrongBoxBacked(hasStrongBox)   // if the device supports it
             .build())
     }.generateKey()
 }
 val mac = Mac.getInstance("HmacSHA256").apply { init(ks.getKey(alias, null)) }
-val deviceSecret = mac.doFinal("duress/v1/device-secret".toByteArray())  // 32 байти
+val deviceSecret = mac.doFinal("duress/v1/device-secret".toByteArray())  // 32 bytes
 ```
 
-**iOS.** Ключ P-256 у Secure Enclave, секрет = ECDH із фіксованим публічним ключем застосунку → HKDF:
+**iOS.** A P-256 key in the Secure Enclave; the secret is ECDH with a fixed application public key, then HKDF:
 
 ```swift
-// enclaveKey створюється один раз і зберігається через його dataRepresentation (у Keychain);
-// appPublicKey — константа застосунку.
+// enclaveKey is created once and persisted via its dataRepresentation (in the Keychain);
+// appPublicKey is an application constant.
 let shared = try enclaveKey.sharedSecretFromKeyAgreement(with: appPublicKey)
 let deviceSecret = shared.hkdfDerivedSymmetricKey(
     using: SHA256.self, salt: Data(), sharedInfo: Data("duress/v1/device-secret".utf8), outputByteCount: 32
 ).withUnsafeBytes { Data($0) }
 ```
 
-Простіший і слабший варіант — 32 випадкові байти в Keychain з `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`
-(не потрапляє в бекап і на інший пристрій).
+A simpler and weaker option is 32 random bytes in the Keychain with `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`
+(not included in backups and not moved to another device).
 
-Секрет пристрою **один на всі профілі** і не залежить від PIN — його наявність нічого не каже про приманки.
+The device secret is **the same for all profiles** and does not depend on the PIN — its existence says nothing about
+decoys.
 
-## 2. Що зберігати і де
+## 2. What to store, and where
 
-| Що | Правило |
+| What | Rule |
 | --- | --- |
-| Файл сховища | Одне нейтральне ім'я (напр. `files/c7`), створюється одразу при першому запуску навіть без приманок — тоді його наявність нічого не означає |
-| Налаштування гаманця (валюта, мова, мережа, список акаунтів) | **Лише** в `settings` профілю. Жодних `isDuressEnabled`, кількості PIN-ів, «останній відкритий профіль» у SharedPreferences / UserDefaults |
-| Бази SDK (BDK SQLite, кеш Zcash, Monero wallet-файли) | Ім'я — `session.blob_name("bdk.sqlite")`, вміст шифрувати `session.blob_key()`. Однакова кількість і приблизно однаковий розмір файлів у кожного профілю; записувати у випадковому порядку (R10, R12) |
-| Ключі Keystore / Keychain | Не створювати окремий ключ на профіль з іменем, що видає профіль. Один нейтральний ключ для секрету пристрою |
-| Логи, crash-репорти, аналітика | Ніколи не писати тип профілю, результат розблокування чи кількість профілів |
+| Vault file | One neutral name (e.g. `files/c7`), created on first launch even without decoys — then its presence means nothing |
+| Wallet settings (currency, language, network, account list) | **Only** in the profile's `settings`. No `isDuressEnabled`, number of PINs or "last opened profile" in SharedPreferences / UserDefaults |
+| SDK databases (BDK SQLite, Zcash cache, Monero wallet files) | Name via `session.blob_name("bdk.sqlite")`, encrypt contents with `session.blob_key()`. The same number and roughly the same size of files for every profile; write them in random order (R10, R12) |
+| Keystore / Keychain keys | Do not create a per-profile key whose name reveals the profile. One neutral key for the device secret |
+| Logs, crash reports, analytics | Never record the profile kind, the unlock outcome or the number of profiles |
 
-## 3. Поведінка UI (R14)
+## 3. UI behaviour (R14)
 
-- **Однаковий UI для всіх профілів.** Приманка — повноцінний гаманець зі своїми налаштуваннями, історією,
-  адресами. Екран «Безпека» в приманці має існувати й виглядати так само; керування приманками відкривається
-  лише через `open_admin` з повторним введенням основного PIN.
-- **Клавіатура не повинна вчитися на PIN-ах і сід-фразі.** Вимкнути підказки, автокорекцію й персоналізоване
-  навчання клавіатури (Android `IME_FLAG_NO_PERSONALIZED_LEARNING`; Flutter `enableIMEPersonalizedLearning: false`,
-  `enableSuggestions: false`, `autocorrect: false`), інакше клавіатура може запам'ятати й підказувати PIN приманки
-  чи справжній PIN.
-- **PIN щонайменше з 6 цифр** для всіх профілів (справжнього, приманки, panic). Ціна спроби ≥ 750 мс + Argon2id,
-  тож 6 цифр — це ≈ 200 годин перебору через застосунок, а 4 цифри — лише ≈ 2 години (`docs/SPEC.md` §10.2).
-- **Ручне підтвердження PIN** (кнопка «OK»), без автоперевірки на N-й цифрі — інакше довжина PIN видає профіль.
-- **Один і той самий час розблокування.** Бібліотека вже вирівнює час (`min_unlock_duration`); не додавати
-  поверх нього анімацій чи запитів до мережі, які залежать від профілю, *до* показу головного екрана.
-- **Після panic** застосунок показує приманку одразу. Видалення файлів SDK справжнього профілю (вони вже
-  нечитабельні — ключ зник разом зі слотом) — лише у фоні після показу (R11).
-- **Біометрія.** Відбиток можна прив'язати лише до одного профілю, а під примусом нападник прикладе палець сам.
-  Рекомендація: коли налаштовано приманку, вимикати біометрію або прив'язувати її до приманки. Якщо біометрія
-  відкриває справжній профіль, попередити про це користувача.
-- **Список недавніх застосунків:** `FLAG_SECURE` (Android) / розмиття при переході у фон (iOS), щоб знімок
-  екрана справжнього профілю не лишився в перемикачі задач.
-- **Буфер обміну:** не копіювати сід-фразу; адреси — з автоочищенням.
-- **Сповіщення:** не показувати сум і транзакцій на заблокованому екрані; сповіщення справжнього профілю не
-  мають приходити, коли відкрита приманка.
+- **The same UI for every profile.** A decoy is a complete wallet with its own settings, history and addresses. The
+  "Security" screen must exist in a decoy and look the same; decoy management opens only through `open_admin`
+  with the primary PIN entered again.
+- **The keyboard must not learn PINs or the seed phrase.** Turn off suggestions, autocorrect and personalised
+  keyboard learning (Android `IME_FLAG_NO_PERSONALIZED_LEARNING`; Flutter `enableIMEPersonalizedLearning: false`,
+  `enableSuggestions: false`, `autocorrect: false`), otherwise the keyboard may remember and suggest the decoy or the
+  real PIN.
+- **PINs of at least 6 digits** for every profile (real, decoy, panic). An attempt costs ≥ 750 ms + Argon2id, so 6
+  digits mean ≈ 200 hours of guessing through the app, while 4 digits mean only ≈ 2 hours (`docs/SPEC.md` §10.2).
+- **Manual PIN confirmation** (an "OK" button), no automatic check on the N-th digit — otherwise PIN length reveals
+  the profile.
+- **The same unlock time.** The library already equalises timing (`min_unlock_duration`); do not add
+  profile-dependent animations or network requests *before* the home screen is shown.
+- **After panic** the app shows the decoy immediately. Deleting the real profile's SDK files (already unreadable —
+  the key disappeared with the slot) happens only in the background after that (R11).
+- **Biometrics.** A fingerprint can be bound to one profile only, and under coercion the attacker will press the
+  finger themselves. Recommendation: when a decoy is set up, disable biometrics or bind them to the decoy. If
+  biometrics open the real profile, warn the user.
+- **Recent-apps list:** `FLAG_SECURE` (Android) / blur when moving to the background (iOS), so a screenshot of the
+  real profile does not stay in the task switcher.
+- **Clipboard:** never copy the seed phrase; addresses only with auto-clear.
+- **Notifications:** no amounts or transactions on the lock screen; the real profile's notifications must not
+  arrive while a decoy is open.
 
-## 4. Резервні копії ОС
+## 4. OS backups
 
-- Android: виключити файл сховища й бази SDK з автобекапу (`android:allowBackup="false"` або
-  `dataExtractionRules`), інакше копія в хмарі переживе panic.
-- iOS: `isExcludedFromBackup` для файлів сховища й SDK.
+- Android: exclude the vault file and SDK databases from auto-backup (`android:allowBackup="false"` or
+  `dataExtractionRules`), otherwise a cloud copy survives a panic.
+- iOS: `isExcludedFromBackup` for the vault and SDK files.
 
-## 5. Мережа
+## 5. Network
 
-Справжній і приманковий профілі синхронізуються з різними адресами. Якщо синхронізація йде одночасно, вузол
-або провайдер бачить обидва набори з однієї IP — це прив'язує приманку до справжнього гаманця. Синхронізувати
-лише відкритий профіль; за можливості через Tor.
+The real and decoy profiles sync different addresses. If they sync at the same time, a node or provider sees both
+sets from the same IP — which links the decoy to the real wallet. Sync only the open profile; use Tor if possible.
 
-## 6. Бекап сід-фрази і ризик втрати (G4)
+## 6. Seed backup and the risk of loss (G4)
 
-- Перед налаштуванням panic PIN — обов'язкове попередження: panic **знищує** справжній профіль на пристрої,
-  відновлення лише з бекапу сід-фрази.
-- Приманку з BIP-85 (`bip85::derive_bip39`, індекси Coldcard) можна відновити з того самого бекапу, тож окремий
-  бекап приманки не потрібен.
-- Автостирання після N невдалих спроб (`max_attempts`) за замовчуванням вимкнене; вмикати лише після
-  підтвердження, що бекап є.
+- Before setting up a panic PIN — a mandatory warning: panic **destroys** the real profile on the device; recovery
+  is only possible from the seed backup.
+- A BIP-85 decoy (`bip85::derive_bip39`, Coldcard indexes) can be restored from the same backup, so the decoy needs
+  no separate backup.
+- Auto-wipe after N failed attempts (`max_attempts`) is disabled by default; enable it only after confirming a
+  backup exists.
 
-## 7. Обмеження, про які варто сказати користувачу
+## 7. Limitations worth telling the user
 
-- Не захищає від криміналістичної лабораторії (A4) і шкідливого коду на пристрої (A5).
-- Не допоможе, якщо нападник знає xpub або очікуваний баланс (A3) — тоді лише panic.
-- Одне сховище — один процес: бібліотека серіалізує доступ у межах процесу, але не між процесами.
+- No protection against a forensic lab (A4) or malware on the device (A5).
+- No help if the attacker knows the xpub or the expected balance (A3) — then only panic helps.
+- One vault, one process: the library serialises access within a process, not across processes.

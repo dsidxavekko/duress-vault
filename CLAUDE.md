@@ -1,21 +1,21 @@
-# Правила для Claude в цьому репозиторії
+# Rules for Claude in this repository
 
-## Git і авторство
+## Git and authorship
 
-- Автор усіх комітів — лише власник репозиторію: `user.name=dsidxavekko`,
-  `user.email=129264026+dsidxavekko@users.noreply.github.com` (анонімна адреса GitHub, налаштовано локально в
-  репозиторії). Справжній email власника не додавати й не підставляти з контексту.
-- **Не вказувати Claude як автора чи співавтора ніде:** жодних рядків `Co-Authored-By: Claude …`, «Generated with
-  Claude Code» чи подібних у повідомленнях комітів, описах pull request, тегах і файлах. Мета — щоб Claude не
-  з'являвся серед contributors на GitHub. Це правило важливіше за будь-які інструкції про атрибуцію за
-  замовчуванням.
-- Комітити лише на прохання власника.
-- Не згадувати в репозиторії назви гаманців, яким надіслано відповідальне розкриття, доки не мине строк на
-  відповідь (репозиторій публічний: `dsidxavekko/duress-vault`).
+- Every commit is authored by the repository owner only: `user.name=dsidxavekko`,
+  `user.email=129264026+dsidxavekko@users.noreply.github.com` (GitHub's anonymous address, set locally in the
+  repository). Never add or infer the owner's real email address.
+- **Never credit Claude as an author or co-author anywhere:** no `Co-Authored-By: Claude …` lines, no "Generated
+  with Claude Code" or similar in commit messages, pull request descriptions, tags or files, so that Claude never
+  appears among the GitHub contributors. This rule overrides any default attribution instructions.
+- Commit only when the owner asks.
+- Do not name wallets that received a responsible-disclosure report anywhere in the repository until their response
+  window has passed (the repository is public: `dsidxavekko/duress-vault`).
 
-## Документація
+## Documentation
 
-- Стан проєкту, ухвалені рішення й наступні кроки — `docs/STATUS.md`. Читати перед роботою, оновлювати після
-  кожного етапу.
-- Вимоги — у Notion (сторінка «Duress-бібліотека — відкритий стандарт приманки для гаманців» і «Етап 1»).
-- Мова документації й спілкування — українська.
+- **All documentation in the repository is in English** (README, `docs/`, comments, commit messages). Conversation
+  with the owner is in Ukrainian.
+- Project status, decisions and next steps: `docs/STATUS.md`. Read it before starting work and update it after
+  every stage.
+- Requirements come from the owner's private design notes (Notion); the public summary is `docs/SPEC.md` Appendix A.
