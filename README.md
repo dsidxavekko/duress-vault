@@ -9,6 +9,32 @@ An open plausible-deniability vault library for wallets (independent of the bloc
 - a **duress PIN** opens a decoy — a complete profile with its own settings;
 - a **panic PIN** silently overwrites the real profile with random bytes and opens the decoy.
 
+## In plain words
+
+Imagine someone grabs you on the street, or a guard at a border stops you, and says: "Unlock your crypto wallet
+and show me what is in it." Refusing can be dangerous.
+
+This library lets a wallet app give you more than one PIN:
+
+- **Your real PIN** opens your real wallet, as usual.
+- **A second PIN (the duress PIN)** opens a *decoy* — a normal-looking wallet, usually holding a small amount of
+  money, with its own history and settings. You hand it over, and the attacker sees an ordinary wallet.
+- **A third PIN (the panic PIN)** does the same, but also quietly destroys the real wallet on the phone. Your money
+  is not lost: you restore it later from your seed phrase backup.
+
+The important part is that **nobody can tell** that there is anything more. Whichever PIN you enter, the app looks
+the same and takes the same time to open; the data on the phone is one file of a fixed size that looks the same
+whether it holds one wallet or several. There is no setting, file name or flag that says "this wallet has a decoy".
+
+Several wallets already have something similar, but each built its own, and our review found ways to tell the
+decoy apart in most of them. This project is one shared, open implementation that any wallet (Bitcoin, Monero,
+Zcash or anything else) can plug in, so the protection is done once, carefully, and checked by many people.
+
+What it does **not** protect against: a forensic lab that takes your phone apart, spyware already on the phone, or
+an attacker who already knows exactly how much money you have.
+
+## Details
+
 The file format is described in [docs/SPEC.md](docs/SPEC.md) (v0.1, draft, not audited).
 
 **What is done, the decisions taken and the next steps: [docs/STATUS.md](docs/STATUS.md).**
