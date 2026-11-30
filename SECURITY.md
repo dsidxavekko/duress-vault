@@ -1,0 +1,59 @@
+# Security policy
+
+duress-vault protects people under coercion, so a flaw in it can put someone at physical risk, not only their
+funds. Please report vulnerabilities privately and give us time to fix them before anything is published.
+
+## Status
+
+The library and its specification (`docs/SPEC.md`, v0.1 draft) have **not been audited**. No release is
+recommended for protecting real funds yet. Reports against the current `main` branch are welcome.
+
+| Version | Supported |
+| --- | --- |
+| `main` | Yes |
+| anything else | No |
+
+## How to report
+
+Use GitHub's private vulnerability reporting: open the repository's **Security** tab and choose **Report a
+vulnerability**. Only the maintainer sees the report.
+
+Please do not open a public issue, pull request or discussion for a vulnerability.
+
+A useful report says:
+
+- what is affected (file format, unlock logic, panic, bindings, build hook, demo, documentation);
+- which threat it concerns (A1–A5 and G1–G4 in `docs/SPEC.md` Appendix A), and what an attacker gains;
+- how to reproduce it: a test, a crafted vault file, a fuzz input or a sequence of calls;
+- the commit you tested.
+
+## What to expect
+
+- Acknowledgement within 7 days.
+- An assessment, and a plan or a fix, within 30 days.
+- Coordinated disclosure: we publish a GitHub security advisory together with the fix, normally within 90 days of
+  the report. If a fix needs longer (for example a format change), we agree a date with you.
+- Credit in the advisory, under the name you choose, unless you prefer to stay anonymous.
+
+## Scope
+
+In scope:
+
+- anything that lets an attacker tell which profile is open, how many profiles exist, or that a panic PIN was used,
+  from the vault file, timing, file sizes or write patterns (G2);
+- recovering a profile's secret without its PIN, or opening one profile with another profile's PIN;
+- a panic PIN that leaves the real profile recoverable, or a panic or auto-wipe that destroys data it should not
+  (G4);
+- crashes, hangs or excessive memory use caused by a crafted vault file;
+- bindings (Kotlin, Swift, Python, Dart) or the Dart build hook undoing these properties;
+- mistakes in `docs/SPEC.md` or `docs/INTEGRATION.md` that would lead a wallet to build something insecure.
+
+Out of scope, as stated in the threat model: forensic extraction of a seized device (A4), malware running on the
+device (A5), and an attacker who already knows the real wallet's xpub or balance (A3). Bytes that leave Rust are not
+zeroised in the bindings; this is a known limitation (`README.md`), but a concrete way to exploit it is still
+welcome.
+
+## Testing
+
+Test against your own builds, local vault files and test devices only. Do not test against other people's wallets
+or devices.

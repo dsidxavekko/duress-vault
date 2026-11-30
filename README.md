@@ -15,6 +15,8 @@ The file format is described in [docs/SPEC.md](docs/SPEC.md) (v0.1, draft, not a
 
 > Not audited. Do not protect real funds with it yet.
 
+Found a vulnerability? Please report it privately: [SECURITY.md](SECURITY.md).
+
 ## Layout
 
 | Path | Contents |
