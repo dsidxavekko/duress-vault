@@ -27,6 +27,7 @@ for t in $TARGETS; do
   ARGS+=(-library "target/$t/release/libduress_ffi.a" -headers "$HEADERS")
 done
 xcodebuild -create-xcframework "${ARGS[@]}" -output ios/DuressFFI.xcframework >/dev/null
+mkdir -p ios/Sources/Duress
 cp "$GEN/duress_ffi.swift" ios/Sources/Duress/duress_ffi.swift
 # Dynamic libraries for the Dart package's build hook (Flutter wraps them into frameworks).
 mkdir -p dart/duress/native/ios/iphoneos dart/duress/native/ios/iphonesimulator
