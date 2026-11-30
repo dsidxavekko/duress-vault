@@ -1,4 +1,4 @@
-# duress-lib
+# duress-vault
 
 Відкрита бібліотека сховища з правдоподібним запереченням для гаманців (не залежить від мережі):
 
@@ -95,4 +95,4 @@ cargo run -p duress-core --example gen_vectors --features insecure-test-rng
 
 ## Ліцензія
 
-MIT OR Apache-2.0
+На вибір: [MIT](LICENSE-MIT) або [Apache-2.0](LICENSE-APACHE).
