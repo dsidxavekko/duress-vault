@@ -43,7 +43,8 @@ Dart, pitfalls), then the checklist [docs/INTEGRATION.md](docs/INTEGRATION.md). 
 
 The file format is described in [docs/SPEC.md](docs/SPEC.md) (v0.1, draft, not audited).
 
-**What is done, the decisions taken and the next steps: [docs/STATUS.md](docs/STATUS.md).**
+**What is done, the decisions taken and the next steps: [docs/STATUS.md](docs/STATUS.md); where the project is
+going: [docs/ROADMAP.md](docs/ROADMAP.md).**
 
 > Not audited. Do not protect real funds with it yet.
 
@@ -70,6 +71,7 @@ provenance attestations.
 | `docs/SPEC.md` | Specification of the format and the unlock algorithm, decisions, threat model |
 | `docs/GETTING-STARTED.md` | Guide for wallet teams: install, step-by-step code (Kotlin, Swift, Dart), pitfalls |
 | `docs/API.md` | API reference of the bindings, with error handling |
+| `docs/ROADMAP.md` | What comes next: integration kit (checker, adapters, UI components, agent instructions), audit |
 | `docs/INTEGRATION.md` | Wallet integration checklist: device secret, OS metadata, UI, backups |
 | `reference/python` | Independent pure-Python reader written from SPEC only (tests only) |
 | `fuzz/` | cargo-fuzz targets (nightly Rust; separate workspace) |

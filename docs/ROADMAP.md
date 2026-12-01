@@ -1,0 +1,63 @@
+# Roadmap
+
+Where the project is going after the v0.1 reference implementation. The current state, done work and measurements
+are in [STATUS.md](STATUS.md); this file is about what comes next and why.
+
+## Goal: integration a wallet team can trust, in one step
+
+The aim is that a wallet developer can tell their coding agent "integrate duress-vault into our wallet", and the
+agent does it correctly — and proves it. That needs more than the library: most leaks we found in existing wallets
+were outside the vault (settings flags, file names, UI), so the product is the library **plus** ready-made platform
+pieces, UI components, instructions an agent can follow, and automatic checks of the finished integration.
+
+What one prompt cannot replace, and the roadmap does not try to: product decisions that belong to the wallet team
+(where decoy management lives, what a decoy shows, how to talk to users about the risk of loss), human review of the
+change, and an external audit of the library before it protects real funds.
+
+## Now (v0.1.x)
+
+- [x] Reference implementation, specification v0.1, bindings, demo, CI, fuzzing, statistical timing test.
+- [x] Guides for wallet teams: [GETTING-STARTED.md](GETTING-STARTED.md), [API.md](API.md),
+      [INTEGRATION.md](INTEGRATION.md).
+- [x] Release workflow with prebuilt packages, checksums and build provenance (`v0.1.0-alpha.1`).
+- [ ] Talk to wallet teams: Cake Wallet first (issue #3005, Flutter), then other wallets. Ask whether
+      they would integrate the library directly or prefer a ready-made plugin (below); their answer sets the order
+      of the next milestones.
+- [ ] Grant applications (HRF, OpenSats, ZCG, MAGIC) with an external audit as a separate milestone.
+
+## Next: integration kit
+
+In priority order. 1 and 2 remove most of the risk; 3 and 4 make agent-driven integration practical.
+
+1. **Integration checker** — automatic checks a wallet (or its agent) runs after integrating. Without this, "one
+   prompt" would be unsafe.
+   - Static scan of the app for traces outside the vault: profile flags in SharedPreferences/UserDefaults, file or
+     key names mentioning duress/decoy/hidden, per-profile Keystore/Keychain aliases, vault file not excluded from
+     OS backups, PIN fields with keyboard learning on.
+   - End-to-end scenario on a device: real, duress, panic and wrong PINs; after a panic the real PIN is rejected;
+     the app looks the same for every profile.
+   - App-level timing test (the library's statistical test, run through the app's own unlock path), so the app's
+     own work does not undo the library's padding.
+   - Output a clear pass/fail report; an agent does not report "done" until it passes.
+2. **Platform adapters** — so wallets stop hand-writing the security-sensitive glue.
+   - `duress_flutter`: Flutter plugin with the device secret (Android Keystore/StrongBox, iOS Secure Enclave) built
+     in, a neutral file location, backup exclusion, and vault calls off the UI isolate. First, because Cake is a
+     Flutter wallet.
+   - Then thin Android (Kotlin) and iOS (Swift) adapters with the same responsibilities.
+3. **UI components** — the parts where most existing wallets leaked.
+   - PIN entry with an explicit OK button and keyboard learning disabled.
+   - Decoy and panic-PIN setup flows, including the mandatory backup warning and BIP-85 decoy generation.
+   - A recommended pattern for the decoy-management entry point (open question in GETTING-STARTED.md §5), settled
+     with wallet teams.
+4. **Instructions for coding agents** — an `AGENTS.md` / skill in the repository: the integration plan step by
+   step, what is allowed and forbidden, migration of existing users, and "run the integration checker before you
+   finish". Quick to write from the existing guides once 1–3 exist.
+
+## Later
+
+- **External audit** of the library and specification (funded by grants); specification v1.0 after it, with any
+  format changes it requires and a migration path.
+- **First production integration** with a wallet partner, including testing on iPhones (not yet done on a device).
+- Zeroising secrets on the platform side of the bindings where the platform allows it.
+- More platforms if wallets ask: React Native, desktop wallets (Python/Rust are already available).
+- Publication of the review of existing duress implementations, after the responsible-disclosure window.
