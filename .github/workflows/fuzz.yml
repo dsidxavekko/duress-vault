@@ -3,9 +3,15 @@
 name: Fuzz
 
 on:
+  # Documentation-only changes need no build: skip them (most of the wait is for macOS runners).
   push:
     branches: [main]
+    paths-ignore: &docs
+      - "**.md"
+      - "docs/**"
+      - "LICENSE-*"
   pull_request:
+    paths-ignore: *docs
   schedule:
     - cron: "17 3 * * 1"
   workflow_dispatch:

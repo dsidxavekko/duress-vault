@@ -5,9 +5,15 @@
 name: Mobile
 
 on:
+  # Documentation-only changes need no build: skip them (most of the wait is for macOS runners).
   push:
     branches: [main]
+    paths-ignore: &docs
+      - "**.md"
+      - "docs/**"
+      - "LICENSE-*"
   pull_request:
+    paths-ignore: *docs
   workflow_dispatch:
 
 permissions:
