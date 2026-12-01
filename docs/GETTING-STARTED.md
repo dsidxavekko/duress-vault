@@ -56,7 +56,7 @@ dependencies {
 `minSdk` 24. Native libraries are included for `arm64-v8a`, `armeabi-v7a` and `x86_64`.
 
 **iOS.** Unzip `duress-ios-<version>.zip` and add the folder as a local Swift package (Xcode → Add Package
-Dependencies → Add Local…), then `import Duress`. iOS 15+, device (arm64) and Apple Silicon simulator.
+Dependencies → Add Local…), then `import Duress`. iOS 15+, device (arm64) and simulator (arm64 and x86_64, i.e. Apple Silicon and Intel Macs).
 
 **Flutter.** Unzip `duress-dart-<version>.zip` next to your app and add a path dependency:
 

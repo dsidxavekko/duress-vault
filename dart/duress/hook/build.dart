@@ -4,7 +4,8 @@
 // Prebuilt libraries are staged in native/ by the build scripts (not committed):
 //   native/libduress_ffi.dylib | .so | duress_ffi.dll    host (scripts/gen-bindings.sh) — dart test
 //   native/android/<abi>/libduress_ffi.so                 scripts/build-android.sh
-//   native/ios/<iphoneos|iphonesimulator>/libduress_ffi.dylib   scripts/build-ios.sh
+//   native/ios/iphoneos/libduress_ffi.dylib                     scripts/build-ios.sh
+//   native/ios/iphonesimulator/<arm64|x86_64>/libduress_ffi.dylib
 import 'dart:io';
 
 import 'package:code_assets/code_assets.dart';
@@ -16,8 +17,9 @@ void main(List<String> args) async {
     final code = input.config.code;
     final path = switch (code.targetOS) {
       OS.android => 'native/android/${_androidAbi(code.targetArchitecture)}/libduress_ffi.so',
-      OS.iOS => 'native/ios/${code.iOS.targetSdk == IOSSdk.iPhoneSimulator ? 'iphonesimulator' : 'iphoneos'}'
-          '/libduress_ffi.dylib',
+      OS.iOS => code.iOS.targetSdk == IOSSdk.iPhoneSimulator
+          ? 'native/ios/iphonesimulator/${_appleArch(code.targetArchitecture)}/libduress_ffi.dylib'
+          : 'native/ios/iphoneos/libduress_ffi.dylib',
       OS.macOS => 'native/libduress_ffi.dylib',
       OS.windows => 'native/duress_ffi.dll',
       _ => 'native/libduress_ffi.so',
@@ -42,6 +44,12 @@ void main(List<String> args) async {
     );
   });
 }
+
+String _appleArch(Architecture arch) => switch (arch) {
+      Architecture.arm64 => 'arm64',
+      Architecture.x64 => 'x86_64',
+      _ => throw UnsupportedError('duress: no iOS simulator build for $arch'),
+    };
 
 String _androidAbi(Architecture arch) => switch (arch) {
       Architecture.arm64 => 'arm64-v8a',

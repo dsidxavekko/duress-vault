@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Builds duress-ffi for iOS (device arm64 + Apple Silicon simulator), packs DuressFFI.xcframework and
-# generates the Swift bindings into the ios/ Swift package. Needs full Xcode.
+# Builds duress-ffi for iOS (device arm64; simulator arm64 + x86_64 for Apple Silicon and Intel Macs), packs
+# DuressFFI.xcframework and generates the Swift bindings into the ios/ Swift package. Needs full Xcode.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export IPHONEOS_DEPLOYMENT_TARGET=15.0
-TARGETS="aarch64-apple-ios aarch64-apple-ios-sim"
+TARGETS="aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios"
 for t in $TARGETS; do
   cargo build -p duress-ffi --release --target "$t"
 done
@@ -21,20 +21,29 @@ mkdir -p "$HEADERS"
 cp "$GEN/duress_ffiFFI.h" "$HEADERS/"
 mv "$GEN/duress_ffiFFI.modulemap" "$HEADERS/module.modulemap"
 
+# An XCFramework holds one library per platform, so both simulator architectures go into one fat archive.
+SIM=target/ios-simulator-universal
+mkdir -p "$SIM"
+lipo -create target/aarch64-apple-ios-sim/release/libduress_ffi.a target/x86_64-apple-ios/release/libduress_ffi.a \
+  -output "$SIM/libduress_ffi.a"
 rm -rf ios/DuressFFI.xcframework
-ARGS=()
-for t in $TARGETS; do
-  ARGS+=(-library "target/$t/release/libduress_ffi.a" -headers "$HEADERS")
-done
-xcodebuild -create-xcframework "${ARGS[@]}" -output ios/DuressFFI.xcframework >/dev/null
+xcodebuild -create-xcframework \
+  -library target/aarch64-apple-ios/release/libduress_ffi.a -headers "$HEADERS" \
+  -library "$SIM/libduress_ffi.a" -headers "$HEADERS" \
+  -output ios/DuressFFI.xcframework >/dev/null
 mkdir -p ios/Sources/Duress
 cp "$GEN/duress_ffi.swift" ios/Sources/Duress/duress_ffi.swift
-# Dynamic libraries for the Dart package's build hook (Flutter wraps them into frameworks).
-mkdir -p dart/duress/native/ios/iphoneos dart/duress/native/ios/iphonesimulator
-cp target/aarch64-apple-ios/release/libduress_ffi.dylib dart/duress/native/ios/iphoneos/
-cp target/aarch64-apple-ios-sim/release/libduress_ffi.dylib dart/duress/native/ios/iphonesimulator/
+
+# Dynamic libraries for the Dart package's build hook (Flutter wraps them into frameworks). The hook is asked for one
+# architecture at a time, so the simulator libraries stay separate per architecture.
+NATIVE=dart/duress/native/ios
+rm -rf "$NATIVE"
+mkdir -p "$NATIVE/iphoneos" "$NATIVE/iphonesimulator/arm64" "$NATIVE/iphonesimulator/x86_64"
+cp target/aarch64-apple-ios/release/libduress_ffi.dylib "$NATIVE/iphoneos/"
+cp target/aarch64-apple-ios-sim/release/libduress_ffi.dylib "$NATIVE/iphonesimulator/arm64/"
+cp target/x86_64-apple-ios/release/libduress_ffi.dylib "$NATIVE/iphonesimulator/x86_64/"
 # rustc records the build path as the install name; apps load it from their bundle via @rpath.
-for sdk in iphoneos iphonesimulator; do
-  install_name_tool -id @rpath/libduress_ffi.dylib "dart/duress/native/ios/$sdk/libduress_ffi.dylib" 2>/dev/null
+for lib in "$NATIVE"/iphoneos/libduress_ffi.dylib "$NATIVE"/iphonesimulator/*/libduress_ffi.dylib; do
+  install_name_tool -id @rpath/libduress_ffi.dylib "$lib" 2>/dev/null
 done
 echo "iOS: ios/DuressFFI.xcframework + Swift sources, and dart/duress/native/ios (Dart/Flutter)"

@@ -66,7 +66,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: stable
-          targets: aarch64-apple-ios, aarch64-apple-ios-sim
+          targets: aarch64-apple-ios, aarch64-apple-ios-sim, x86_64-apple-ios
       - run: scripts/build-ios.sh
       - run: PROFILE=release LANGUAGES=dart scripts/gen-bindings.sh
       - name: Stage
@@ -115,7 +115,7 @@ jobs:
           | File | Contents |
           | --- | --- |
           | \`duress-android-$v.aar\` | Android library: Kotlin bindings and \`libduress_ffi.so\` for arm64-v8a, armeabi-v7a, x86_64. Add JNA (\`net.java.dev.jna:jna:5.19.1@aar\`) as a dependency. |
-          | \`duress-ios-$v.zip\` | Swift package (\`Duress\`) with \`DuressFFI.xcframework\` for iPhone and the Apple Silicon simulator; add it as a local package. iOS 15+. |
+          | \`duress-ios-$v.zip\` | Swift package (\`Duress\`) with \`DuressFFI.xcframework\` for iPhone and the simulator (Apple Silicon and Intel Macs); add it as a local package. iOS 15+. |
           | \`duress-dart-$v.zip\` | Dart/Flutter package \`duress\` with generated bindings and prebuilt libraries for Android, iOS, macOS (arm64) and Linux (x86_64); use it as a path dependency. |
           | \`SHA256SUMS\` | SHA-256 of the files above. |
 

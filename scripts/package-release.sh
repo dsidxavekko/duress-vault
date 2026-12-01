@@ -21,14 +21,14 @@ for f in android/duress-release.aar ios/Package.swift ios/DuressFFI.xcframework 
   dart/lib/src/duress_ffi.dart dart/native/libduress_ffi.so dart/native/libduress_ffi.dylib \
   dart/native/android/arm64-v8a/libduress_ffi.so dart/native/android/armeabi-v7a/libduress_ffi.so \
   dart/native/android/x86_64/libduress_ffi.so dart/native/ios/iphoneos/libduress_ffi.dylib \
-  dart/native/ios/iphonesimulator/libduress_ffi.dylib; do
+  dart/native/ios/iphonesimulator/arm64/libduress_ffi.dylib dart/native/ios/iphonesimulator/x86_64/libduress_ffi.dylib; do
   need "$f"
 done
 
 # Android: the library as an AAR (Kotlin bindings + .so for arm64-v8a, armeabi-v7a, x86_64).
 cp "$IN/android/duress-release.aar" "$OUT/duress-android-$VERSION.aar"
 
-# iOS: a Swift package to add as a local package (XCFramework for iPhone and the Apple Silicon simulator).
+# iOS: a Swift package to add as a local package (XCFramework for iPhone and the simulator on Apple Silicon and Intel Macs).
 IOS="$WORK/duress-ios-$VERSION"
 mkdir -p "$IOS"
 cp -R "$IN/ios/." "$IOS/"
