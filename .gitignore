@@ -1,3 +1,4 @@
 target/
 bindings/
 __pycache__/
+.DS_Store

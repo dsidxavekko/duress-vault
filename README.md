@@ -33,6 +33,12 @@ Zcash or anything else) can plug in, so the protection is done once, carefully, 
 What it does **not** protect against: a forensic lab that takes your phone apart, spyware already on the phone, or
 an attacker who already knows exactly how much money you have.
 
+## For wallet teams
+
+Start with [docs/GETTING-STARTED.md](docs/GETTING-STARTED.md) (install, step-by-step code for Kotlin, Swift and
+Dart, pitfalls), then the checklist [docs/INTEGRATION.md](docs/INTEGRATION.md). Every call and error:
+[docs/API.md](docs/API.md).
+
 ## Details
 
 The file format is described in [docs/SPEC.md](docs/SPEC.md) (v0.1, draft, not audited).
@@ -62,6 +68,8 @@ provenance attestations.
 | `tests/python` | Smoke tests of the generated Python bindings; interop with the independent reader |
 | `test-vectors/v1` | Format test vectors for checking other implementations (see SPEC §11) |
 | `docs/SPEC.md` | Specification of the format and the unlock algorithm, decisions, threat model |
+| `docs/GETTING-STARTED.md` | Guide for wallet teams: install, step-by-step code (Kotlin, Swift, Dart), pitfalls |
+| `docs/API.md` | API reference of the bindings, with error handling |
 | `docs/INTEGRATION.md` | Wallet integration checklist: device secret, OS metadata, UI, backups |
 | `reference/python` | Independent pure-Python reader written from SPEC only (tests only) |
 | `fuzz/` | cargo-fuzz targets (nightly Rust; separate workspace) |

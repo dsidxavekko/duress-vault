@@ -1,0 +1,290 @@
+# Getting started — for wallet teams
+
+This guide takes a wallet from "never heard of duress-vault" to a working integration on Android (Kotlin), iOS
+(Swift) or Flutter (Dart). It is the practical companion to:
+
+- [INTEGRATION.md](INTEGRATION.md) — the checklist of everything *outside* the library the app must get right
+  (device secret, file names, UI, backups, network). Read it before shipping; most leaks we found in existing
+  wallets were there, not in the cryptography.
+- [API.md](API.md) — every type, method and error, in all languages.
+- [SPEC.md](SPEC.md) — the file format and the unlock algorithm.
+
+> **Status:** v0.1, not audited. Fine for prototypes, reviews and test builds. Do not protect real funds with it
+> until an external audit is done.
+
+## 1. The idea in five sentences
+
+The wallet keeps everything that differs between profiles — the seed and the settings — inside one vault file of a
+fixed size (16,637 bytes). The user has one real PIN and may add up to three more: duress PINs that open complete
+decoy wallets, and panic PINs that open a decoy *and* silently destroy the real profile. `unlock(pin)` returns a
+session for whichever profile the PIN opens and **never tells the app which kind it is**, so the app cannot
+accidentally behave differently. Every outcome — real, duress, panic, wrong — takes the same time, and the real, duress and
+panic PINs cause the same file writes. The wallet's job is to show whatever profile it got, keep all per-profile state inside it, and leave no
+other traces (see INTEGRATION.md).
+
+## 2. What you call, and when
+
+```
+first launch ─► deviceSecret() ─► Vault.withFile(path, config) ─► create(realPin, realProfile)
+                                                                   └─ always, even if the user never adds a decoy
+
+lock screen ──► unlock(pin) ──► Session ──► session.profile() ─► show the wallet
+                   │                        session.setSettings(...) ─► persist settings
+                   │                        session.blobName/blobKey ─► SDK databases (BDK, Zcash, Monero…)
+                   └─ InvalidPin ─► "Wrong PIN" (always the same message)
+
+management ───► openAdmin(realPin) ─► Admin ─► addDecoy / addPanic / remove / changePin / setMaxAttempts
+```
+
+There is no "which profile is this" call and no flag to store. If you need one, the design has gone wrong.
+
+## 3. Install
+
+Prebuilt packages are attached to each [GitHub release](https://github.com/dsidxavekko/duress-vault/releases)
+(currently pre-releases). Check them with `shasum -a 256 -c SHA256SUMS` and
+`gh attestation verify <file> --repo dsidxavekko/duress-vault`.
+
+**Android.** Copy `duress-android-<version>.aar` into `app/libs/` and add:
+
+```kotlin
+dependencies {
+    implementation(files("libs/duress-android-0.1.0-alpha.1.aar"))
+    implementation("net.java.dev.jna:jna:5.19.1@aar") // the Kotlin bindings call the native library through JNA
+}
+```
+
+`minSdk` 24. Native libraries are included for `arm64-v8a`, `armeabi-v7a` and `x86_64`.
+
+**iOS.** Unzip `duress-ios-<version>.zip` and add the folder as a local Swift package (Xcode → Add Package
+Dependencies → Add Local…), then `import Duress`. iOS 15+, device (arm64) and Apple Silicon simulator.
+
+**Flutter.** Unzip `duress-dart-<version>.zip` next to your app and add a path dependency:
+
+```yaml
+dependencies:
+  duress:
+    path: ../duress-dart-0.1.0-alpha.1
+```
+
+The package's build hook (Dart native assets, Dart 3.10+) bundles the right prebuilt library for Android, iOS,
+macOS (arm64) and Linux (x86_64). The device secret comes from the platform side; see §4.
+
+**From source** instead: `scripts/build-android.sh`, `scripts/build-ios.sh`, `scripts/gen-bindings.sh` (see the
+README).
+
+## 4. Step by step
+
+The snippets use six-digit PINs as `ByteArray`/`Data`/`Uint8List`. Run every vault call **off the main thread**:
+each one runs Argon2id (64 MiB) and is padded to at least 750 ms (§6).
+
+### 4.1 Device secret
+
+A 32-byte secret from hardware-backed storage, the same for every profile. Without it, a copied vault file can be
+brute-forced offline. Use the recipes in [INTEGRATION.md §1](INTEGRATION.md#1-device-secret-r13): an HMAC key in the
+Android Keystore (StrongBox when available), or a Secure Enclave key on iOS. Both are wired into the demo
+(`demo/flutter/android/.../MainActivity.kt`, `demo/flutter/ios/Runner/AppDelegate.swift`), which Flutter apps can
+copy as is (method channel `duress/device`, method `deviceSecret`).
+
+If the key is lost (app reinstalled, device reset), the vault cannot be opened any more and the user restores from
+the seed backup — exactly as after a panic.
+
+### 4.2 Open the vault and create it on first launch
+
+Use one neutral file name in app-private storage, the same in every install (we use `c7`). Create the vault on
+first launch even if the user never sets up a decoy: then its presence means nothing.
+
+```kotlin
+// Kotlin
+import uniffi.duress_ffi.*
+
+val config = VaultConfig(deviceSecret = DeviceSecret.get(context))          // minUnlockMs = 750 by default
+val vault = Vault.withFile(File(context.filesDir, "c7").path, config)
+if (!vault.isInitialized()) {
+    vault.create(CreateConfig(KdfConfig()), realPin, Profile(seedBytes, settingsJson))
+}
+```
+
+```swift
+// Swift
+import Duress
+
+let config = VaultConfig(deviceSecret: try DeviceSecret.get())
+let url = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("c7")
+let vault = try Vault.withFile(path: url.path, config: config)
+if try !vault.isInitialized() {
+    _ = try vault.create(config: CreateConfig(kdf: KdfConfig()), primaryPin: realPin,
+                         profile: Profile(secret: seedBytes, settings: settingsJson))
+}
+```
+
+```dart
+// Dart
+import 'package:duress/duress.dart';
+
+final secret = await deviceSecret(); // from the platform, see 4.1
+await Isolate.run(() {
+  final vault = Vault.withFile(path: path, config: VaultConfig(deviceSecret: secret));
+  if (!vault.isInitialized()) {
+    vault.create(config: CreateConfig(kdf: KdfConfig()), primaryPin: realPin,
+        profile: Profile(secret: seedBytes, settings: settingsJson));
+  }
+});
+```
+
+`secret` holds whatever the wallet needs to restore itself: BIP-39 entropy or words, a Monero seed, Zcash keys.
+`settings` holds everything else that is per profile (accounts, currency, language, network, labels) — usually
+JSON. Together they may be up to 3,948 bytes (`maxProfileDataLen()`); larger data goes into SDK files (§4.5).
+
+### 4.3 Unlock
+
+One PIN field and an explicit **OK** button (never check on the N-th digit: that reveals the PIN length).
+
+```kotlin
+val session = withContext(Dispatchers.IO) {
+    try { vault.unlock(pin) } catch (e: DuressException.InvalidPin) { null }
+}
+if (session == null) showWrongPin() else showWallet(session.profile())
+```
+
+```swift
+do {
+    let session = try await Task.detached { try vault.unlock(pin: pin) }.value
+    showWallet(session.profile())
+} catch DuressError.InvalidPin {
+    showWrongPin()
+}
+```
+
+```dart
+// A Vault object cannot cross isolates; create one inside (cheap, and safe: file access is locked).
+final profile = await Isolate.run(() {
+  try {
+    return Vault.withFile(path: path, config: VaultConfig(deviceSecret: secret)).unlock(pin: pin).profile();
+  } on InvalidPinDuressException {
+    return null;
+  }
+});
+```
+
+Whatever opened — real wallet, decoy, or a decoy after a panic — the app shows it the same way. Keep the
+`Session` while the wallet is unlocked and drop it when the app locks.
+
+### 4.4 Save settings
+
+```kotlin
+session.setSettings(newSettingsJson)          // or session.save(Profile(secret, settings))
+```
+
+The write goes only into the open profile's slot. Never write profile-dependent state anywhere else
+(SharedPreferences, UserDefaults, file names): no `isDuressEnabled`, no "last opened profile", no PIN count.
+
+### 4.5 SDK databases and other files
+
+Wallet SDKs keep their own files (BDK SQLite, Zcash block cache, Monero wallet files). Give each a name and a key
+that depend on the open profile:
+
+```kotlin
+val name = session.blobName("bdk.sqlite")   // 32 hex characters, unique per profile, says nothing
+val key = session.blobKey()                 // 32 bytes; encrypt the file's contents with it
+```
+
+Every profile should have the same set of files of similar size, written in random order (INTEGRATION.md §2). After
+a panic the real profile's files are unreadable — their key disappeared with the slot — and can be deleted later
+in the background.
+
+### 4.6 Management: decoys and panic PINs
+
+Management needs the real PIN again: `openAdmin(pin)`. With any other PIN it behaves exactly like `unlock` and then
+fails with `InvalidPin` — **including a panic PIN, which still wipes**. See §5 for where to put this in the UI.
+
+A decoy should be a complete, believable wallet. The easiest way is a BIP-85 child of the real seed, compatible with
+Coldcard: the user can restore it from the same backup, and it needs no separate one.
+
+```kotlin
+val admin = vault.openAdmin(realPin)                                         // InvalidPin for any other PIN
+val words = 12u
+val decoyWords = bip85MnemonicFromSeed(bip39Seed64, words, coldcardDecoyIndex(words, 1u))
+val decoyId = admin.addDecoy(decoyPin, Profile(decoyWords.toByteArray(), decoySettingsJson))
+
+// Before this: a mandatory warning that the panic PIN destroys the real wallet on this phone, and confirmation
+// that a seed backup exists (INTEGRATION.md §6).
+admin.addPanic(panicPin, decoyId, alsoWipe = emptyList())
+```
+
+```swift
+let admin = try vault.openAdmin(pin: realPin)
+let decoyWords = try bip85MnemonicFromSeed(seed: bip39Seed64, words: 12, index: try coldcardDecoyIndex(words: 12, n: 1))
+let decoyId = try admin.addDecoy(pin: decoyPin, profile: Profile(secret: Data(decoyWords.utf8), settings: decoySettings))
+_ = try admin.addPanic(pin: panicPin, opens: decoyId, alsoWipe: [])
+```
+
+```dart
+final admin = vault.openAdmin(pin: realPin);
+final words = bip85MnemonicFromSeed(seed: bip39Seed64, words: 12, index: coldcardDecoyIndex(words: 12, n: 1));
+final decoyId = admin.addDecoy(pin: decoyPin, profile: Profile(secret: Uint8List.fromList(utf8.encode(words)), settings: decoySettings));
+admin.addPanic(pin: panicPin, opens: decoyId, alsoWipe: []);
+```
+
+Other management calls: `profiles()` (ids, kinds, and which decoy each panic PIN opens), `readDecoy`,
+`updateDecoy`, `remove` (a decoy still opened by a panic PIN must lose that panic PIN first), `changePrimaryPin`,
+`changeProfilePin`, `setMaxAttempts`. The vault has four slots: the real profile plus up to three decoys and panic
+PINs in total.
+
+Make the decoy believable: its own accounts and settings, some history, a balance the user could plausibly own.
+An empty wallet invites "where is the rest?".
+
+## 5. Things that are easy to get wrong
+
+**Where decoy management lives.** The session never reveals its kind, so the app cannot hide a "Hidden wallets"
+menu in a decoy by itself. If a decoy shows that menu and asks for the PIN, an attacker who was given the duress
+PIN will type it, get "wrong PIN" for a PIN that just worked, and become suspicious. Options:
+
+- reach management only from a place a coerced user is never asked to go, for example an "Advanced" entry on the
+  lock screen that asks for the PIN before any wallet is open;
+- word the prompt so that a failure is unremarkable ("enter the PIN you set up hidden wallets with").
+
+This is an open UX question; we would like to hear what fits your app.
+
+**Biometrics.** A fingerprint unlocks one profile only, and under coercion the attacker presses the finger
+themselves. When a decoy is configured, disable biometric unlock or bind it to the decoy, and warn the user.
+
+**Timing outside the library.** The library equalises its own time (§6). Do not undo it: no network request,
+animation or database migration that depends on the profile *before* the wallet screen is shown.
+
+**After a panic** show the decoy at once. Any clean-up of the real profile's SDK files happens later, in the
+background.
+
+**Existing users.** When an existing wallet adopts the vault, move its current seed and settings into a new vault
+as the real profile, then delete the old copies (old Keystore/Keychain entries, preference files). PINs shorter
+than six digits should be replaced (SPEC §10.2).
+
+**Errors.** Show one generic message for `InvalidPin`, whatever the reason. Handle the rest as in the table in
+[API.md](API.md#errors).
+
+**More than one process.** `Vault.withFile` locks the file (`c7.lock`) for every operation, so background
+services, other processes and Flutter isolates may open the same vault. A `VaultStorage` you implement yourself
+gets no such lock.
+
+## 6. Timing and parameters
+
+- `minUnlockMs` (default 750 ms): every `unlock` and `openAdmin` takes at least this long, whatever the outcome.
+  The statistical test `crates/duress-core/tests/timing.rs` checks it: with padding, real, duress, panic and wrong
+  PINs are indistinguishable; without it, a wrong PIN is visibly faster (it writes the file once instead of
+  twice). Keep `minUnlockMs` above the slowest unlock on your users' phones, including two file writes.
+- Argon2id defaults: 64 MiB, 3 passes, 1 lane. Measured full unlocks (without padding): Pixel 10 Pro 161 ms,
+  Nothing Phone 2a Plus 161 ms, Redmi Note 11 369 ms, Redmi Note 12 368 ms. Keep the defaults unless you measured
+  your own devices.
+- `maxAttempts` (default 0 = off): auto-wipe after that many consecutive wrong PINs. Offer it only after the user
+  confirmed a seed backup.
+
+## 7. Before you ship
+
+- [ ] Device secret from hardware-backed storage, neutral key alias (INTEGRATION.md §1).
+- [ ] Vault created on first launch for every user; neutral file name; excluded from OS backups (§4).
+- [ ] No profile-dependent state outside the vault and its blob files (§2).
+- [ ] Same UI, same screens, same timing for every profile; manual PIN confirmation; keyboard learning off (§3).
+- [ ] Panic and auto-wipe only after a backup warning (§6).
+- [ ] Network sync only for the open profile (§5).
+- [ ] Tested on real phones with all four outcomes, including "after a panic, the real PIN is rejected".
+
+Questions, or something that does not fit your wallet: open an issue. Security problems: [SECURITY.md](../SECURITY.md).

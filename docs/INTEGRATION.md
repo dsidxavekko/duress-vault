@@ -62,7 +62,8 @@ decoys.
 
 - **The same UI for every profile.** A decoy is a complete wallet with its own settings, history and addresses. The
   "Security" screen must exist in a decoy and look the same; decoy management opens only through `open_admin`
-  with the primary PIN entered again.
+  with the primary PIN entered again. Where to put that entry point is an open UX question: see
+  [GETTING-STARTED.md §5](GETTING-STARTED.md#5-things-that-are-easy-to-get-wrong).
 - **The keyboard must not learn PINs or the seed phrase.** Turn off suggestions, autocorrect and personalised
   keyboard learning (Android `IME_FLAG_NO_PERSONALIZED_LEARNING`; Flutter `enableIMEPersonalizedLearning: false`,
   `enableSuggestions: false`, `autocorrect: false`), otherwise the keyboard may remember and suggest the decoy or the
@@ -108,6 +109,6 @@ sets from the same IP — which links the decoy to the real wallet. Sync only th
 
 - No protection against a forensic lab (A4) or malware on the device (A5).
 - No help if the attacker knows the xpub or the expected balance (A3) — then only panic helps.
-- Several processes or Flutter isolates may open the same vault file: `FileStorage` (`Vault.open(path)` in the
+- Several processes or Flutter isolates may open the same vault file: `FileStorage` (`Vault.withFile(path, config)` in the
   bindings) takes a lock on `<name>.lock` for every read–change–write. Storage you implement yourself
   (`VaultStorage`) gets no such lock — serialise writers yourself if more than one process can reach it.
