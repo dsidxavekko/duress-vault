@@ -53,12 +53,15 @@ jobs:
           xcrun simctl boot "$SIMULATOR" || true
           xcrun simctl bootstatus "$SIMULATOR"
           flutter pub get
+          # Build first, outside the time limit: on Intel runners the Xcode build alone can take over 10 minutes.
+          flutter build ios --simulator --debug -t integration_test/duress_flow_test.dart
           # On slow macOS runners Flutter sometimes fails, or hangs without output, connecting to the app's VM service.
-          # Each attempt gets a hard 10-minute limit, then one retry; a real failure fails both runs.
+          # Each attempt (incremental rebuild, install, run) gets a hard 15-minute limit, then one retry; a real
+          # failure fails both runs.
           attempt_with_limit() {
             flutter test integration_test -d "$SIMULATOR" &
             local pid=$!
-            ( sleep 600 >/dev/null 2>&1 && echo "::warning::demo e2e hung for 10 minutes, stopping it" && pkill -TERM -P "$pid"; kill -TERM "$pid" ) 2>/dev/null &
+            ( sleep 900 >/dev/null 2>&1 && echo "::warning::demo e2e hung for 15 minutes, stopping it" && pkill -TERM -P "$pid"; kill -TERM "$pid" ) 2>/dev/null &
             local watchdog=$!
             wait "$pid"
             local rc=$?
