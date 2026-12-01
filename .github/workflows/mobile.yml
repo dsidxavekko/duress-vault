@@ -101,4 +101,11 @@ jobs:
           xcrun simctl boot "$SIMULATOR" || true
           xcrun simctl bootstatus "$SIMULATOR"
           flutter pub get
-          flutter test integration_test -d "$SIMULATOR"
+          # Build first, so the test run only installs and starts the app: on slow macOS runners Flutter sometimes
+          # times out connecting to the app's VM service. One retry for that; a real failure fails both runs.
+          flutter build ios --simulator --debug -t integration_test/duress_flow_test.dart
+          for attempt in 1 2; do
+            flutter test integration_test -d "$SIMULATOR" && exit 0
+            echo "::warning::demo e2e attempt $attempt failed"
+          done
+          exit 1
