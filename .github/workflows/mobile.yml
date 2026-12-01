@@ -73,9 +73,18 @@ jobs:
             cd ../demo/flutter && flutter test integration_test -d emulator-5554
 
   ios:
-    name: iOS simulator
-    runs-on: macos-latest
-    timeout-minutes: 45
+    # The same job on Apple Silicon and on Intel. GitHub sometimes cannot find a macOS arm64 runner and cancels the
+    # job; the Intel run is the fallback, and it also covers the x86_64 simulator build. `ios-result` passes when at
+    # least one of them passed.
+    name: iOS simulator (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    # A failure on one runner does not fail the workflow by itself; ios-result decides.
+    continue-on-error: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
@@ -114,3 +123,23 @@ jobs:
             echo "::warning::demo e2e attempt $attempt failed"
           done
           exit 1
+
+  ios-result:
+    name: iOS simulator
+    needs: ios
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    steps:
+      - name: At least one macOS runner passed
+        env:
+          RESULT: ${{ needs.ios.result }}
+        run: |
+          # With continue-on-error, needs.ios.result says nothing about the individual runs, so ask the API.
+          passed=$(curl -fsSL -H "Authorization: Bearer ${{ github.token }}" \
+            "${{ github.api_url }}/repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}/jobs?per_page=100" \
+            | python3 -c 'import json,sys; print(sum(1 for j in json.load(sys.stdin)["jobs"] if j["name"].startswith("iOS simulator (") and j["conclusion"] == "success"))')
+          echo "matrix result: $RESULT; passed runs: $passed"
+          [ "$passed" -ge 1 ]
+
