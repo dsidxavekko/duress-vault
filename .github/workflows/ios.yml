@@ -1,0 +1,72 @@
+# The iOS checks, shared by mobile.yml (Intel runner, required) and ios-arm64.yml (Apple Silicon, optional): Swift
+# tests on an iOS simulator (includes the Secure Enclave recipe), then the Flutter demo end to end.
+name: iOS simulator (reusable)
+
+on:
+  workflow_call:
+    inputs:
+      runner:
+        description: GitHub-hosted macOS runner label
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  FLUTTER_VERSION: "3.50.1" # keep in sync with docs/STATUS.md "Development environment"
+
+jobs:
+  ios:
+    name: iOS simulator (${{ inputs.runner }})
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+          targets: aarch64-apple-ios, aarch64-apple-ios-sim, x86_64-apple-ios
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: scripts/build-ios.sh
+      - run: LANGUAGES=dart scripts/gen-bindings.sh
+      - name: Pick a simulator
+        run: |
+          UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          print(next(d["udid"] for runtime, ds in sorted(devices.items(), reverse=True) if "iOS" in runtime
+                     for d in ds if d["name"].startswith("iPhone")))')
+          echo "SIMULATOR=$UDID" >> "$GITHUB_ENV"
+      - name: Swift tests
+        working-directory: ios
+        run: xcodebuild test -scheme Duress -destination "id=$SIMULATOR" -derivedDataPath DerivedData
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - name: Demo end to end
+        working-directory: demo/flutter
+        run: |
+          xcrun simctl boot "$SIMULATOR" || true
+          xcrun simctl bootstatus "$SIMULATOR"
+          flutter pub get
+          # On slow macOS runners Flutter sometimes fails, or hangs without output, connecting to the app's VM service.
+          # Each attempt gets a hard 10-minute limit, then one retry; a real failure fails both runs.
+          attempt_with_limit() {
+            flutter test integration_test -d "$SIMULATOR" &
+            local pid=$!
+            ( sleep 600 >/dev/null 2>&1 && echo "::warning::demo e2e hung for 10 minutes, stopping it" && pkill -TERM -P "$pid"; kill -TERM "$pid" ) 2>/dev/null &
+            local watchdog=$!
+            wait "$pid"
+            local rc=$?
+            pkill -P "$watchdog" 2>/dev/null; kill "$watchdog" 2>/dev/null
+            return "$rc"
+          }
+          for attempt in 1 2; do
+            attempt_with_limit && exit 0
+            echo "::warning::demo e2e attempt $attempt failed"
+          done
+          exit 1

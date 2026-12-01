@@ -1,0 +1,27 @@
+# The iOS checks on Apple Silicon (macos-latest). Optional: GitHub often has no macOS arm64 runner free, and a job
+# that never starts would turn the required checks red, so this runs separately from mobile.yml and has no badge.
+name: iOS (Apple Silicon)
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - "LICENSE-*"
+  schedule:
+    - cron: "41 4 * * 3"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ios:
+    uses: ./.github/workflows/ios.yml
+    with:
+      runner: macos-latest
