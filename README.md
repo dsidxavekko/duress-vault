@@ -43,6 +43,10 @@ The file format is described in [docs/SPEC.md](docs/SPEC.md) (v0.1, draft, not a
 
 Found a vulnerability? Please report it privately: [SECURITY.md](SECURITY.md).
 
+Prebuilt packages (Android AAR, iOS Swift package, Dart/Flutter package) are attached to
+[GitHub Releases](https://github.com/dsidxavekko/duress-vault/releases) as pre-releases, with SHA-256 sums and build
+provenance attestations.
+
 ## Layout
 
 | Path | Contents |

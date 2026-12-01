@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Packs release assets from the pieces staged by the build jobs of .github/workflows/release.yml.
+#   scripts/package-release.sh <version> <staged-dir> <out-dir>
+# <staged-dir> holds:
+#   android/duress-release.aar
+#   ios/{Package.swift,Sources,Tests,DuressFFI.xcframework}
+#   dart/lib/src/duress_ffi.dart
+#   dart/native/{libduress_ffi.so,libduress_ffi.dylib,android/<abi>/…,ios/<sdk>/…}
+# Produces in <out-dir>: duress-android-<v>.aar, duress-ios-<v>.zip, duress-dart-<v>.zip, SHA256SUMS.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+VERSION="$1"
+IN="$(cd "$2" && pwd)"
+mkdir -p "$3"
+OUT="$(cd "$3" && pwd)"
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+
+need() { [ -e "$IN/$1" ] || { echo "missing staged file: $1" >&2; exit 1; }; }
+for f in android/duress-release.aar ios/Package.swift ios/DuressFFI.xcframework ios/Sources/Duress/duress_ffi.swift ios/Tests/DuressTests/DuressTests.swift \
+  dart/lib/src/duress_ffi.dart dart/native/libduress_ffi.so dart/native/libduress_ffi.dylib \
+  dart/native/android/arm64-v8a/libduress_ffi.so dart/native/android/armeabi-v7a/libduress_ffi.so \
+  dart/native/android/x86_64/libduress_ffi.so dart/native/ios/iphoneos/libduress_ffi.dylib \
+  dart/native/ios/iphonesimulator/libduress_ffi.dylib; do
+  need "$f"
+done
+
+# Android: the library as an AAR (Kotlin bindings + .so for arm64-v8a, armeabi-v7a, x86_64).
+cp "$IN/android/duress-release.aar" "$OUT/duress-android-$VERSION.aar"
+
+# iOS: a Swift package to add as a local package (XCFramework for iPhone and the Apple Silicon simulator).
+IOS="$WORK/duress-ios-$VERSION"
+mkdir -p "$IOS"
+cp -R "$IN/ios/." "$IOS/"
+cp LICENSE-MIT LICENSE-APACHE "$IOS/"
+(cd "$WORK" && zip -qry "$OUT/duress-ios-$VERSION.zip" "duress-ios-$VERSION")
+
+# Dart/Flutter: the package with generated bindings and prebuilt libraries for its build hook.
+DART="$WORK/duress-dart-$VERSION"
+mkdir -p "$DART"
+cp -R dart/duress/pubspec.yaml dart/duress/analysis_options.yaml dart/duress/hook dart/duress/lib dart/duress/test "$DART/"
+cp -R "$IN/dart/." "$DART/"
+cp LICENSE-MIT LICENSE-APACHE "$DART/"
+(cd "$WORK" && zip -qry "$OUT/duress-dart-$VERSION.zip" "duress-dart-$VERSION")
+
+(cd "$OUT" && shasum -a 256 duress-android-"$VERSION".aar duress-ios-"$VERSION".zip duress-dart-"$VERSION".zip > SHA256SUMS)
+echo "release assets in $OUT:"
+ls -l "$OUT"

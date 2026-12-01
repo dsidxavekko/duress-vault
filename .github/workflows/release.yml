@@ -1,0 +1,128 @@
+# Builds release assets for a version tag (v0.1.0-alpha.1, …) and publishes them as a GitHub pre-release:
+# Android AAR, iOS Swift package, Dart/Flutter package with prebuilt libraries, SHA256SUMS, and build provenance
+# attestations. The library is not audited, so every release is marked as a pre-release.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  android:
+    name: Build Android and Linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Tag matches the crate version
+        run: |
+          crate=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          tag="${GITHUB_REF_NAME#v}"
+          case "$tag" in "$crate"|"$crate"-*) ;; *) echo "tag $GITHUB_REF_NAME does not match version $crate" >&2; exit 1 ;; esac
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+          targets: aarch64-linux-android, armv7-linux-androideabi, x86_64-linux-android
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - run: cargo install cargo-ndk --locked
+      - run: scripts/build-android.sh
+      - name: Android library
+        working-directory: android
+        run: ./gradlew :duress:assembleRelease
+      - run: PROFILE=release LANGUAGES=dart scripts/gen-bindings.sh
+      - name: Stage
+        run: |
+          mkdir -p out/android out/dart/lib/src out/dart/native
+          cp android/duress/build/outputs/aar/duress-release.aar out/android/
+          cp dart/duress/lib/src/duress_ffi.dart out/dart/lib/src/
+          cp -R dart/duress/native/android out/dart/native/
+          cp dart/duress/native/libduress_ffi.so out/dart/native/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: staged-android
+          path: out
+          if-no-files-found: error
+
+  apple:
+    name: Build iOS and macOS
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+          targets: aarch64-apple-ios, aarch64-apple-ios-sim
+      - run: scripts/build-ios.sh
+      - run: PROFILE=release LANGUAGES=dart scripts/gen-bindings.sh
+      - name: Stage
+        run: |
+          mkdir -p out/ios/Sources out/dart/native
+          cp ios/Package.swift out/ios/
+          cp -R ios/Sources/Duress out/ios/Sources/
+          cp -R ios/Tests out/ios/
+          cp -R ios/DuressFFI.xcframework out/ios/
+          cp -R dart/duress/native/ios out/dart/native/
+          cp dart/duress/native/libduress_ffi.dylib out/dart/native/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: staged-apple
+          path: out
+          if-no-files-found: error
+
+  publish:
+    name: Publish pre-release
+    needs: [android, apple]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: staged-*
+          path: staged
+          merge-multiple: true
+      - run: scripts/package-release.sh "${GITHUB_REF_NAME#v}" staged dist
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/duress-*
+      - name: Create the GitHub pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          cat > notes.md <<NOTES
+          **Pre-release, not audited. Do not protect real funds with it.** Report vulnerabilities privately: see
+          [SECURITY.md](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}/SECURITY.md).
+
+          | File | Contents |
+          | --- | --- |
+          | \`duress-android-$v.aar\` | Android library: Kotlin bindings and \`libduress_ffi.so\` for arm64-v8a, armeabi-v7a, x86_64. Add JNA (\`net.java.dev.jna:jna:5.19.1@aar\`) as a dependency. |
+          | \`duress-ios-$v.zip\` | Swift package (\`Duress\`) with \`DuressFFI.xcframework\` for iPhone and the Apple Silicon simulator; add it as a local package. iOS 15+. |
+          | \`duress-dart-$v.zip\` | Dart/Flutter package \`duress\` with generated bindings and prebuilt libraries for Android, iOS, macOS (arm64) and Linux (x86_64); use it as a path dependency. |
+          | \`SHA256SUMS\` | SHA-256 of the files above. |
+
+          Verify: \`shasum -a 256 -c SHA256SUMS\` and \`gh attestation verify <file> --repo ${GITHUB_REPOSITORY}\`.
+
+          How to integrate: [docs/INTEGRATION.md](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}/docs/INTEGRATION.md).
+          File format: [docs/SPEC.md](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}/docs/SPEC.md) (v0.1 draft).
+          NOTES
+          gh release create "$GITHUB_REF_NAME" dist/* --prerelease --verify-tag \
+            --title "duress-vault $v (pre-release, not audited)" --notes-file notes.md
