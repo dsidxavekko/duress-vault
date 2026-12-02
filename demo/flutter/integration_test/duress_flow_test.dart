@@ -1,10 +1,10 @@
 // End-to-end on a device/emulator: setup → duress PIN → wrong PIN → real PIN → panic PIN → real PIN gone.
 //   flutter test integration_test -d <device>
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:duress/duress.dart';
 import 'package:duress_demo/main.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -94,6 +94,15 @@ void main() {
       ).unlock(pin: _pin('135791')),
       throwsA(isA<CorruptDuressException>()),
     );
+    // The vault's directory stays out of OS backups (docs/INTEGRATION.md §4): on iOS through the directory flag,
+    // which must survive the library replacing the file on every write; on Android through the manifest.
+    if (Platform.isIOS) {
+      expect(
+        await const MethodChannel('duress/device')
+            .invokeMethod<bool>('isExcludedFromBackup', File(path).parent.path),
+        isTrue,
+      );
+    }
     final secret = await deviceSecret();
     expect(secret.length, 32);
     expect(

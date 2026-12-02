@@ -1,0 +1,797 @@
+#!/usr/bin/env python3
+"""duress-check: static scan of a wallet app for leaks around a duress-vault integration.
+
+The library hides which profiles exist inside the vault file, but most leaks found in existing wallets were outside
+it: flags in app settings, file and key names, logs, OS backups, keyboards that learn PINs. This tool looks for
+those traces in the app's source tree (Flutter/Dart, Android Kotlin/Java + manifest + layouts, iOS Swift/Objective-C,
+React Native JS/TS) and prints a pass/fail report. Rules follow docs/INTEGRATION.md.
+
+It is a heuristic scan: a finding can be a false positive (silence it with a `duress-check: ignore[rule]` comment
+on the line or the line above, or `--ignore rule`), and a pass does not prove the integration is safe.
+
+Usage: python3 duress_check.py [path] [--json] [--strict] [--ignore RULE] [--exclude GLOB] [--include-tests]
+Exit code: 0 pass, 1 findings that fail the check (errors; also warnings with --strict), 2 usage error.
+
+Python 3.10+, standard library only.
+"""
+from __future__ import annotations
+
+import argparse
+import bisect
+import fnmatch
+import json
+import os
+import re
+import sys
+import xml.etree.ElementTree as ET
+from dataclasses import asdict, dataclass
+
+VERSION = "0.1.0"
+DOC = "docs/INTEGRATION.md"
+
+# rule id -> (default severity, title, fix, INTEGRATION.md section)
+RULES = {
+    "storage-key": (
+        "error",
+        "Profile-revealing data in app settings",
+        "Keep everything per profile inside the vault (Profile.settings); no duress/decoy flags, profile counts or "
+        "'last opened profile' in SharedPreferences, UserDefaults, DataStore, secure storage or Hive.",
+        "§2",
+    ),
+    "file-name": (
+        "error",
+        "File or database name reveals profiles",
+        "Use one neutral vault file name, and name SDK files with session.blobName(...).",
+        "§2",
+    ),
+    "per-profile-name": (
+        "error",
+        "Name derived from a profile id",
+        "Names built from profile ids reveal how many profiles exist. Use session.blobName(...) for files and one "
+        "neutral Keystore/Keychain entry for the device secret.",
+        "§2",
+    ),
+    "keystore-alias": (
+        "error",
+        "Keystore/Keychain entry name reveals profiles",
+        "Use one neutral key (e.g. 'c7') for the device secret, the same for every profile.",
+        "§2",
+    ),
+    "log-leak": (
+        "error",
+        "Profile information in logs, crash reports or analytics",
+        "Never log the profile kind, the unlock outcome or the number of profiles.",
+        "§2",
+    ),
+    "clipboard-seed": (
+        "error",
+        "Seed phrase or private key copied to the clipboard",
+        "Never copy the seed phrase; copy addresses only, with auto-clear.",
+        "§3",
+    ),
+    "device-secret": (
+        "error",
+        "Vault opened without a device secret",
+        "Pass a 32-byte device secret from Android Keystore / iOS Secure Enclave in VaultConfig, otherwise a copied "
+        "vault file can be brute-forced offline.",
+        "§1",
+    ),
+    "pin-keyboard": (
+        "error",
+        "PIN or seed field lets the keyboard learn what is typed",
+        "Flutter: enableIMEPersonalizedLearning: false, enableSuggestions: false, autocorrect: false. Android: "
+        "imeOptions flagNoPersonalizedLearning (IME_FLAG_NO_PERSONALIZED_LEARNING).",
+        "§3",
+    ),
+    "pin-auto-submit": (
+        "warning",
+        "PIN may be checked automatically on the N-th digit",
+        "Confirm PINs with an explicit OK button; automatic submission at a fixed length reveals which PIN is which.",
+        "§3",
+    ),
+    "android-backup": (
+        "error",
+        "Android backup can copy the vault",
+        "Set android:allowBackup=\"false\" and add dataExtractionRules that exclude the vault file and SDK databases "
+        "from <cloud-backup> and <device-transfer> (plus fullBackupContent for Android 11 and older if backup stays "
+        "on). A backup restored after a panic brings the real profile back.",
+        "§4",
+    ),
+    "ios-backup": (
+        "error",
+        "iOS backup can copy the vault",
+        "Keep the vault and SDK files in a directory of their own and set URLResourceValues.isExcludedFromBackup = "
+        "true on the directory (a flag on the vault file is lost: the library replaces it by rename on every "
+        "write). A backup restored after a panic brings the real profile back.",
+        "§4",
+    ),
+    "android-recents": (
+        "warning",
+        "Recent-apps screenshot on Android",
+        "Set WindowManager.LayoutParams.FLAG_SECURE (or setRecentsScreenshotEnabled(false)) so a screenshot of the "
+        "real profile does not stay in the task switcher.",
+        "§3",
+    ),
+    "ios-snapshot": (
+        "warning",
+        "App-switcher snapshot on iOS",
+        "Cover the window (e.g. a blur view) when the app resigns active, so the app switcher does not keep a "
+        "snapshot of the real profile.",
+        "§3",
+    ),
+}
+
+CODE_EXT = {
+    ".dart": "dart",
+    ".kt": "kt",
+    ".kts": "kt",
+    ".java": "java",
+    ".swift": "swift",
+    ".m": "objc",
+    ".mm": "objc",
+    ".h": "objc",
+    ".js": "js",
+    ".jsx": "js",
+    ".ts": "js",
+    ".tsx": "js",
+}
+
+SKIP_DIRS = {
+    ".git", ".hg", ".svn", "build", ".build", ".dart_tool", ".gradle", ".idea", ".vscode", ".cxx",
+    ".externalNativeBuild", "Pods", "Carthage", "DerivedData", "node_modules", ".symlinks", "ephemeral",
+    ".pub-cache", ".fvm", "target", "uniffi",
+}
+TEST_DIRS = {"test", "tests", "integration_test", "androidTest", "testDebug", "testRelease", "__tests__", "e2e"}
+SKIP_FILES = ["duress_ffi.*", "*.g.dart", "*.freezed.dart", "*.min.js", "GeneratedPluginRegistrant.*"]
+MAX_FILE = 2 * 1024 * 1024
+
+
+@dataclass
+class Finding:
+    rule: str
+    severity: str
+    path: str
+    line: int | None
+    message: str
+    snippet: str = ""
+
+
+# --------------------------------------------------------------------------------------------------------------
+# Words that reveal profiles
+
+# The library's own identifiers mention "duress" without saying anything about the profiles.
+LIB_NOISE = re.compile(
+    r"\w*Duress(?:Exception|Error)\w*|package:duress\S*|duress/v\d+/[\w-]+|duress_ffi\w*|uniffi\.duress\w*"
+    r"|io\.duress\w*|import\s+Duress\b|DuressFFI\w*"
+)
+SINGLE_WORDS = {"duress", "decoy", "decoys", "panic", "fake", "hidden", "coerced", "coercion"}
+PAIRS = [
+    ({"real"}, {"pin", "pins", "wallet", "wallets", "profile", "vault", "account", "seed"}),
+    ({"profile", "profiles"}, {"kind", "type", "count", "active", "current", "last", "selected", "number", "num",
+                               "total", "opened"}),
+    ({"pin", "pins"}, {"count", "number", "num", "total"}),
+    ({"wipe", "wiped", "wiping"}, {"real", "wallet", "profile", "vault"}),
+    ({"second", "secondary", "alternate"}, {"pin"}),
+    ({"num", "number", "count"}, {"profiles", "pins"}),
+]
+SEED_WORDS = {"seed", "mnemonic", "xprv", "tprv", "zprv", "yprv", "wif", "privkey"}
+SEED_PAIRS = [({"private", "secret", "spend"}, {"key"}), ({"recovery", "backup", "seed", "secret"}, {"phrase", "words"})]
+PIN_WORDS = {"pin", "passcode", "password", "passphrase", "seed", "mnemonic"}
+
+WORD_RE = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")
+
+
+def words(text: str) -> list[str]:
+    return [w.lower() for w in WORD_RE.findall(LIB_NOISE.sub(" ", text))]
+
+
+def _match(ws: list[str], singles: set[str], pairs) -> str | None:
+    for i, w in enumerate(ws):
+        if w in singles:
+            return w
+        for a, b in pairs:
+            for j in range(i + 1, min(i + 3, len(ws))):
+                if (w in a and ws[j] in b) or (w in b and ws[j] in a):
+                    return f"{w} {ws[j]}" if j == i + 1 else f"{w} … {ws[j]}"
+    return None
+
+
+def revealing(text: str) -> str | None:
+    """The first word (or word pair) that reveals profiles, or None."""
+    return _match(words(text), SINGLE_WORDS, PAIRS)
+
+
+def seed_like(text: str) -> str | None:
+    return _match(words(text), SEED_WORDS, SEED_PAIRS)
+
+
+PROFILE_INTERP = re.compile(
+    r"\$\{?\s*_?\w*[pP]rofile\w*|\\\(\s*\w*[pP]rofile\w*|\+\s*_?\w*[pP]rofile\w*|_?\w*[pP]rofile\w*\s*\+\s*['\"`]"
+)
+
+
+# --------------------------------------------------------------------------------------------------------------
+# A small lexer: blank comments (keeping line breaks) and find string literals, enough to match parentheses.
+
+
+def _blank(buf: list[str], a: int, b: int) -> None:
+    for k in range(a, b):
+        if buf[k] != "\n":
+            buf[k] = " "
+
+
+def _skip_group(text: str, i: int, open_c: str, close_c: str) -> int:
+    depth = 0
+    n = len(text)
+    while i < n:
+        if text[i] == open_c:
+            depth += 1
+        elif text[i] == close_c:
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    return n
+
+
+class Source:
+    def __init__(self, path: str, rel: str, text: str, lang: str):
+        self.path, self.rel, self.text, self.lang = path, rel, text, lang
+        self.lines = text.split("\n")
+        self.line_starts = [0]
+        for m in re.finditer("\n", text):
+            self.line_starts.append(m.end())
+        self.code, self.skel = self._lex()
+
+    def _lex(self) -> tuple[str, str]:
+        text, lang = self.text, self.lang
+        n = len(text)
+        code, skel = list(text), list(text)
+        i = 0
+        while i < n:
+            c = text[i]
+            if c == "/" and text.startswith("//", i):
+                j = text.find("\n", i)
+                j = n if j < 0 else j
+                _blank(code, i, j)
+                _blank(skel, i, j)
+                i = j
+                continue
+            if c == "/" and text.startswith("/*", i):
+                depth, j = 1, i + 2
+                while j < n and depth:
+                    if text.startswith("/*", j):
+                        depth, j = depth + 1, j + 2
+                    elif text.startswith("*/", j):
+                        depth, j = depth - 1, j + 2
+                    else:
+                        j += 1
+                _blank(code, i, j)
+                _blank(skel, i, j)
+                i = j
+                continue
+            if c in "\"'`":
+                triple = c != "`" and text.startswith(c * 3, i)
+                q = c * 3 if triple else c
+                raw = lang == "dart" and i > 0 and text[i - 1] == "r" and (i < 2 or not (text[i - 2].isalnum()))
+                j = i + len(q)
+                while j < n:
+                    if text[j] == "\\" and not raw:
+                        if lang == "swift" and j + 1 < n and text[j + 1] == "(":
+                            j = _skip_group(text, j + 1, "(", ")")
+                        else:
+                            j += 2
+                        continue
+                    if text.startswith("${", j) and lang in ("dart", "kt", "js") and not raw:
+                        j = _skip_group(text, j + 1, "{", "}")
+                        continue
+                    if text.startswith(q, j):
+                        break
+                    if text[j] == "\n" and not triple and c != "`":
+                        break
+                    j += 1
+                _blank(skel, i + len(q), min(j, n))
+                i = min(n, j + len(q))
+                continue
+            i += 1
+        return "".join(code), "".join(skel)
+
+    def line_of(self, pos: int) -> int:
+        return bisect.bisect_right(self.line_starts, pos)
+
+    def snippet(self, line: int) -> str:
+        s = self.lines[line - 1].strip() if 0 < line <= len(self.lines) else ""
+        return s if len(s) <= 110 else s[:107] + "…"
+
+    def calls(self):
+        """Yield (name, qualifier, start, args_start, args_end) for every `name(` in code."""
+        for m in re.finditer(r"([A-Za-z_]\w*)\s*\(", self.skel):
+            name = m.group(1)
+            open_i = m.end() - 1
+            close_i = _skip_group(self.skel[: open_i + 4000], open_i, "(", ")")
+            before = self.skel[max(0, m.start() - 120): m.start()]
+            q = re.search(r"((?:[A-Za-z_]\w*\s*[?!]?\s*\.\s*)*)$", before)
+            yield name, (q.group(1) if q else "").replace(" ", ""), m.start(), open_i + 1, close_i - 1
+
+
+# --------------------------------------------------------------------------------------------------------------
+# Scanner
+
+
+class Scanner:
+    def __init__(self, root: str, include_tests: bool = False, excludes: list[str] | None = None):
+        self.root = os.path.abspath(root)
+        self.include_tests = include_tests
+        self.excludes = excludes or []
+        self.findings: list[Finding] = []
+        self.sources: list[Source] = []
+        self.manifests: list[str] = []
+        self.layouts: list[str] = []
+        self.pubspecs: list[str] = []
+        self.xcodeprojs: list[str] = []
+        self.files_scanned = 0
+
+    # ---- discovery
+    def rel(self, path: str) -> str:
+        return os.path.relpath(path, self.root)
+
+    def _excluded(self, rel: str) -> bool:
+        return any(fnmatch.fnmatch(rel, g) or fnmatch.fnmatch(rel, g.rstrip("/") + "/*") for g in self.excludes)
+
+    def discover(self) -> None:
+        if os.path.isfile(self.root):
+            raise SystemExit(f"duress-check: {self.root} is a file; pass the app's root directory")
+        for dirpath, dirnames, filenames in os.walk(self.root):
+            keep = []
+            for d in sorted(dirnames):
+                rel = self.rel(os.path.join(dirpath, d))
+                if d.endswith(".xcodeproj"):
+                    self.xcodeprojs.append(os.path.join(dirpath, d))
+                    continue
+                if d in SKIP_DIRS or d.endswith((".xcworkspace", ".xcassets", ".framework", ".xcframework")):
+                    continue
+                if not self.include_tests and (d in TEST_DIRS or d.endswith(("Tests", "UITests"))):
+                    continue
+                if d.startswith(".") and d not in (".github",):
+                    continue
+                if self._excluded(rel):
+                    continue
+                keep.append(d)
+            dirnames[:] = keep
+            for f in sorted(filenames):
+                path = os.path.join(dirpath, f)
+                rel = self.rel(path)
+                if self._excluded(rel) or any(fnmatch.fnmatch(f, g) for g in SKIP_FILES):
+                    continue
+                ext = os.path.splitext(f)[1]
+                if f == "AndroidManifest.xml":
+                    self.manifests.append(path)
+                elif f == "pubspec.yaml":
+                    self.pubspecs.append(path)
+                elif ext == ".xml" and os.path.basename(dirpath).startswith("layout"):
+                    self.layouts.append(path)
+                elif ext in CODE_EXT and os.path.getsize(path) <= MAX_FILE:
+                    if not self.include_tests and re.search(r"(Test|Tests|_test|\.test|\.spec)$", os.path.splitext(f)[0]):
+                        continue
+                    with open(path, encoding="utf-8", errors="replace") as fh:
+                        self.sources.append(Source(path, rel, fh.read(), CODE_EXT[ext]))
+        self.files_scanned = len(self.sources) + len(self.manifests) + len(self.layouts) + len(self.pubspecs)
+
+    # ---- reporting
+    def add(self, rule: str, path: str, line: int | None, message: str, snippet: str = "", severity: str | None = None):
+        self.findings.append(Finding(rule, severity or RULES[rule][0], self.rel(path), line, message, snippet))
+
+    def add_at(self, rule: str, src: Source, pos: int, message: str, severity: str | None = None) -> None:
+        line = src.line_of(pos)
+        self.add(rule, src.path, line, message, src.snippet(line), severity)
+
+    # ---- source rules
+    STORAGE_CALLS = re.compile(
+        r"^(?:set|get)(?:Bool|String|Int|Double|StringList)$|^(?:put|get)(?:Boolean|String|Int|Long|Float|StringSet)$"
+        r"|^getSharedPreferences$|^(?:boolean|string|int|long|float|double|stringSet|byteArray)PreferencesKey$"
+        r"|^open(?:Lazy)?Box$|^(?:set|get|remove|merge|multiGet|multiSet)Item$|^AppStorage$|^SceneStorage$"
+    )
+    SECURE_STORAGE_CALLS = {"write", "read", "delete", "containsKey"}
+    FILE_CALLS = {
+        "File", "Directory", "openFileOutput", "openFileInput", "getFileStreamPath", "getDatabasePath",
+        "deleteDatabase", "openDatabase", "databaseBuilder", "getDir", "FileOutputStream", "FileInputStream",
+        "appendingPathComponent", "appendPathComponent", "join", "withFile", "createFile", "createDirectory",
+        "openRealm", "Realm", "Isar", "openIsar", "writeAsBytes", "writeAsString", "Path", "resolve",
+    }
+    KEYSTORE_CALLS = {"getKey", "containsAlias", "deleteEntry", "getEntry", "setEntry", "getCertificate"}
+    LOG_NAMES = {
+        "print", "debugPrint", "println", "NSLog", "os_log", "logEvent", "setCustomKey", "setUserProperty",
+        "recordError", "captureMessage", "captureException", "addBreadcrumb", "logError", "logInfo", "logDebug",
+    }
+    LOG_LEVELS = {"v", "d", "i", "w", "e", "wtf", "log", "debug", "info", "warning", "warn", "error", "notice",
+                  "fault", "trace", "verbose", "critical", "fine", "finer", "severe", "shout", "track"}
+    LOG_RECEIVERS = re.compile(r"(?:^|\.)(?:Log|Timber|logger|_logger|log|_log|Logger|console|developer|"
+                               r"Analytics|analytics|Crashlytics|crashlytics|Sentry|Firebase\w*|os|logging)\.$")
+    TEXT_FIELDS = {"TextField", "TextFormField", "CupertinoTextField"}
+
+    def scan_sources(self) -> None:
+        for src in self.sources:
+            self._scan_calls(src)
+            self._scan_keychain(src)
+            self._scan_misc(src)
+
+    def _named(self, args: str, name: str) -> str | None:
+        m = re.search(r"(?<![\w.])" + name + r"\s*[:=]\s*([^,\n)]+)", args)
+        return m.group(1).strip() if m else None
+
+    def _scan_calls(self, src: Source) -> None:
+        for name, qual, start, a, b in src.calls():
+            args = src.code[a:b]
+            full = qual + name
+            # settings / key-value storage
+            storage = bool(self.STORAGE_CALLS.match(name)) or (
+                name in self.SECURE_STORAGE_CALLS and re.search(r"(?<!\w)key\s*:", args) is not None
+            ) or (src.lang in ("swift", "objc") and re.search(r"forKey\s*:", args) is not None) or (
+                src.lang == "objc" and name.startswith("setObject")
+            )
+            if src.lang == "swift" and name in ("AppStorage", "SceneStorage") and not src.text[max(0, start - 1)] == "@":
+                storage = False
+            if storage:
+                w = revealing(args)
+                if w:
+                    self.add_at("storage-key", src, start, f"{full}(…) stores something that names a profile ('{w}')")
+                elif PROFILE_INTERP.search(args):
+                    self.add_at("per-profile-name", src, start, f"{full}(…) uses a settings key built from a profile")
+                continue
+            if name in self.FILE_CALLS or (name == "URL" and "fileURLWithPath" in args):
+                if name in ("join", "resolve", "Path") and not re.search(r"['\"`]", args):
+                    continue
+                w = revealing(args)
+                if w:
+                    self.add_at("file-name", src, start, f"{full}(…) uses a file name that names a profile ('{w}')")
+                elif PROFILE_INTERP.search(args):
+                    self.add_at("per-profile-name", src, start, f"{full}(…) builds a file name from a profile")
+                continue
+            if name in self.KEYSTORE_CALLS or (name == "Builder" and qual.endswith("KeyGenParameterSpec.")):
+                w = revealing(args)
+                if w:
+                    self.add_at("keystore-alias", src, start, f"{full}(…) uses a key alias that names a profile ('{w}')")
+                elif PROFILE_INTERP.search(args):
+                    self.add_at("per-profile-name", src, start, f"{full}(…) uses a key alias built from a profile")
+                continue
+            is_log = name in self.LOG_NAMES or (name in self.LOG_LEVELS and self.LOG_RECEIVERS.search(qual or "^"))
+            if name == "log" and not qual:
+                is_log = src.lang in ("dart", "js")
+            if is_log:
+                w = revealing(args)
+                if w:
+                    self.add_at("log-leak", src, start, f"{full}(…) logs something that names a profile ('{w}')")
+                continue
+            if name in ("setData", "setPrimaryClip", "newPlainText", "setString", "setText", "setClipboard") and (
+                "Clipboard" in qual or "clipboard" in qual.lower() or name in ("setPrimaryClip", "newPlainText")
+            ):
+                w = seed_like(args)
+                if w:
+                    self.add_at("clipboard-seed", src, start, f"{full}(…) copies a {w} to the clipboard")
+                continue
+            if name == "VaultConfig":
+                ds = self._named(args, "deviceSecret") or self._named(args, "device_secret")
+                if ds is None and not args.strip():
+                    self.add_at("device-secret", src, start, "VaultConfig() without a device secret")
+                elif ds is None and re.search(r"\w+\s*[:=]", args):
+                    self.add_at("device-secret", src, start, "VaultConfig(…) without deviceSecret")
+                elif ds is not None and ds in ("null", "nil", "None"):
+                    self.add_at("device-secret", src, start, f"VaultConfig(…) with deviceSecret {ds}")
+                continue
+            if name in self.TEXT_FIELDS and src.lang == "dart":
+                self._check_dart_field(src, name, start, args)
+
+    def _check_dart_field(self, src: Source, name: str, start: int, args: str) -> None:
+        obscure = self._named(args, "obscureText")
+        sensitive = (obscure is not None and obscure != "false") or bool(set(words(args)) & PIN_WORDS)
+        if not sensitive:
+            return
+        missing = [p for p in ("enableIMEPersonalizedLearning", "enableSuggestions", "autocorrect")
+                   if self._named(args, p) in (None, "true")]
+        if "enableIMEPersonalizedLearning" in missing:
+            self.add_at("pin-keyboard", src, start,
+                        f"{name} for a PIN/seed does not turn off: {', '.join(missing)}")
+        elif missing:
+            self.add_at("pin-keyboard", src, start, f"{name} for a PIN/seed does not turn off: {', '.join(missing)}",
+                        severity="warning")
+        m = re.search(r"onChanged\s*:", args)
+        if m and re.search(r"\.length\s*(?:==|>=)\s*\w+", args[m.end():m.end() + 600]):
+            self.add_at("pin-auto-submit", src, start, f"{name}.onChanged compares the input length")
+
+    def _scan_keychain(self, src: Source) -> None:
+        if src.lang not in ("swift", "objc"):
+            return
+        for m in re.finditer(r"kSecAttr(?:Service|Account|Label|ApplicationTag|ApplicationLabel|Generic)\b"
+                             r"[^:\n,]*:\s*([^,\]\n]+)", src.code):
+            value = m.group(1)
+            w = revealing(value)
+            if w:
+                self.add_at("keystore-alias", src, m.start(), f"Keychain item name names a profile ('{w}')")
+            elif PROFILE_INTERP.search(value) or re.search(r"\w*[pP]rofile\w*", value):
+                self.add_at("per-profile-name", src, m.start(), "Keychain item name is built from a profile")
+
+    FILE_LITERAL = re.compile(r"['\"]([\w./ -]*\.(?:db|sqlite|sqlite3|realm|isar|hive|json|dat|bin|keys|wallet|"
+                              r"txt|log|plist|xml|cache|wal|lock))['\"]")
+
+    def _scan_misc(self, src: Source) -> None:
+        # file-name-looking literals anywhere
+        for m in self.FILE_LITERAL.finditer(src.code):
+            w = revealing(m.group(1))
+            if w and not self._already(src, m.start(), "file-name"):
+                self.add_at("file-name", src, m.start(), f"File name '{m.group(1)}' names a profile ('{w}')")
+        # Swift / RN clipboard assignments
+        for m in re.finditer(r"UIPasteboard\.general\.(?:string|strings|items)\s*=\s*([^\n]+)", src.code):
+            w = seed_like(m.group(1))
+            if w:
+                self.add_at("clipboard-seed", src, m.start(), f"UIPasteboard copies a {w}")
+        if src.lang == "dart":
+            for m in re.finditer(r"\bonCompleted\s*:", src.code):
+                self.add_at("pin-auto-submit", src, m.start(),
+                            "onCompleted fires when the N-th digit is typed; make sure it does not check the PIN")
+
+    def _already(self, src: Source, pos: int, rule: str) -> bool:
+        line = src.line_of(pos)
+        return any(f.rule in (rule, "per-profile-name") and f.path == src.rel and f.line == line for f in self.findings)
+
+    # ---- Android
+    ANDROID = "{http://schemas.android.com/apk/res/android}"
+
+    def app_manifests(self) -> list[str]:
+        out = []
+        for p in self.manifests:
+            parts = p.replace("\\", "/").split("/")
+            if any(x in ("debug", "profile", "androidTest", "test") for x in parts):
+                continue
+            with open(p, encoding="utf-8", errors="replace") as fh:
+                t = fh.read()
+            if "android.intent.category.LAUNCHER" in t and "<application" in t:
+                out.append(p)
+        return out
+
+    def _xml_rules(self, manifest: str, ref: str | None) -> tuple[str | None, ET.Element | None]:
+        if not ref or not ref.startswith("@xml/"):
+            return None, None
+        path = os.path.join(os.path.dirname(manifest), "res", "xml", ref[5:] + ".xml")
+        if not os.path.isfile(path):
+            return path, None
+        try:
+            return path, ET.parse(path).getroot()
+        except ET.ParseError:
+            return path, None
+
+    @staticmethod
+    def _limits(el: ET.Element | None) -> bool:
+        return el is not None and (el.find("exclude") is not None or el.find("include") is not None)
+
+    def scan_android(self) -> None:
+        A = self.ANDROID
+        for mf in self.app_manifests():
+            try:
+                root = ET.parse(mf).getroot()
+            except ET.ParseError as e:
+                self.add("android-backup", mf, None, f"Could not parse the manifest: {e}", severity="warning")
+                continue
+            app = root.find("application")
+            if app is None:
+                continue
+            with open(mf, encoding="utf-8", errors="replace") as fh:
+                text = fh.read()
+            line = text[: text.find("<application")].count("\n") + 1
+            snip = "<application …>"
+            allow = app.get(A + "allowBackup", "true")
+            der_path, der = self._xml_rules(mf, app.get(A + "dataExtractionRules"))
+            fbc_path, fbc = self._xml_rules(mf, app.get(A + "fullBackupContent"))
+            transfer_ok = der is not None and self._limits(der.find("device-transfer"))
+            cloud_ok = der is not None and self._limits(der.find("cloud-backup"))
+            legacy_ok = fbc is not None and self._limits(fbc)
+            if allow == "false":
+                if not transfer_ok:
+                    self.add("android-backup", mf, line,
+                             "allowBackup=\"false\" does not stop device-to-device transfer on Android 12+: add "
+                             "dataExtractionRules with a <device-transfer> section that excludes the vault",
+                             snip, severity="warning")
+                continue
+            gaps = []
+            if not cloud_ok:
+                gaps.append("cloud backup (Android 12+)")
+            if not transfer_ok:
+                gaps.append("device-to-device transfer (Android 12+)")
+            if not legacy_ok:
+                gaps.append("backup on Android 11 and older (fullBackupContent)")
+            if gaps:
+                missing = [p for p in (der_path, fbc_path) if p and not os.path.isfile(p)]
+                extra = f"; rules file not found: {', '.join(self.rel(p) for p in missing)}" if missing else ""
+                self.add("android-backup", mf, line,
+                         f"Backup is on (allowBackup is not \"false\") and nothing excludes the vault from: "
+                         f"{', '.join(gaps)}{extra}", snip)
+        # FLAG_SECURE
+        if self.app_manifests():
+            evidence = re.compile(r"FLAG_SECURE|setRecentsScreenshotEnabled\s*\(\s*false")
+            if not any(evidence.search(s.code) for s in self.sources if s.lang in ("kt", "java", "dart", "js")) \
+                    and not self._dep(("flutter_windowmanager", "flutter_windowmanager_plus", "screen_protector",
+                                       "secure_application", "no_screenshot", "flutter_prevent_screenshot",
+                                       "secure_content", "react-native-prevent-screenshot")):
+                mf = self.app_manifests()[0]
+                self.add("android-recents", mf, None, "No FLAG_SECURE or recents-screenshot protection found")
+        # native PIN fields in layouts
+        flag_in_code = any("IME_FLAG_NO_PERSONALIZED_LEARNING" in s.code for s in self.sources)
+        for lp in self.layouts:
+            if flag_in_code:
+                break
+            try:
+                root = ET.parse(lp).getroot()
+            except ET.ParseError:
+                continue
+            with open(lp, encoding="utf-8", errors="replace") as fh:
+                text = fh.read()
+            for el in root.iter():
+                tag = el.tag.split(".")[-1]
+                if not tag.endswith("EditText"):
+                    continue
+                itype = el.get(A + "inputType", "")
+                if "Password" not in itype and "numberPassword" not in itype:
+                    continue
+                if "flagNoPersonalizedLearning" in el.get(A + "imeOptions", ""):
+                    continue
+                ident = el.get(A + "id", "")
+                pos = text.find(ident) if ident else -1
+                line = text[:pos].count("\n") + 1 if pos >= 0 else None
+                self.add("pin-keyboard", lp, line,
+                         f"{tag} {ident} ({itype}) without imeOptions flagNoPersonalizedLearning".replace("  ", " "))
+
+    # ---- iOS
+    def ios_apps(self) -> list[str]:
+        out = []
+        for p in self.xcodeprojs:
+            pbx = os.path.join(p, "project.pbxproj")
+            if os.path.isfile(pbx):
+                with open(pbx, encoding="utf-8", errors="replace") as fh:
+                    if "iphoneos" in fh.read():
+                        out.append(p)
+        return out
+
+    def scan_ios(self) -> None:
+        apps = self.ios_apps()
+        if not apps:
+            return
+        backup = re.compile(r"isExcludedFromBackup|NSURLIsExcludedFromBackupKey|[eE]xclude[ds]?FromBackup")
+        if not any(backup.search(s.code) for s in self.sources):
+            self.add("ios-backup", apps[0], None,
+                     "Nothing in the code excludes files from iCloud/iTunes backup (isExcludedFromBackup)")
+        snap = re.compile(r"UIVisualEffectView|UIBlurEffect|ignoreSnapshotOnNextApplicationLaunch|"
+                          r"AppLifecycleState\.inactive|\.privacySensitive\(|AppState\.addEventListener")
+        if not any(snap.search(s.code) for s in self.sources) and not self._dep(
+            ("screen_protector", "secure_application", "privacy_screen", "flutter_privacy_screen",
+             "react-native-privacy-snapshot")
+        ):
+            self.add("ios-snapshot", apps[0], None, "No blur or cover for the app-switcher snapshot found")
+
+    # ---- dependencies
+    def _dep(self, names) -> bool:
+        for p in self.pubspecs:
+            with open(p, encoding="utf-8", errors="replace") as fh:
+                t = fh.read()
+            if any(re.search(r"^\s+" + re.escape(n) + r"\s*:", t, re.M) for n in names):
+                return True
+        for dirpath in {os.path.dirname(s.path) for s in self.sources} | {self.root}:
+            pj = os.path.join(dirpath, "package.json")
+            if os.path.isfile(pj):
+                with open(pj, encoding="utf-8", errors="replace") as fh:
+                    t = fh.read()
+                if any(f'"{n}"' in t for n in names):
+                    return True
+        return False
+
+    # ---- suppression
+    def suppress(self, ignore: set[str]) -> None:
+        kept = []
+        cache: dict[str, list[str]] = {}
+        for f in self.findings:
+            if f.rule in ignore:
+                continue
+            if f.line:
+                path = os.path.join(self.root, f.path)
+                if path not in cache:
+                    with open(path, encoding="utf-8", errors="replace") as fh:
+                        cache[path] = fh.read().split("\n")
+                lines = cache[path]
+                # A trailing comment covers its own line; a comment on a line of its own covers the next line.
+                near = [lines[f.line - 1]] if f.line <= len(lines) else []
+                if f.line >= 2 and lines[f.line - 2].lstrip().startswith(("//", "/*", "*", "#", "<!--")):
+                    near.append(lines[f.line - 2])
+                if any(self._ignored(f.rule, s) for s in near):
+                    continue
+            kept.append(f)
+        self.findings = kept
+
+    @staticmethod
+    def _ignored(rule: str, line: str) -> bool:
+        m = re.search(r"duress-check:\s*ignore(?:\[([\w,\s-]+)\])?", line)
+        return bool(m) and (m.group(1) is None or rule in {r.strip() for r in m.group(1).split(",")})
+
+    def run(self, ignore: set[str] | None = None) -> list[Finding]:
+        self.discover()
+        self.scan_sources()
+        self.scan_android()
+        self.scan_ios()
+        self.suppress(ignore or set())
+        order = {"error": 0, "warning": 1}
+        self.findings.sort(key=lambda f: (order[f.severity], f.path, f.line or 0, f.rule))
+        return self.findings
+
+
+# --------------------------------------------------------------------------------------------------------------
+# CLI
+
+
+def report_text(sc: Scanner, findings: list[Finding], failed: bool, out) -> None:
+    android = [sc.rel(p) for p in sc.app_manifests()]
+    ios = [sc.rel(p) for p in sc.ios_apps()]
+    flutter = any(s.lang == "dart" for s in sc.sources)
+    print(f"duress-check {VERSION}: {sc.root}", file=out)
+    print(f"  Android app: {', '.join(android) or 'none'}; iOS app: {', '.join(ios) or 'none'}; "
+          f"Dart sources: {'yes' if flutter else 'no'}; {sc.files_scanned} files scanned", file=out)
+    print(file=out)
+    seen_rules = []
+    for f in findings:
+        loc = f"{f.path}:{f.line}" if f.line else f.path
+        print(f"{f.severity.upper():7} {f.rule:17} {loc}", file=out)
+        print(f"        {f.message}", file=out)
+        if f.snippet:
+            print(f"        > {f.snippet}", file=out)
+        if f.rule not in seen_rules:
+            seen_rules.append(f.rule)
+    if seen_rules:
+        print("\nHow to fix:", file=out)
+        for r in seen_rules:
+            _, title, fix, sec = RULES[r]
+            print(f"  {r}: {title}. {fix} ({DOC} {sec})", file=out)
+    errors = sum(f.severity == "error" for f in findings)
+    warnings = len(findings) - errors
+    print(f"\n{'FAIL' if failed else 'PASS'}: {errors} error(s), {warnings} warning(s)", file=out)
+    print("A static scan cannot prove the integration is safe: also run the end-to-end PIN scenario and the timing "
+          "check on a device.", file=out)
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="duress-check", description=__doc__.split("\n\n")[0])
+    ap.add_argument("path", nargs="?", default=".", help="root of the app's source tree (default: .)")
+    ap.add_argument("--json", action="store_true", help="print the report as JSON")
+    ap.add_argument("--strict", action="store_true", help="fail on warnings too")
+    ap.add_argument("--ignore", action="append", default=[], metavar="RULE", help="skip a rule (repeatable)")
+    ap.add_argument("--exclude", action="append", default=[], metavar="GLOB",
+                    help="skip paths matching a glob relative to the root (repeatable)")
+    ap.add_argument("--include-tests", action="store_true", help="also scan test directories")
+    ap.add_argument("--list-rules", action="store_true", help="list the rules and exit")
+    ap.add_argument("--version", action="version", version=f"duress-check {VERSION}")
+    a = ap.parse_args(argv)
+    if a.list_rules:
+        for r, (sev, title, fix, sec) in RULES.items():
+            print(f"{r:17} {sev:7} {title} ({sec})")
+        return 0
+    unknown = [r for r in a.ignore if r not in RULES]
+    if unknown:
+        print(f"duress-check: unknown rule(s): {', '.join(unknown)} (see --list-rules)", file=sys.stderr)
+        return 2
+    if not os.path.isdir(a.path):
+        print(f"duress-check: {a.path} is not a directory", file=sys.stderr)
+        return 2
+    sc = Scanner(a.path, include_tests=a.include_tests, excludes=a.exclude)
+    findings = sc.run(set(a.ignore))
+    failed = any(f.severity == "error" or a.strict for f in findings)
+    if a.json:
+        json.dump({
+            "tool": "duress-check", "version": VERSION, "root": sc.root, "result": "fail" if failed else "pass",
+            "files_scanned": sc.files_scanned,
+            "platforms": {"android": [sc.rel(p) for p in sc.app_manifests()], "ios": [sc.rel(p) for p in sc.ios_apps()]},
+            "findings": [dict(asdict(f), title=RULES[f.rule][1], fix=RULES[f.rule][2], doc=f"{DOC} {RULES[f.rule][3]}")
+                         for f in findings],
+        }, sys.stdout, indent=2)
+        print()
+    else:
+        report_text(sc, findings, failed, sys.stdout)
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,431 @@
+"""Tests for the integration checker (tools/duress-check). Run: python3 tests/python/test_duress_check.py
+
+Each test writes a small app tree into a temporary directory: a clean integration must pass with no findings, and
+every planted leak must be reported by the right rule at the right line."""
+import io
+import json
+import os
+import sys
+import tempfile
+import textwrap
+import unittest
+from contextlib import redirect_stdout
+
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
+sys.path.insert(0, os.path.join(ROOT, "tools", "duress-check"))
+import duress_check as dc  # noqa: E402
+
+GOOD_MANIFEST = """\
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application android:allowBackup="false" android:dataExtractionRules="@xml/extraction">
+        <activity android:name=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
+"""
+GOOD_RULES = """\
+<data-extraction-rules>
+    <cloud-backup><exclude domain="file" path="c7"/></cloud-backup>
+    <device-transfer><exclude domain="file" path="c7"/></device-transfer>
+</data-extraction-rules>
+"""
+GOOD_KOTLIN = """\
+class MainActivity : FlutterActivity() {
+    override fun onCreate(b: Bundle?) {
+        super.onCreate(b)
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    }
+}
+object DeviceSecret {
+    private const val ALIAS = "c7"
+    fun get(): ByteArray {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val spec = KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_SIGN).build()
+        Log.i("Wallet", "device secret ready")
+        return ks.getKey(ALIAS, null).encoded
+    }
+}
+"""
+GOOD_SWIFT = """\
+import UIKit
+final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
+  var cover: UIVisualEffectView?
+  func sceneWillResignActive(_ scene: UIScene) {
+    cover = UIVisualEffectView(effect: UIBlurEffect(style: .regular))
+  }
+}
+func protect(_ url: URL) throws {
+  var u = url
+  var values = URLResourceValues()
+  values.isExcludedFromBackup = true
+  try u.setResourceValues(values)
+  let q: [String: Any] = [kSecAttrService as String: "c7", kSecAttrAccount as String: "se"]
+  _ = q
+}
+"""
+GOOD_DART = """\
+import 'package:duress/duress.dart';
+
+// A comment may say decoy, duress or panic: comments are not shipped.
+Future<String> vaultPath() async => '${(await getApplicationSupportDirectory()).path}/c7';
+
+Future<void> open(String pin, Uint8List secret) async {
+  final prefs = await SharedPreferences.getInstance();
+  await prefs.setString('currency', 'EUR');
+  try {
+    final s = Vault.withFile(path: await vaultPath(), config: VaultConfig(deviceSecret: secret))
+        .unlock(pin: utf8.encode(pin));
+    final db = File('${dir.path}/${s.blobName("bdk.sqlite")}');
+    debugPrint('wallet opened');
+  } on InvalidPinDuressException catch (e) {
+    debugPrint('unlock failed: $e');
+  }
+  Clipboard.setData(ClipboardData(text: address));
+}
+
+Widget pinField(TextEditingController c) => TextField(
+  controller: c,
+  obscureText: true,
+  enableSuggestions: false,
+  autocorrect: false,
+  enableIMEPersonalizedLearning: false,
+);
+
+Widget nameField(TextEditingController c) => TextField(controller: c);
+"""
+PBXPROJ = "// !$*UTF8*$!\n{ buildSettings = { SDKROOT = iphoneos; }; }\n"
+
+
+def write(root, files):
+    for rel, content in files.items():
+        path = os.path.join(root, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(textwrap.dedent(content) if content.startswith("\n") else content)
+
+
+def good_app():
+    return {
+        "pubspec.yaml": "name: w\ndependencies:\n  flutter:\n    sdk: flutter\n  duress:\n",
+        "lib/main.dart": GOOD_DART,
+        "android/app/src/main/AndroidManifest.xml": GOOD_MANIFEST,
+        "android/app/src/main/res/xml/extraction.xml": GOOD_RULES,
+        "android/app/src/main/kotlin/w/MainActivity.kt": GOOD_KOTLIN,
+        "ios/Runner.xcodeproj/project.pbxproj": PBXPROJ,
+        "ios/Runner/SceneDelegate.swift": GOOD_SWIFT,
+    }
+
+
+def scan(files, **kw):
+    with tempfile.TemporaryDirectory() as d:
+        write(d, files)
+        ignore = kw.pop("ignore", set())
+        return dc.Scanner(d, **kw).run(ignore)
+
+
+def rules(findings):
+    return sorted((f.rule, os.path.basename(f.path), f.line) for f in findings)
+
+
+class CleanApp(unittest.TestCase):
+    def test_clean_integration_passes(self):
+        self.assertEqual(rules(scan(good_app())), [])
+
+
+class Words(unittest.TestCase):
+    def test_revealing_words(self):
+        for s in ["isDuressEnabled", "decoy_wallet.db", "PANIC_PIN", "activeProfileId", "realPin", "profile_count",
+                  "hasHiddenWallet", "pinCount", "wipe_real"]:
+            self.assertIsNotNone(dc.revealing(s), s)
+
+    def test_neutral_words(self):
+        for s in ["profile_name", "currency", "real time", "c7", "InvalidPinDuressException",
+                  "package:duress/duress.dart", "duress/v1/device-secret", "wallet opened", "wipe cache"]:
+            self.assertIsNone(dc.revealing(s), s)
+
+
+class DartLeaks(unittest.TestCase):
+    def test_dart_leaks(self):
+        app = good_app()
+        app["lib/leaks.dart"] = """\
+Future<void> leaks(SharedPreferences prefs, int profileId, String mnemonic) async {
+  await prefs.setBool('isDecoyEnabled', true);
+  await prefs.setInt(
+    'pin_count',
+    3,
+  );
+  final a = File('${dir.path}/decoy.sqlite');
+  final b = File('${dir.path}/wallet_$profileId.db');
+  debugPrint('opened decoy profile');
+  Clipboard.setData(ClipboardData(text: mnemonic));
+  final v = Vault.withFile(path: p, config: VaultConfig(minUnlockMs: 750));
+  await storage.write(key: 'duress_pin_set', value: 'yes');
+  const name = 'hidden_wallet.json';
+}
+
+Widget pin() => TextField(obscureText: true);
+Widget seed() => TextField(key: Key('seedPhrase'), enableIMEPersonalizedLearning: false);
+Widget auto(TextEditingController c) => TextField(
+  obscureText: true,
+  enableSuggestions: false,
+  autocorrect: false,
+  enableIMEPersonalizedLearning: false,
+  onChanged: (v) { if (v.length == 6) submit(v); },
+);
+Widget pinput() => Pinput(length: 6, onCompleted: (pin) => unlock(pin));
+"""
+        self.assertEqual(rules(scan(app)), [
+            ("clipboard-seed", "leaks.dart", 10),
+            ("device-secret", "leaks.dart", 11),
+            ("file-name", "leaks.dart", 7),
+            ("file-name", "leaks.dart", 13),
+            ("log-leak", "leaks.dart", 9),
+            ("per-profile-name", "leaks.dart", 8),
+            ("pin-auto-submit", "leaks.dart", 18),
+            ("pin-auto-submit", "leaks.dart", 25),
+            ("pin-keyboard", "leaks.dart", 16),
+            ("pin-keyboard", "leaks.dart", 17),
+            ("storage-key", "leaks.dart", 2),
+            ("storage-key", "leaks.dart", 3),
+            ("storage-key", "leaks.dart", 12),
+        ])
+
+    def test_missing_suggestions_only_is_a_warning(self):
+        app = good_app()
+        app["lib/f.dart"] = "Widget f() => TextField(obscureText: true, enableIMEPersonalizedLearning: false);\n"
+        f = scan(app)
+        self.assertEqual([(x.rule, x.severity) for x in f], [("pin-keyboard", "warning")])
+        self.assertIn("enableSuggestions, autocorrect", f[0].message)
+
+    def test_expressions_count_as_set(self):
+        app = good_app()
+        app["lib/f.dart"] = ("Widget f(bool pin) => TextField(obscureText: pin, enableSuggestions: !pin, "
+                             "autocorrect: !pin, enableIMEPersonalizedLearning: !pin);\n")
+        self.assertEqual(rules(scan(app)), [])
+
+    def test_strings_and_comments_do_not_confuse_the_parser(self):
+        app = good_app()
+        app["lib/f.dart"] = """\
+// prefs.setBool('decoy', true);
+/* File('decoy.db') /* nested */ debugPrint('panic'); */
+final s = 'a ) string with ( parens and "quotes"';
+final r = r'raw \\ string';
+void f() { prefs.setString('lang', s + ')'); }
+"""
+        self.assertEqual(rules(scan(app)), [])
+
+    def test_escaped_quotes(self):
+        app = good_app()
+        app["lib/f.dart"] = "void f() { prefs.setString('k', 'a\\') b'); prefs.setBool('decoy', true); }\n"
+        app["ios/Runner/F.swift"] = 'func f() { let s = "a\\") \\(x) b"; UserDefaults.standard.set(1, forKey: "decoy") }\n'
+        self.assertEqual(rules(scan(app)), [("storage-key", "F.swift", 1), ("storage-key", "f.dart", 1)])
+
+    def test_inline_ignore(self):
+        app = good_app()
+        app["lib/f.dart"] = """\
+// duress-check: ignore[log-leak] -- the word is a product name here
+void f() { debugPrint('Panic Button Ltd.'); }
+void g() { debugPrint('decoy'); } // duress-check: ignore
+void h() { debugPrint('decoy'); } // duress-check: ignore[storage-key]
+"""
+        self.assertEqual(rules(scan(app)), [("log-leak", "f.dart", 4)])
+
+    def test_tests_are_skipped_unless_asked(self):
+        app = good_app()
+        app["test/vault_test.dart"] = "void t() { debugPrint('decoy'); }\n"
+        app["lib/vault_test.dart"] = "void t() { debugPrint('decoy'); }\n"
+        self.assertEqual(rules(scan(app)), [])
+        self.assertEqual(len(scan(app, include_tests=True)), 2)
+
+    def test_generated_bindings_are_skipped(self):
+        app = good_app()
+        app["lib/src/duress_ffi.dart"] = "void t() { print('DuressDecoy'); VaultConfig(); }\n"
+        self.assertEqual(rules(scan(app)), [])
+
+
+class AndroidLeaks(unittest.TestCase):
+    def test_kotlin_leaks(self):
+        app = good_app()
+        app["android/app/src/main/kotlin/w/Leaks.kt"] = """\
+fun leaks(ctx: Context, profileId: Int) {
+    ctx.getSharedPreferences("prefs", 0).edit().putBoolean("duress_enabled", true).apply()
+    val spec = KeyGenParameterSpec.Builder("decoy_key", KeyProperties.PURPOSE_SIGN).build()
+    ks.getKey("wallet_" + profileId, null)
+    Log.d(TAG, "panic pin entered")
+    Timber.i("unlocked real wallet")
+    val db = ctx.getDatabasePath("decoy.db")
+    val clip = ClipData.newPlainText("seed", words)
+    val config = VaultConfig(deviceSecret = null, minUnlockMs = 750u)
+}
+"""
+        self.assertEqual(rules(scan(app)), [
+            ("clipboard-seed", "Leaks.kt", 8),
+            ("device-secret", "Leaks.kt", 9),
+            ("file-name", "Leaks.kt", 7),
+            ("keystore-alias", "Leaks.kt", 3),
+            ("log-leak", "Leaks.kt", 5),
+            ("log-leak", "Leaks.kt", 6),
+            ("per-profile-name", "Leaks.kt", 4),
+            ("storage-key", "Leaks.kt", 2),
+        ])
+
+    def manifest(self, app_attrs, rules_xml=None, legacy_xml=None):
+        app = good_app()
+        app["android/app/src/main/AndroidManifest.xml"] = GOOD_MANIFEST.replace(
+            'android:allowBackup="false" android:dataExtractionRules="@xml/extraction"', app_attrs)
+        del app["android/app/src/main/res/xml/extraction.xml"]
+        if rules_xml:
+            app["android/app/src/main/res/xml/extraction.xml"] = rules_xml
+        if legacy_xml:
+            app["android/app/src/main/res/xml/legacy.xml"] = legacy_xml
+        return [(f.rule, f.severity, f.line) for f in scan(app)], scan(app)
+
+    def test_default_backup_is_an_error(self):
+        f, raw = self.manifest("")
+        self.assertEqual(f, [("android-backup", "error", 2)])
+        self.assertIn("cloud backup", raw[0].message)
+        self.assertIn("Android 11", raw[0].message)
+
+    def test_allow_backup_false_without_transfer_rules_is_a_warning(self):
+        f, raw = self.manifest('android:allowBackup="false"')
+        self.assertEqual(f, [("android-backup", "warning", 2)])
+        self.assertIn("device-to-device", raw[0].message)
+
+    def test_rules_without_device_transfer(self):
+        cloud_only = "<data-extraction-rules><cloud-backup><exclude domain=\"file\" path=\"c7\"/></cloud-backup>" \
+                     "</data-extraction-rules>"
+        f, _ = self.manifest('android:allowBackup="false" android:dataExtractionRules="@xml/extraction"', cloud_only)
+        self.assertEqual(f, [("android-backup", "warning", 2)])
+        f, raw = self.manifest('android:dataExtractionRules="@xml/extraction" android:fullBackupContent="@xml/legacy"',
+                               cloud_only, '<full-backup-content><exclude domain="file" path="c7"/></full-backup-content>')
+        self.assertEqual(f, [("android-backup", "error", 2)])
+        self.assertIn("device-to-device", raw[0].message)
+        self.assertNotIn("cloud backup", raw[0].message)
+
+    def test_backup_on_with_all_rules_passes(self):
+        f, _ = self.manifest('android:dataExtractionRules="@xml/extraction" android:fullBackupContent="@xml/legacy"',
+                             GOOD_RULES, '<full-backup-content><exclude domain="file" path="c7"/></full-backup-content>')
+        self.assertEqual(f, [])
+
+    def test_backup_on_with_missing_rules_file(self):
+        f, raw = self.manifest('android:dataExtractionRules="@xml/extraction" android:fullBackupContent="@xml/legacy"')
+        self.assertEqual(f, [("android-backup", "error", 2)])
+        self.assertIn("rules file not found", raw[0].message)
+
+    def test_debug_manifest_and_libraries_are_ignored(self):
+        app = good_app()
+        app["android/app/src/debug/AndroidManifest.xml"] = "<manifest><application/></manifest>"
+        app["android/lib/src/main/AndroidManifest.xml"] = "<manifest><application/></manifest>"
+        self.assertEqual(rules(scan(app)), [])
+
+    def test_no_flag_secure(self):
+        app = good_app()
+        app["android/app/src/main/kotlin/w/MainActivity.kt"] = GOOD_KOTLIN.replace("FLAG_SECURE", "FLAG_FULLSCREEN")
+        self.assertEqual(rules(scan(app)), [("android-recents", "AndroidManifest.xml", None)])
+        app["pubspec.yaml"] += "  screen_protector: ^1.4.0\n"
+        self.assertEqual(rules(scan(app)), [])
+
+    def test_layout_pin_field(self):
+        app = good_app()
+        app["android/app/src/main/res/layout/lock.xml"] = """\
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android">
+    <EditText android:id="@+id/name" android:inputType="text"/>
+    <EditText
+        android:id="@+id/pin"
+        android:inputType="numberPassword"/>
+    <com.google.android.material.textfield.TextInputEditText
+        android:id="@+id/pin2" android:inputType="numberPassword" android:imeOptions="flagNoPersonalizedLearning"/>
+</LinearLayout>
+"""
+        self.assertEqual(rules(scan(app)), [("pin-keyboard", "lock.xml", 4)])
+
+
+class IosLeaks(unittest.TestCase):
+    def test_swift_leaks(self):
+        app = good_app()
+        app["ios/Runner/Leaks.swift"] = """\
+func leaks(profileId: UInt32, seedPhrase: String) {
+  UserDefaults.standard.set(true, forKey: "hasDecoy")
+  let q: [String: Any] = [kSecAttrService as String: "wallet", kSecAttrAccount as String: "decoy-key"]
+  let p: [String: Any] = [kSecAttrAccount as String: "key-\\(profileId)"]
+  UIPasteboard.general.string = seedPhrase
+  let c = VaultConfig(deviceSecret: nil, minUnlockMs: 750)
+  NSLog("opened hidden wallet")
+  let url = dir.appendingPathComponent("decoy.sqlite")
+}
+"""
+        self.assertEqual(rules(scan(app)), [
+            ("clipboard-seed", "Leaks.swift", 5),
+            ("device-secret", "Leaks.swift", 6),
+            ("file-name", "Leaks.swift", 8),
+            ("keystore-alias", "Leaks.swift", 3),
+            ("log-leak", "Leaks.swift", 7),
+            ("per-profile-name", "Leaks.swift", 4),
+            ("storage-key", "Leaks.swift", 2),
+        ])
+
+    def test_missing_backup_exclusion_and_blur(self):
+        app = good_app()
+        app["ios/Runner/SceneDelegate.swift"] = "import UIKit\n"
+        self.assertEqual(rules(scan(app)), [("ios-backup", "Runner.xcodeproj", None),
+                                            ("ios-snapshot", "Runner.xcodeproj", None)])
+
+    def test_macos_project_is_not_ios(self):
+        app = good_app()
+        app["ios/Runner.xcodeproj/project.pbxproj"] = "{ SDKROOT = macosx; }\n"
+        app["ios/Runner/SceneDelegate.swift"] = "import AppKit\n"
+        self.assertEqual(rules(scan(app)), [])
+
+
+class Cli(unittest.TestCase):
+    def run_cli(self, files, *args):
+        with tempfile.TemporaryDirectory() as d:
+            write(d, files)
+            out = io.StringIO()
+            with redirect_stdout(out):
+                code = dc.main([d, *args])
+            return code, out.getvalue()
+
+    def test_exit_codes(self):
+        code, out = self.run_cli(good_app())
+        self.assertEqual(code, 0)
+        self.assertIn("PASS: 0 error(s), 0 warning(s)", out)
+        app = good_app()
+        app["ios/Runner/SceneDelegate.swift"] = GOOD_SWIFT.replace("UIVisualEffectView", "UIView").replace(
+            "UIBlurEffect", "UIColor")
+        code, out = self.run_cli(app)
+        self.assertEqual(code, 0)
+        self.assertIn("PASS: 0 error(s), 1 warning(s)", out)
+        self.assertEqual(self.run_cli(app, "--strict")[0], 1)
+        self.assertEqual(self.run_cli(app, "--strict", "--ignore", "ios-snapshot")[0], 0)
+        app["lib/x.dart"] = "void f() { prefs.setBool('decoy', true); }\n"
+        code, out = self.run_cli(app)
+        self.assertEqual(code, 1)
+        self.assertIn("ERROR   storage-key", out)
+        self.assertIn("How to fix:", out)
+        self.assertEqual(self.run_cli(app, "--exclude", "lib/x.dart")[0], 0)
+        self.assertEqual(self.run_cli(app, "--ignore", "no-such-rule")[0], 2)
+
+    def test_json(self):
+        app = good_app()
+        app["lib/x.dart"] = "void f() { prefs.setBool('decoy', true); }\n"
+        code, out = self.run_cli(app, "--json")
+        r = json.loads(out)
+        self.assertEqual((code, r["result"]), (1, "fail"))
+        self.assertEqual(r["platforms"]["ios"], [os.path.join("ios", "Runner.xcodeproj")])
+        f = r["findings"][0]
+        self.assertEqual((f["rule"], f["severity"], f["path"], f["line"]), ("storage-key", "error", "lib/x.dart", 1))
+        self.assertTrue(f["fix"] and f["doc"].startswith("docs/INTEGRATION.md"))
+
+    def test_every_rule_is_documented(self):
+        readme = open(os.path.join(ROOT, "tools", "duress-check", "README.md"), encoding="utf-8").read()
+        for r in dc.RULES:
+            self.assertIn(f"`{r}`", readme)
+
+
+if __name__ == "__main__":
+    unittest.main()

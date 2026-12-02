@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The vault directory (files/s: the vault and the library's .tmp and .lock files) never leaves the device: a copy
+     restored after a panic would bring the real profile back (docs/INTEGRATION.md §4). allowBackup="false" in the
+     manifest turns off cloud and adb backup on every Android version; these rules also cover device-to-device
+     transfer, which Android 12+ performs even with allowBackup="false". -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="file" path="s" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="file" path="s" />
+    </device-transfer>
+</data-extraction-rules>

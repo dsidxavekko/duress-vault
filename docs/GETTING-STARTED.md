@@ -91,14 +91,17 @@ the seed backup — exactly as after a panic.
 ### 4.2 Open the vault and create it on first launch
 
 Use one neutral file name in app-private storage, the same in every install (we use `c7`). Create the vault on
-first launch even if the user never sets up a decoy: then its presence means nothing.
+first launch even if the user never sets up a decoy: then its presence means nothing. Put it in a directory of its
+own and keep that directory out of OS backups (Android: manifest rules; iOS: the flag on the directory, not the
+file, because the library replaces the file on every write) — see [INTEGRATION.md §4](INTEGRATION.md#4-os-backups).
 
 ```kotlin
 // Kotlin
 import uniffi.duress_ffi.*
 
 val config = VaultConfig(deviceSecret = DeviceSecret.get(context))          // minUnlockMs = 750 by default
-val vault = Vault.withFile(File(context.filesDir, "c7").path, config)
+val dir = File(context.filesDir, "s").apply { mkdirs() }                   // excluded in data_extraction_rules.xml
+val vault = Vault.withFile(File(dir, "c7").path, config)
 if (!vault.isInitialized()) {
     vault.create(CreateConfig(KdfConfig()), realPin, Profile(seedBytes, settingsJson))
 }
@@ -109,8 +112,13 @@ if (!vault.isInitialized()) {
 import Duress
 
 let config = VaultConfig(deviceSecret: try DeviceSecret.get())
-let url = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("c7")
-let vault = try Vault.withFile(path: url.path, config: config)
+var dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+    .appendingPathComponent("s", isDirectory: true)
+try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+var noBackup = URLResourceValues()
+noBackup.isExcludedFromBackup = true
+try dir.setResourceValues(noBackup)  // on the directory: the vault file is replaced on every write
+let vault = try Vault.withFile(path: dir.appendingPathComponent("c7").path, config: config)
 if try !vault.isInitialized() {
     _ = try vault.create(config: CreateConfig(kdf: KdfConfig()), primaryPin: realPin,
                          profile: Profile(secret: seedBytes, settings: settingsJson))
@@ -122,6 +130,7 @@ if try !vault.isInitialized() {
 import 'package:duress/duress.dart';
 
 final secret = await deviceSecret(); // from the platform, see 4.1
+// path: <Application Support>/s/c7, its directory excluded from backup (demo/flutter/lib/main.dart: vaultPath)
 await Isolate.run(() {
   final vault = Vault.withFile(path: path, config: VaultConfig(deviceSecret: secret));
   if (!vault.isInitialized()) {

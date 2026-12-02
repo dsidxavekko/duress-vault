@@ -2,9 +2,11 @@ package io.duress.duress_demo
 
 import android.content.Context
 import android.os.Build
+import android.os.Bundle
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.security.keystore.StrongBoxUnavailableException
+import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -13,6 +15,13 @@ import javax.crypto.KeyGenerator
 import javax.crypto.Mac
 
 class MainActivity : FlutterActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        // No screenshots, and a blank card in recent apps: the task switcher must not keep a picture of the open
+        // wallet (docs/INTEGRATION.md §3). This also blanks screenshots taken over adb.
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "duress/device").setMethodCallHandler { call, result ->

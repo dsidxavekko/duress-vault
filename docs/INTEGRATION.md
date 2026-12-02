@@ -4,6 +4,10 @@ The library hides the structure of profiles inside the vault file. But most leak
 **outside** the vault: flags in settings, file names, a different UI. This document lists what the application has
 to do so it does not undo the protection.
 
+Many of these points can be checked automatically: run the static scan in
+[`tools/duress-check`](../tools/duress-check/README.md) on the app's source tree before calling an integration
+done. It is heuristic and does not replace reading this list.
+
 Both device-secret recipes below are wired into the demo (`demo/flutter`: `MainActivity.kt`, `AppDelegate.swift`)
 and checked by its end-to-end test on the Android emulator and the iOS simulator. The Android recipe also passes
 on real phones (`keystoreDeviceSecretBindsTheFile` in `android/`: Pixel 10 Pro, Redmi Note 11, Redmi Note 12); the
@@ -52,7 +56,7 @@ decoys.
 
 | What | Rule |
 | --- | --- |
-| Vault file | One neutral name (e.g. `files/c7`), created on first launch even without decoys — then its presence means nothing |
+| Vault file | One neutral name (e.g. `files/s/c7`), created on first launch even without decoys — then its presence means nothing. In a directory of its own that is excluded from OS backups (§4) |
 | Wallet settings (currency, language, network, account list) | **Only** in the profile's `settings`. No `isDuressEnabled`, number of PINs or "last opened profile" in SharedPreferences / UserDefaults |
 | SDK databases (BDK SQLite, Zcash cache, Monero wallet files) | Name via `session.blob_name("bdk.sqlite")`, encrypt contents with `session.blob_key()`. The same number and roughly the same size of files for every profile; write them in random order (R10, R12) |
 | Keystore / Keychain keys | Do not create a per-profile key whose name reveals the profile. One neutral key for the device secret |
@@ -87,9 +91,19 @@ decoys.
 
 ## 4. OS backups
 
-- Android: exclude the vault file and SDK databases from auto-backup (`android:allowBackup="false"` or
-  `dataExtractionRules`), otherwise a cloud copy survives a panic.
-- iOS: `isExcludedFromBackup` for the vault and SDK files.
+A backup restored after a panic brings the real profile back, so the vault and SDK files must never leave the
+device. Keep them in a directory of their own and exclude **the directory**: the library replaces the vault file by
+rename on every write (`<name>.tmp` → `<name>`, next to `<name>.lock`), so a flag set on the file itself is lost
+after the first unlock. The demo does this with `<Application Support>/s/c7` (`demo/flutter/lib/main.dart`).
+
+- Android: `android:allowBackup="false"` stops cloud and adb backup on every version. Android 12+ still performs
+  device-to-device transfer, so also add `android:dataExtractionRules` that exclude the directory in both
+  `<cloud-backup>` and `<device-transfer>` (`<exclude domain="file" path="s" />` for `files/s`; the demo's
+  `res/xml/data_extraction_rules.xml`). If backup must stay on for other data, add `fullBackupContent` rules for
+  Android 11 and older too. Check: `adb shell bmgr backupnow <package>` reports "Backup is not allowed".
+- iOS: set `URLResourceValues.isExcludedFromBackup = true` on the directory (Application Support and Documents are
+  backed up by default; Caches is not, but the system may purge it). Set it on every launch — it is cheap and
+  survives app updates. The demo's end-to-end test checks the flag after the PIN scenario.
 
 ## 5. Network
 

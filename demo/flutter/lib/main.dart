@@ -33,8 +33,20 @@ Profile _profile(String name, String balance) => Profile(
 );
 
 /// Neutral file name: nothing in it hints at duress or at the number of profiles.
-Future<String> vaultPath() async =>
-    '${(await getApplicationSupportDirectory()).path}/c7';
+///
+/// The vault lives in a directory of its own that never leaves the device: a backup restored after a panic would
+/// bring the real profile back (docs/INTEGRATION.md §4). The library replaces the file by rename on every write, so
+/// a backup flag on the file itself would be lost after the first unlock; the directory is excluded instead (iOS:
+/// isExcludedFromBackup via the platform channel; Android: res/xml/data_extraction_rules.xml and
+/// allowBackup="false"). It also holds the library's `.tmp` and `.lock` files.
+Future<String> vaultPath() async {
+  final dir = Directory('${(await getApplicationSupportDirectory()).path}/s');
+  if (!dir.existsSync()) dir.createSync(recursive: true);
+  if (Platform.isIOS) {
+    await _device.invokeMethod<void>('excludeFromBackup', dir.path);
+  }
+  return '${dir.path}/c7';
+}
 
 /// Deletes the demo vault (used by the integration test and the "reset demo" action).
 Future<void> resetDemo() async {

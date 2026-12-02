@@ -1,5 +1,6 @@
 # Core checks on every push and pull request: Rust (format, lints, tests, minimum supported Rust), the independent
-# Python reader against the test vectors, and the generated Python and Dart bindings.
+# Python reader against the test vectors, the integration checker (tools/duress-check), and the generated Python
+# and Dart bindings.
 name: CI
 
 on:
@@ -78,6 +79,21 @@ jobs:
         with:
           python-version: "3.x"
       - run: python3 -I reference/python/check_vectors.py
+
+  checker:
+    name: Integration checker (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.10", "3.x"] # 3.10 is the minimum the tool supports
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python3 -I tests/python/test_duress_check.py
+      # The demo is the reference integration: it must pass the scan (warnings included).
+      - run: python3 -I tools/duress-check/duress_check.py --strict demo/flutter
 
   bindings:
     name: Python and Dart bindings

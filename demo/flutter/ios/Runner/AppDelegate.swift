@@ -9,6 +9,7 @@ import UIKit
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
+    SnapshotCover.install()
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 
@@ -17,13 +18,70 @@ import UIKit
     guard let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "DuressDeviceSecret") else { return }
     let channel = FlutterMethodChannel(name: "duress/device", binaryMessenger: registrar.messenger())
     channel.setMethodCallHandler { call, result in
-      guard call.method == "deviceSecret" else { return result(FlutterMethodNotImplemented) }
-      do {
-        result(FlutterStandardTypedData(bytes: try DeviceSecret.get()))
-      } catch {
-        result(FlutterError(code: "device_secret", message: "\(error)", details: nil))
+      switch call.method {
+      case "deviceSecret":
+        do {
+          result(FlutterStandardTypedData(bytes: try DeviceSecret.get()))
+        } catch {
+          result(FlutterError(code: "device_secret", message: "\(error)", details: nil))
+        }
+      case "excludeFromBackup", "isExcludedFromBackup":
+        guard let path = call.arguments as? String else {
+          return result(FlutterError(code: "backup", message: "path expected", details: nil))
+        }
+        do {
+          result(call.method == "excludeFromBackup" ? try Backup.exclude(path) : try Backup.isExcluded(path))
+        } catch {
+          result(FlutterError(code: "backup", message: "\(error)", details: nil))
+        }
+      default:
+        result(FlutterMethodNotImplemented)
       }
     }
+  }
+}
+
+/// Keeps a directory out of iCloud and Finder/iTunes backups (docs/INTEGRATION.md §4). The vault is excluded through
+/// its directory, because the library replaces the file itself by rename on every write and a per-file flag would
+/// not survive that.
+enum Backup {
+  static func exclude(_ path: String) throws -> Bool? {
+    var url = URL(fileURLWithPath: path, isDirectory: true)
+    var values = URLResourceValues()
+    values.isExcludedFromBackup = true
+    try url.setResourceValues(values)
+    return nil
+  }
+
+  static func isExcluded(_ path: String) throws -> Bool {
+    try URL(fileURLWithPath: path).resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup ?? false
+  }
+}
+
+/// Covers every window with a blur while the app is inactive, so the app switcher never keeps a snapshot of the
+/// wallet that was open (docs/INTEGRATION.md §3). Uses scene notifications rather than overriding
+/// FlutterSceneDelegate, so Flutter's own lifecycle handling stays untouched.
+enum SnapshotCover {
+  private static let tag = 0x0c7
+
+  static func install() {
+    let center = NotificationCenter.default
+    center.addObserver(forName: UIScene.willDeactivateNotification, object: nil, queue: .main) { note in
+      for window in windows(note) where window.viewWithTag(tag) == nil {
+        let cover = UIVisualEffectView(effect: UIBlurEffect(style: .systemThickMaterial))
+        cover.frame = window.bounds
+        cover.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        cover.tag = tag
+        window.addSubview(cover)
+      }
+    }
+    center.addObserver(forName: UIScene.didActivateNotification, object: nil, queue: .main) { note in
+      windows(note).forEach { $0.viewWithTag(tag)?.removeFromSuperview() }
+    }
+  }
+
+  private static func windows(_ note: Notification) -> [UIWindow] {
+    (note.object as? UIWindowScene)?.windows ?? []
   }
 }
 

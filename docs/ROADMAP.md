@@ -34,9 +34,10 @@ In priority order. 1 and 2 remove most of the risk; 3 and 4 make agent-driven in
 
 1. **Integration checker** — automatic checks a wallet (or its agent) runs after integrating. Without this, "one
    prompt" would be unsafe.
-   - Static scan of the app for traces outside the vault: profile flags in SharedPreferences/UserDefaults, file or
-     key names mentioning duress/decoy/hidden, per-profile Keystore/Keychain aliases, vault file not excluded from
-     OS backups, PIN fields with keyboard learning on.
+   - [x] Static scan of the app for traces outside the vault: profile flags in SharedPreferences/UserDefaults, file
+     or key names mentioning duress/decoy/hidden, per-profile Keystore/Keychain aliases, vault file not excluded from
+     OS backups, PIN fields with keyboard learning on — `tools/duress-check` (first version; see its README for
+     what it does not cover yet).
    - End-to-end scenario on a device: real, duress, panic and wrong PINs; after a panic the real PIN is rejected;
      the app looks the same for every profile.
    - App-level timing test (the library's statistical test, run through the app's own unlock path), so the app's
