@@ -9,7 +9,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
 sys.path.insert(0, os.path.join(ROOT, "tools", "duress-check"))
@@ -425,6 +425,135 @@ class Cli(unittest.TestCase):
         readme = open(os.path.join(ROOT, "tools", "duress-check", "README.md"), encoding="utf-8").read()
         for r in dc.RULES:
             self.assertIn(f"`{r}`", readme)
+
+
+# --------------------------------------------------------------------------------------------------------------
+# One report for all three parts: device report lines (package:duress/check_report.dart) + the static scan.
+
+def scenario_line(failed=(), drop=(), state=True, result=None, prefix="I/flutter (4242): "):
+    names = [n for n in dc.SCENARIO_CHECKS + (dc.SCENARIO_STATE_CHECKS if state else []) if n not in drop]
+    steps = [{"name": n, "passed": n not in failed, **({"detail": "layout differs"} if n in failed else {})}
+             for n in names]
+    r = {"format": 1, "check": "pin-scenario", "result": result or ("fail" if failed else "pass"), "steps": steps,
+         "device": "android"}
+    return prefix + dc.REPORT_PREFIX + json.dumps(r)
+
+
+def timing_line(t=1.2, n=30, threshold=4.5, labels=("real", "duress", "panic", "wrong"), result=None):
+    pairs = [{"a": a, "b": b, "t": t if (a, b) == ("real", "panic") else 0.3}
+             for i, a in enumerate(labels) for b in labels[i + 1:]]
+    r = {"format": 1, "check": "unlock-timing", "result": result or ("pass" if abs(t) < threshold else "fail"),
+         "threshold": threshold, "outcomes": {l: {"n": n, "median_ms": 800.0} for l in labels}, "pairs": pairs,
+         "worst": max(pairs, key=lambda p: abs(p["t"]))}
+    return dc.REPORT_PREFIX + json.dumps(r)
+
+
+class DeviceReports(unittest.TestCase):
+    def run_all(self, *lines, args=("--all",), files=None):
+        with tempfile.TemporaryDirectory() as d:
+            app = os.path.join(d, "app")
+            write(app, files or good_app())
+            log = os.path.join(d, "device.log")
+            with open(log, "w", encoding="utf-8") as fh:
+                fh.write("00:01 +0: loading\n" + "\n".join(lines) + "\nAll tests passed!\n")
+            out = io.StringIO()
+            with redirect_stdout(out):
+                code = dc.main([app, *args, "--device-report", log])
+            return code, out.getvalue()
+
+    def parts(self, *lines, **kw):
+        code, out = self.run_all(*lines, args=kw.pop("args", ("--all",)) + ("--json",), **kw)
+        r = json.loads(out)
+        return code, r["result"], {(p["check"], p["result"]) for p in r["parts"]}, r
+
+    def test_all_three_pass(self):
+        code, out = self.run_all(scenario_line(), timing_line())
+        self.assertEqual(code, 0, out)
+        self.assertIn("PIN scenario   PASS     all 15 checks passed (android, ", out)
+        self.assertIn("unlock timing  PASS     largest |t| = 1.20 (real vs panic) < 4.5", out)
+        self.assertIn("PASS: static scan, PIN scenario and unlock timing all passed", out)
+
+    def test_missing_part_fails_only_with_all(self):
+        code, out = self.run_all(scenario_line())
+        self.assertEqual(code, 1)
+        self.assertIn("unlock timing  NOT RUN  no report line", out)
+        self.assertIn("FAIL: not run: unlock timing", out)
+        code, out = self.run_all(scenario_line(), args=())
+        self.assertEqual(code, 0)
+        self.assertIn("PASS for the parts that ran; not run: unlock timing", out)
+        code, out = self.run_all(args=("--all",))
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL: not run: PIN scenario, unlock timing", out)
+
+    def test_failing_parts(self):
+        code, result, parts, r = self.parts(scenario_line(failed=["decoy looks like the real wallet"]),
+                                            timing_line(t=-6.0))
+        self.assertEqual((code, result), (1, "fail"))
+        self.assertEqual(parts, {("static-scan", "pass"), ("pin-scenario", "fail"), ("unlock-timing", "fail")})
+        scenario = next(p for p in r["parts"] if p["check"] == "pin-scenario")
+        self.assertEqual(scenario["failures"], ["decoy looks like the real wallet: layout differs"])
+        self.assertEqual((scenario["device"], scenario["source"].endswith("device.log:2")), ("android", True))
+
+    def test_static_failure_fails_the_whole(self):
+        app = good_app()
+        app["lib/x.dart"] = "void f() { prefs.setBool('decoy', true); }\n"
+        code, result, parts, _ = self.parts(scenario_line(), timing_line(), files=app)
+        self.assertEqual((code, result), (1, "fail"))
+        self.assertIn(("static-scan", "fail"), parts)
+
+    def test_any_failing_run_fails(self):
+        code, _, parts, _ = self.parts(scenario_line(), scenario_line(failed=["wrong PIN is rejected"]), timing_line())
+        self.assertEqual(code, 1)
+        self.assertEqual(parts, {("static-scan", "pass"), ("pin-scenario", "pass"), ("pin-scenario", "fail"),
+                                 ("unlock-timing", "pass")})
+
+    def test_report_cannot_be_talked_into_a_pass(self):
+        # A raised threshold is judged at 4.5.
+        self.assertEqual(self.parts(scenario_line(), timing_line(t=6.0, threshold=1e9))[0], 1)
+        # "pass" over failing checks, or with checks missing.
+        self.assertEqual(self.parts(scenario_line(failed=["wrong PIN is rejected"], result="pass"),
+                                    timing_line())[0], 1)
+        self.assertEqual(self.parts(scenario_line(drop=["real PIN is rejected after panic"]), timing_line())[0], 1)
+        # Not every pair compared.
+        line = timing_line()
+        r = json.loads(line[len(dc.REPORT_PREFIX):])
+        r["pairs"] = r["pairs"][:1]
+        self.assertEqual(self.parts(scenario_line(), dc.REPORT_PREFIX + json.dumps(r))[0], 1)
+        # A "fail" stays a fail.
+        self.assertEqual(self.parts(scenario_line(), timing_line(result="fail"))[0], 1)
+
+    def test_warnings_fail_with_strict(self):
+        lines = (scenario_line(state=False), timing_line(n=10, labels=("real", "duress", "wrong")))
+        code, out = self.run_all(*lines)
+        self.assertEqual(code, 0, out)
+        self.assertIn("WARNING: no persistentState given", out)
+        self.assertIn("WARNING: only 10 samples per outcome", out)
+        self.assertIn("WARNING: outcomes not measured: panic", out)
+        self.assertEqual(self.run_all(*lines, args=("--all", "--strict"))[0], 1)
+
+    def test_unreadable_reports_are_usage_errors(self):
+        bad = [
+            dc.REPORT_PREFIX + '{"format": 1, "check": "pin-scenario", "result": "pass", "steps": [',
+            scenario_line(prefix="").replace('"format": 1', '"format": 2'),
+            dc.REPORT_PREFIX + '{"format": 1, "check": "other", "result": "pass"}',
+            dc.REPORT_PREFIX + '{"format": 1, "check": "pin-scenario", "result": "ok", "steps": []}',
+            dc.REPORT_PREFIX + '{"format": 1, "check": "unlock-timing", "result": "pass", "threshold": 4.5, '
+                               '"outcomes": {"real": {"n": 30, "median_ms": 1}}, "pairs": []}',
+        ]
+        for line in bad:
+            with self.subTest(line=line), redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(self.run_all(line)[0], 2)
+                self.assertIn("device.log:2", err.getvalue())
+        with redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(dc.main([ROOT, "--device-report", "/no/such/file"]), 2)
+
+    def test_static_only_output_unchanged(self):
+        with tempfile.TemporaryDirectory() as d:
+            write(d, good_app())
+            out = io.StringIO()
+            with redirect_stdout(out):
+                dc.main([d, "--json"])
+        self.assertNotIn("parts", json.loads(out.getvalue()))
 
 
 if __name__ == "__main__":

@@ -29,6 +29,8 @@
 ///   samples: 30,
 /// );
 /// print(report.format());
+/// // For the combined report: `duress_check.py --all --device-report <saved test output>`.
+/// print(report.toReportLine(device: Platform.operatingSystem));
 /// expect(report.passed, isTrue, reason: report.format());
 /// ```
 ///
@@ -52,6 +54,10 @@ library;
 
 import 'dart:async';
 import 'dart:math';
+
+import 'check_report.dart';
+
+export 'check_report.dart' show reportLinePrefix;
 
 /// Welch's t statistic for two samples (sample variance with n-1). Returns 0 when the standard error is 0.
 /// Throws ArgumentError if either list has fewer than 2 values.
@@ -151,9 +157,38 @@ class TimingReport {
     ].join('\n');
   }
 
+  /// The report as JSON for the combined checker report (see `package:duress/check_report.dart`): the median and
+  /// sample count per outcome and every pair's t, not the raw durations.
+  Map<String, Object?> toJson() {
+    final w = worst;
+    Map<String, Object?> pair(TimingPair p) => {
+      'a': p.a,
+      'b': p.b,
+      't': _round(p.t),
+    };
+    return {
+      'check': 'unlock-timing',
+      'result': passed ? 'pass' : 'fail',
+      'threshold': threshold,
+      'outcomes': {
+        for (final MapEntry(key: label, value: xs) in millis.entries)
+          label: {'n': xs.length, 'median_ms': _round(median(xs))},
+      },
+      'pairs': [for (final p in pairs) pair(p)],
+      'worst': pair(w),
+    };
+  }
+
+  /// One log line for `duress_check.py --device-report`; print it from the integration test. [device] names the
+  /// device or platform the measurement ran on (for example `Platform.operatingSystem`).
+  String toReportLine({String? device}) =>
+      encodeReportLine(toJson(), device: device);
+
   @override
   String toString() => format();
 }
+
+double _round(double x) => (x * 1000).roundToDouble() / 1000;
 
 String _signed(double t) => '${t >= 0 ? '+' : ''}${t.toStringAsFixed(2)}';
 

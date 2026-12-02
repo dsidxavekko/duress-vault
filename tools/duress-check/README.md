@@ -1,4 +1,4 @@
-# duress-check — integration checker (static scan)
+# duress-check — integration checker
 
 The library hides which profiles exist inside the vault file. Most leaks found in existing wallets were **outside**
 it: flags in app settings, file and key names, logs, OS backups, keyboards that learn PINs. `duress-check` scans a
@@ -7,9 +7,11 @@ check an integration before calling it done. The rules follow [docs/INTEGRATION.
 
 The reference integration, `demo/flutter`, passes with `--strict`; CI checks that on every push.
 
-This is the first part of the integration checker in [ROADMAP.md](../../docs/ROADMAP.md). The end-to-end PIN
-scenario and the app-level timing test on a device are still to come; a static scan alone cannot prove an
-integration is safe.
+The scan is one of the integration checker's three parts ([ROADMAP.md](../../docs/ROADMAP.md)); the other two run
+on a device, inside the app's integration tests: the end-to-end PIN scenario (`package:duress/pin_scenario.dart`)
+and the app-level timing check (`package:duress/timing_check.dart`). A static scan alone cannot prove an
+integration is safe: [give `duress-check` the device reports too](#one-report-for-all-three-parts) to get one
+verdict over all three.
 
 ## Run
 
@@ -26,14 +28,56 @@ python3 tools/duress-check/duress_check.py path/to/wallet
 | `--ignore RULE` | Skip a rule (repeatable) |
 | `--exclude GLOB` | Skip paths relative to the root, e.g. `--exclude 'packages/legacy/*'` (repeatable) |
 | `--include-tests` | Also scan test directories (`test`, `integration_test`, `androidTest`, `*Tests`, …), skipped by default |
+| `--device-report FILE` | Saved output of the app's integration tests, with the device parts' report lines; `-` reads stdin (repeatable). See below |
+| `--all` | Fail unless the static scan, the PIN scenario and the timing check all ran and passed |
 | `--list-rules` | List the rules |
 
-Exit code: `0` pass, `1` the check failed (any error; any finding with `--strict`), `2` usage error.
+Exit code: `0` pass, `1` the check failed (any error; any finding with `--strict`; with `--all`, a part that did not
+run), `2` usage error or an unreadable device report.
 
 It scans Dart, Kotlin, Java, Swift, Objective-C and JS/TS sources, Android app manifests (those with a launcher
 activity, not `debug`/`profile`), their backup-rule XML and layouts, `pubspec.yaml`/`package.json` dependencies,
 and Xcode projects for iOS. Build output, `Pods`, `node_modules`, generated UniFFI bindings (`duress_ffi.*`) and
 `*.g.dart` files are skipped.
+
+## One report for all three parts
+
+The device parts print their result as one line each, `duress-check-report: {JSON}`
+(`report.toReportLine()`, `package:duress/check_report.dart`); the lines never contain PINs. Save the test output
+and give it to `duress-check`:
+
+```dart
+// In the app's integration tests, after runPinScenario / measureUnlockTiming:
+debugPrint(report.toReportLine(device: Platform.operatingSystem));
+```
+
+```bash
+flutter test integration_test -d <device> 2>&1 | tee device.log
+python3 tools/duress-check/duress_check.py --all --device-report device.log path/to/wallet
+```
+
+```text
+Integration checker: all parts
+  static scan    PASS     0 error(s), 0 warning(s)
+  PIN scenario   PASS     all 15 checks passed (android, device.log:212)
+  unlock timing  PASS     largest |t| = 2.08 (duress vs panic) < 4.5; n = 30 per outcome; median ms: … (android, device.log:341)
+
+PASS: static scan, PIN scenario and unlock timing all passed. …
+```
+
+A coding agent integrating the library does not report the integration as done until this passes with `--all`.
+The verdict is the checker's own, not the line's `result`:
+
+- **PIN scenario:** every check must pass, and every check of `runPinScenario` must be present except the two that
+  need `persistentState` (their absence is a warning: the app's files and settings were not compared).
+- **Unlock timing:** every pair of outcomes must be compared and have `|t| < 4.5`, whatever threshold the report
+  used. Fewer than 30 samples per outcome, or a missing real, duress, panic or wrong outcome, is a warning.
+- **Several runs** (devices, platforms) are all listed; any failing run fails the whole.
+- With `--strict`, warnings of every part fail the check too; with `--json`, `result` is the verdict over all parts
+  and `parts` lists each run (`check`, `result`, `summary`, `source`, `device`, `failures`, `warnings`).
+
+A report line from a newer `package:duress` (another `format`), or one cut by the log, is a usage error (exit 2).
+The demo runs this in CI after its end-to-end tests on the Android emulator and the iOS simulator.
 
 ## Rules
 
@@ -77,6 +121,6 @@ reported.
 - Jetpack Compose text fields, SwiftUI `TextField`s, React Native `TextInput` keyboard options.
 - Notifications, network sync of several profiles, biometrics and PIN length policy (`docs/INTEGRATION.md` §3, §5).
 - Whether the files excluded from backup are actually the vault and SDK databases.
-- Anything that happens at run time: see the end-to-end scenario and the app-level timing test in the roadmap.
+- Anything that happens at run time: that is what the PIN scenario and the timing check are for (above).
 
 Tests: `python3 tests/python/test_duress_check.py`.

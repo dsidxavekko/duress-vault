@@ -4,9 +4,11 @@ The library hides the structure of profiles inside the vault file. But most leak
 **outside** the vault: flags in settings, file names, a different UI. This document lists what the application has
 to do so it does not undo the protection.
 
-Many of these points can be checked automatically: run the static scan in
-[`tools/duress-check`](../tools/duress-check/README.md) on the app's source tree before calling an integration
-done. It is heuristic and does not replace reading this list.
+Many of these points can be checked automatically with the integration checker, in three parts: the static scan
+in [`tools/duress-check`](../tools/duress-check/README.md) on the app's source tree, and on a device the PIN
+scenario and the app-level timing check (§3). `duress_check.py --all --device-report <saved test output>` joins them
+into one pass/fail verdict; run it before calling an integration done. It is heuristic and does not replace reading
+this list.
 
 Both device-secret recipes below are wired into the demo (`demo/flutter`: `MainActivity.kt`, `AppDelegate.swift`)
 and checked by its end-to-end test on the Android emulator and the iOS simulator. The Android recipe also passes

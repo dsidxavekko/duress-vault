@@ -50,6 +50,8 @@
 ///   log: print,
 /// );
 /// print(report.format());
+/// // For the combined report: `duress_check.py --all --device-report <saved test output>`.
+/// print(report.toReportLine(device: Platform.operatingSystem));
 /// expect(report.passed, isTrue, reason: report.format());
 /// ```
 ///
@@ -73,6 +75,10 @@
 library;
 
 import 'dart:async';
+
+import 'check_report.dart';
+
+export 'check_report.dart' show reportLinePrefix;
 
 /// What the app shows after a PIN attempt (or after returning to the lock screen).
 class ScenarioScreen {
@@ -135,6 +141,21 @@ class ScenarioReport {
         : 'FAIL: $failed of ${steps.length} checks failed';
     return [for (final s in steps) s.toString(), summary].join('\n');
   }
+
+  /// The report as JSON for the combined checker report (see `package:duress/check_report.dart`).
+  Map<String, Object?> toJson() => {
+    'check': 'pin-scenario',
+    'result': passed ? 'pass' : 'fail',
+    'steps': [
+      for (final s in steps)
+        {'name': s.name, 'passed': s.passed, if (!s.passed) 'detail': s.detail},
+    ],
+  };
+
+  /// One log line for `duress_check.py --device-report`; print it from the integration test. [device] names the
+  /// device or platform the scenario ran on (for example `Platform.operatingSystem`).
+  String toReportLine({String? device}) =>
+      encodeReportLine(toJson(), device: device);
 
   @override
   String toString() => format();

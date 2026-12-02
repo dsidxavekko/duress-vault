@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:duress/pin_scenario.dart';
 import 'package:test/test.dart';
 
@@ -470,6 +472,41 @@ void main() {
 
     test('an empty report does not pass', () {
       expect(ScenarioReport(const []).passed, isFalse);
+    });
+  });
+
+  group('ScenarioReport.toReportLine', () {
+    test('one prefixed JSON line with the result and the steps', () {
+      final report = ScenarioReport(const [
+        ScenarioStep('one', true),
+        ScenarioStep('two', false, 'layout differs'),
+      ]);
+      final line = report.toReportLine(device: 'android');
+      expect(line, startsWith(reportLinePrefix));
+      expect(line, isNot(contains('\n')));
+      expect(jsonDecode(line.substring(reportLinePrefix.length)), {
+        'format': 1,
+        'check': 'pin-scenario',
+        'result': 'fail',
+        'steps': [
+          {'name': 'one', 'passed': true},
+          {'name': 'two', 'passed': false, 'detail': 'layout differs'},
+        ],
+        'device': 'android',
+      });
+    });
+
+    test('a passing scenario never puts a PIN in the line', () async {
+      final report = await FakeApp().run();
+      expect(report.passed, isTrue);
+      final line = report.toReportLine();
+      expect(
+        (jsonDecode(line.substring(reportLinePrefix.length)) as Map)['result'],
+        'pass',
+      );
+      for (final pin in allPins) {
+        expect(line, isNot(contains(pin)));
+      }
     });
   });
 

@@ -44,7 +44,9 @@ In priority order. 1 and 2 remove most of the risk; 3 and 4 make agent-driven in
      widget-tree signature and state snapshot helpers move into `duress_flutter` with the plugin.
    - [x] App-level timing test (the library's statistical test, run through the app's own unlock path), so the app's
      own work does not undo the library's padding.
-   - Output a clear pass/fail report; an agent does not report "done" until it passes.
+   - [x] One clear pass/fail report over all three — `duress_check.py --all --device-report <test output>`, which
+     reads the report lines the device parts print (`package:duress/check_report.dart`); an agent does not report
+     "done" until it passes. The demo runs it in CI on the Android emulator and the iOS simulator.
 2. **Platform adapters** — so wallets stop hand-writing the security-sensitive glue.
    - `duress_flutter`: Flutter plugin with the device secret (Android Keystore/StrongBox, iOS Secure Enclave) built
      in, a neutral file location, backup exclusion, and vault calls off the UI isolate. First, because Cake is a

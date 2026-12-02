@@ -67,7 +67,7 @@ jobs:
           # Each attempt (incremental rebuild, install, run) gets a hard 15-minute limit, then one retry; a real
           # failure fails both runs.
           attempt_with_limit() {
-            flutter test integration_test -d "$SIMULATOR" &
+            ( flutter test integration_test -d "$SIMULATOR" 2>&1 | tee device.log ) &
             local pid=$!
             ( sleep 900 >/dev/null 2>&1 && echo "::warning::demo e2e hung for 15 minutes, stopping it" && pkill -TERM -P "$pid"; kill -TERM "$pid" ) 2>/dev/null &
             local watchdog=$!
@@ -77,7 +77,12 @@ jobs:
             return "$rc"
           }
           for attempt in 1 2; do
-            attempt_with_limit && exit 0
+            if attempt_with_limit; then
+              # The integration checker's verdict over all three parts: the static scan of the demo and the report
+              # lines the PIN scenario and the timing test printed on the simulator.
+              cd ../.. && exec python3 -I tools/duress-check/duress_check.py --strict --all \
+                --device-report demo/flutter/device.log demo/flutter
+            fi
             echo "::warning::demo e2e attempt $attempt failed"
           done
           exit 1

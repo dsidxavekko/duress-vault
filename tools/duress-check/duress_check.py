@@ -10,7 +10,12 @@ It is a heuristic scan: a finding can be a false positive (silence it with a `du
 on the line or the line above, or `--ignore rule`), and a pass does not prove the integration is safe.
 
 Usage: python3 duress_check.py [path] [--json] [--strict] [--ignore RULE] [--exclude GLOB] [--include-tests]
-Exit code: 0 pass, 1 findings that fail the check (errors; also warnings with --strict), 2 usage error.
+                               [--all] [--device-report FILE]
+With --device-report (the saved output of the app's integration tests) it also reads the reports of the two device
+parts of the checker, the PIN scenario and the app-level timing check, and gives one verdict over all three; --all
+fails unless all three ran and passed.
+Exit code: 0 pass, 1 the check failed (errors; also warnings with --strict; with --all, a part not run), 2 usage
+error or an unreadable device report.
 
 Python 3.10+, standard library only.
 """
@@ -721,10 +726,189 @@ class Scanner:
 
 
 # --------------------------------------------------------------------------------------------------------------
+# Device reports: the PIN scenario and the app-level timing check run on a device, inside the app's integration
+# tests, and print one line each (package:duress/check_report.dart). This joins them with the static scan.
+
+REPORT_PREFIX = "duress-check-report: "
+REPORT_FORMAT = 1
+PARTS = {"static-scan": "static scan", "pin-scenario": "PIN scenario", "unlock-timing": "unlock timing"}
+# Every check of runPinScenario except the two that need `persistentState` (package:duress/pin_scenario.dart).
+SCENARIO_CHECKS = [
+    "real PIN opens a wallet", "duress PIN opens a wallet", "duress PIN opens a different wallet",
+    "decoy looks like the real wallet", "wrong PIN is rejected",
+    "real PIN still opens the real wallet after a wrong PIN", "panic PIN opens the decoy",
+    "decoy after panic looks like the real wallet", "real PIN is rejected after panic",
+    "rejected real PIN looks like a wrong PIN", "wrong PIN looks the same after panic",
+    "duress PIN still opens the decoy after panic", "panic PIN still opens the decoy after panic",
+]
+SCENARIO_STATE_CHECKS = ["app state does not depend on the open profile", "panic leaves no trace in app state"]
+TIMING_THRESHOLD = 4.5  # dudect's; a report with a higher threshold is judged at this one
+TIMING_MIN_SAMPLES = 30  # per outcome; fewer is a warning
+TIMING_OUTCOMES = {"real", "duress", "panic", "wrong"}
+
+
+class ReportError(ValueError):
+    """A device report line that cannot be read."""
+
+
+@dataclass
+class Part:
+    check: str  # a key of PARTS
+    result: str  # pass, fail or missing
+    summary: str
+    source: str = ""  # file:line of the report line
+    device: str = ""
+    failures: list[str] | None = None
+    warnings: list[str] | None = None
+
+
+def _num(x) -> bool:
+    return isinstance(x, (int, float)) and not isinstance(x, bool)
+
+
+def _scenario_part(r: dict, where: str) -> Part:
+    steps = r.get("steps")
+    if not isinstance(steps, list) or not steps or not all(
+            isinstance(s, dict) and isinstance(s.get("name"), str) and isinstance(s.get("passed"), bool)
+            for s in steps):
+        raise ReportError(f"{where}: pin-scenario report needs a non-empty \"steps\" list of {{name, passed}}")
+    failures = [f"{s['name']}: {s.get('detail') or 'failed'}" for s in steps if not s["passed"]]
+    names = {s["name"] for s in steps}
+    failures += [f"{n}: missing from the report" for n in SCENARIO_CHECKS if n not in names]
+    warnings = []
+    if not any(n in names for n in SCENARIO_STATE_CHECKS):
+        warnings.append("no persistentState given: the app's settings and files outside the vault were not compared "
+                        "between profiles and before/after the panic")
+    failed = sum(not s["passed"] for s in steps)
+    summary = (f"{failed} of {len(steps)} checks failed" if failed else f"all {len(steps)} checks passed")
+    if r["result"] == "pass" and failures:
+        failures.append("the report says pass, but its checks do not")
+    return Part("pin-scenario", "fail" if failures else "pass", summary, failures=failures, warnings=warnings)
+
+
+def _timing_part(r: dict, where: str) -> Part:
+    outcomes, pairs, threshold = r.get("outcomes"), r.get("pairs"), r.get("threshold")
+    if not (isinstance(outcomes, dict) and len(outcomes) >= 2 and all(
+            isinstance(o, dict) and isinstance(o.get("n"), int) and _num(o.get("median_ms"))
+            for o in outcomes.values())):
+        raise ReportError(f"{where}: unlock-timing report needs \"outcomes\" with at least 2 {{n, median_ms}}")
+    if not (isinstance(pairs, list) and pairs and all(
+            isinstance(p, dict) and p.get("a") in outcomes and p.get("b") in outcomes and _num(p.get("t"))
+            for p in pairs)):
+        raise ReportError(f"{where}: unlock-timing report needs \"pairs\" of {{a, b, t}} between its outcomes")
+    if not _num(threshold) or threshold <= 0:
+        raise ReportError(f"{where}: unlock-timing report needs a positive \"threshold\"")
+    worst = max(pairs, key=lambda p: abs(p["t"]))
+    t = abs(worst["t"])
+    n = min(o["n"] for o in outcomes.values())
+    failures, warnings = [], []
+    if t >= TIMING_THRESHOLD:
+        failures.append(f"the unlock time reveals the outcome: |t| = {t:.2f} ({worst['a']} vs {worst['b']}) "
+                        f">= {TIMING_THRESHOLD}")
+    if threshold > TIMING_THRESHOLD:
+        warnings.append(f"the report used threshold {threshold:g}; judged at {TIMING_THRESHOLD}")
+    if n < TIMING_MIN_SAMPLES:
+        warnings.append(f"only {n} samples per outcome (at least {TIMING_MIN_SAMPLES} recommended): a pass rules out "
+                        "only large differences")
+    missing = sorted(TIMING_OUTCOMES - set(outcomes))
+    if missing:
+        warnings.append(f"outcomes not measured: {', '.join(missing)} (measure real, duress, panic and wrong PINs)")
+    expected = {(a, b) for i, a in enumerate(outcomes) for b in list(outcomes)[i + 1:]}
+    if {(p["a"], p["b"]) for p in pairs} != expected:
+        failures.append("the report does not compare every pair of outcomes")
+    medians = ", ".join(f"{k} {v['median_ms']:.0f}" for k, v in outcomes.items())
+    summary = (f"largest |t| = {t:.2f} ({worst['a']} vs {worst['b']}) {'>=' if failures else '<'} "
+               f"{TIMING_THRESHOLD}; n = {n} per outcome; median ms: {medians}")
+    return Part("unlock-timing", "fail" if failures else "pass", summary, failures=failures, warnings=warnings)
+
+
+def parse_report_line(payload: str, where: str) -> Part:
+    try:
+        r = json.loads(payload)
+    except json.JSONDecodeError as e:
+        raise ReportError(f"{where}: not valid JSON ({e.msg}); was the line cut by the log?") from None
+    if not isinstance(r, dict):
+        raise ReportError(f"{where}: a report must be a JSON object")
+    if r.get("format") != REPORT_FORMAT:
+        raise ReportError(f"{where}: report format {r.get('format')!r} is not supported (expected {REPORT_FORMAT}); "
+                          "use the duress-check that matches the package:duress version")
+    if r.get("result") not in ("pass", "fail"):
+        raise ReportError(f"{where}: \"result\" must be \"pass\" or \"fail\"")
+    check = r.get("check")
+    if check == "pin-scenario":
+        part = _scenario_part(r, where)
+    elif check == "unlock-timing":
+        part = _timing_part(r, where)
+    else:
+        raise ReportError(f"{where}: unknown check {check!r}")
+    if r["result"] == "fail" and part.result == "pass":
+        part.result, part.failures = "fail", ["the report says fail"]
+    part.source = where
+    part.device = str(r.get("device") or "")
+    return part
+
+
+def read_device_reports(paths: list[str]) -> list[Part]:
+    """Every report line in the given files (test output, logs; `-` for stdin), in order."""
+    parts = []
+    for path in paths:
+        if path == "-":
+            name, lines = "<stdin>", sys.stdin.read().splitlines()
+        else:
+            name = path
+            try:
+                with open(path, encoding="utf-8", errors="replace") as fh:
+                    lines = fh.read().splitlines()
+            except OSError as e:
+                raise ReportError(f"{path}: {e.strerror}") from None
+        for i, line in enumerate(lines, 1):
+            at = line.find(REPORT_PREFIX)
+            if at >= 0:
+                parts.append(parse_report_line(line[at + len(REPORT_PREFIX):].strip(), f"{name}:{i}"))
+    return parts
+
+
+def combine(static: Part, device: list[Part], require_all: bool, strict: bool) -> tuple[list[Part], bool]:
+    """All parts, one per run, with a `missing` entry for each device part never run; and whether the whole fails."""
+    parts = [static] + device
+    for check in ("pin-scenario", "unlock-timing"):
+        if not any(p.check == check for p in device):
+            parts.append(Part(check, "missing", "no report line for it in the device reports"))
+    failed = any(p.result == "fail" or (require_all and p.result == "missing") or (strict and p.warnings)
+                 for p in parts)
+    return parts, failed
+
+
+def report_parts_text(parts: list[Part], failed: bool, require_all: bool, strict: bool, out) -> None:
+    print("\nIntegration checker: all parts", file=out)
+    for p in parts:
+        label = "NOT RUN" if p.result == "missing" else p.result.upper()
+        where = ", ".join(x for x in (p.device, p.source) if x)
+        print(f"  {PARTS[p.check]:14} {label:9}{p.summary}{f' ({where})' if where else ''}", file=out)
+        for f in p.failures or []:
+            print(f"  {'':14} {'':9}FAIL: {f}", file=out)
+        for w in p.warnings or []:
+            print(f"  {'':14} {'':9}WARNING: {w}", file=out)
+    bad = sum(p.result == "fail" or (strict and bool(p.warnings)) for p in parts)
+    missing = [PARTS[p.check] for p in parts if p.result == "missing"]
+    if failed:
+        why = [f"{bad} part run(s) failed"] if bad else []
+        if require_all and missing:
+            why.append(f"not run: {', '.join(missing)}")
+        print(f"\nFAIL: {'; '.join(why)}", file=out)
+    elif missing:
+        print(f"\nPASS for the parts that ran; not run: {', '.join(missing)} (--all requires every part)", file=out)
+    else:
+        print("\nPASS: static scan, PIN scenario and unlock timing all passed. This is evidence, not proof: the "
+              "change still needs human review, and the library an external audit before it protects real funds.",
+              file=out)
+
+
+# --------------------------------------------------------------------------------------------------------------
 # CLI
 
 
-def report_text(sc: Scanner, findings: list[Finding], failed: bool, out) -> None:
+def report_text(sc: Scanner, findings: list[Finding], failed: bool, out, combined: bool = False) -> None:
     android = [sc.rel(p) for p in sc.app_manifests()]
     ios = [sc.rel(p) for p in sc.ios_apps()]
     flutter = any(s.lang == "dart" for s in sc.sources)
@@ -749,8 +933,9 @@ def report_text(sc: Scanner, findings: list[Finding], failed: bool, out) -> None
     errors = sum(f.severity == "error" for f in findings)
     warnings = len(findings) - errors
     print(f"\n{'FAIL' if failed else 'PASS'}: {errors} error(s), {warnings} warning(s)", file=out)
-    print("A static scan cannot prove the integration is safe: also run the end-to-end PIN scenario and the timing "
-          "check on a device.", file=out)
+    if not combined:
+        print("A static scan cannot prove the integration is safe: also run the end-to-end PIN scenario and the timing "
+              "check on a device, and join all three with --all --device-report.", file=out)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -762,6 +947,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--exclude", action="append", default=[], metavar="GLOB",
                     help="skip paths matching a glob relative to the root (repeatable)")
     ap.add_argument("--include-tests", action="store_true", help="also scan test directories")
+    ap.add_argument("--device-report", action="append", default=[], metavar="FILE",
+                    help="saved output of the app's integration tests with duress-check-report lines from the PIN "
+                         "scenario and the timing check; '-' reads stdin (repeatable)")
+    ap.add_argument("--all", action="store_true",
+                    help="fail unless the static scan, the PIN scenario and the timing check all ran and passed")
     ap.add_argument("--list-rules", action="store_true", help="list the rules and exit")
     ap.add_argument("--version", action="version", version=f"duress-check {VERSION}")
     a = ap.parse_args(argv)
@@ -776,20 +966,36 @@ def main(argv: list[str] | None = None) -> int:
     if not os.path.isdir(a.path):
         print(f"duress-check: {a.path} is not a directory", file=sys.stderr)
         return 2
+    try:
+        device = read_device_reports(a.device_report)
+    except ReportError as e:
+        print(f"duress-check: {e}", file=sys.stderr)
+        return 2
+    combined = a.all or bool(a.device_report)
     sc = Scanner(a.path, include_tests=a.include_tests, excludes=a.exclude)
     findings = sc.run(set(a.ignore))
-    failed = any(f.severity == "error" or a.strict for f in findings)
+    static_failed = any(f.severity == "error" or a.strict for f in findings)
+    errors = sum(f.severity == "error" for f in findings)
+    static = Part("static-scan", "fail" if static_failed else "pass",
+                  f"{errors} error(s), {len(findings) - errors} warning(s)")
+    parts, failed = combine(static, device, a.all, a.strict) if combined else ([static], static_failed)
     if a.json:
-        json.dump({
+        out = {
             "tool": "duress-check", "version": VERSION, "root": sc.root, "result": "fail" if failed else "pass",
             "files_scanned": sc.files_scanned,
             "platforms": {"android": [sc.rel(p) for p in sc.app_manifests()], "ios": [sc.rel(p) for p in sc.ios_apps()]},
             "findings": [dict(asdict(f), title=RULES[f.rule][1], fix=RULES[f.rule][2], doc=f"{DOC} {RULES[f.rule][3]}")
                          for f in findings],
-        }, sys.stdout, indent=2)
+        }
+        if combined:
+            out["all_required"] = a.all
+            out["parts"] = [{k: v for k, v in asdict(p).items() if v not in (None, "", [])} for p in parts]
+        json.dump(out, sys.stdout, indent=2)
         print()
     else:
-        report_text(sc, findings, failed, sys.stdout)
+        report_text(sc, findings, static_failed, sys.stdout, combined)
+        if combined:
+            report_parts_text(parts, failed, a.all, a.strict, sys.stdout)
     return 1 if failed else 0
 
 

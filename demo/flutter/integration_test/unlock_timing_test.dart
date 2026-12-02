@@ -87,6 +87,8 @@ void main() {
     );
 
     debugPrint(report.format());
+    // One line for the combined checker report: duress_check.py --all --device-report <this test's output>.
+    debugPrint(report.toReportLine(device: Platform.operatingSystem));
     expect(
       report.passed,
       isTrue,

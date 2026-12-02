@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:math';
 
 import 'package:duress/timing_check.dart';
@@ -171,6 +172,29 @@ void main() {
         'PASS: largest |t| = 0.00 (a vs b) < 4.5',
       );
       expect(ok.format(), contains('t(a vs b) = +0.00'));
+    });
+
+    test('toReportLine: medians, pairs and the worst pair, no raw samples', () {
+      final line = report.toReportLine(device: 'ios');
+      expect(line, startsWith(reportLinePrefix));
+      final json =
+          jsonDecode(line.substring(reportLinePrefix.length))
+              as Map<String, Object?>;
+      expect(json['format'], 1);
+      expect(json['check'], 'unlock-timing');
+      expect(json['result'], 'fail');
+      expect(json['threshold'], 4.5);
+      expect(json['device'], 'ios');
+      expect(json['outcomes'], {
+        'real': {'n': 4, 'median_ms': 101.0},
+        'duress': {'n': 4, 'median_ms': 101.0},
+        'panic': {'n': 4, 'median_ms': 101.0},
+        'wrong': {'n': 4, 'median_ms': 151.0},
+      });
+      expect((json['pairs'] as List), hasLength(6));
+      final worst = json['worst'] as Map;
+      expect({worst['a'], worst['b']}, contains('wrong'));
+      expect((worst['t'] as num).abs(), closeTo(report.worst.t.abs(), 0.001));
     });
 
     test('custom threshold', () {

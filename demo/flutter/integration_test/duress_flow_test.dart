@@ -50,6 +50,8 @@ void main() {
       log: debugPrint,
     );
     debugPrint(report.format());
+    // One line for the combined checker report: duress_check.py --all --device-report <this test's output>.
+    debugPrint(report.toReportLine(device: Platform.operatingSystem));
     expect(report.passed, isTrue, reason: report.format());
 
     // The file is bound to this device: without the platform's device secret it does not open at all.
