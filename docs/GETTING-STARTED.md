@@ -48,7 +48,7 @@ Prebuilt packages are attached to each [GitHub release](https://github.com/dsidx
 
 ```kotlin
 dependencies {
-    implementation(files("libs/duress-android-0.1.0-alpha.2.aar"))
+    implementation(files("libs/duress-android-0.1.0-alpha.3.aar"))
     implementation("net.java.dev.jna:jna:5.19.1@aar") // the Kotlin bindings call the native library through JNA
 }
 ```
@@ -63,7 +63,7 @@ Dependencies → Add Local…), then `import Duress`. iOS 15+, device (arm64) an
 ```yaml
 dependencies:
   duress:
-    path: ../duress-dart-0.1.0-alpha.2
+    path: ../duress-dart-0.1.0-alpha.3
 ```
 
 The package's build hook (Dart native assets, Dart 3.10+) bundles the right prebuilt library for Android, iOS,
