@@ -38,8 +38,10 @@ In priority order. 1 and 2 remove most of the risk; 3 and 4 make agent-driven in
      or key names mentioning duress/decoy/hidden, per-profile Keystore/Keychain aliases, vault file not excluded from
      OS backups, PIN fields with keyboard learning on — `tools/duress-check` (first version; see its README for
      what it does not cover yet).
-   - End-to-end scenario on a device: real, duress, panic and wrong PINs; after a panic the real PIN is rejected;
-     the app looks the same for every profile.
+   - [x] End-to-end scenario on a device: real, duress, panic and wrong PINs; after a panic the real PIN is rejected;
+     the app looks the same for every profile — `package:duress/pin_scenario.dart` (15 checks, including the
+     app's files and settings outside the vault; the app supplies `unlock`/`lock` callbacks). Flutter first; the
+     widget-tree signature and state snapshot helpers move into `duress_flutter` with the plugin.
    - [x] App-level timing test (the library's statistical test, run through the app's own unlock path), so the app's
      own work does not undo the library's padding.
    - Output a clear pass/fail report; an agent does not report "done" until it passes.

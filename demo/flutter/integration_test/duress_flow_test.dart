@@ -1,8 +1,10 @@
-// End-to-end on a device/emulator: setup → duress PIN → wrong PIN → real PIN → panic PIN → real PIN gone.
+// End-to-end on a device/emulator: setup (a 4-digit PIN is refused), the PIN scenario from package:duress
+// (real, duress, wrong and panic PINs; the real wallet gone after panic), then the device binding and backup exclusion.
 //   flutter test integration_test -d <device>
 import 'dart:io';
 
 import 'package:duress/duress.dart';
+import 'package:duress/pin_scenario.dart';
 import 'package:duress_demo/main.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -35,34 +37,20 @@ void main() {
     await t.tap(find.byKey(const Key('create')));
     await pumpUntil(t, find.byKey(const Key('pinField')));
 
-    Future<void> unlock(String pin) async {
-      await t.enterText(find.byKey(const Key('pinField')), pin);
-      await t.tap(find.byKey(const Key('unlock')));
-    }
-
-    Future<String> openWallet(String pin) async {
-      await unlock(pin);
-      await pumpUntil(t, find.byKey(const Key('balance')));
-      final balance = t.widget<Text>(find.byKey(const Key('balance'))).data!;
-      await t.tap(find.byKey(const Key('lock')));
-      await pumpUntil(t, find.byKey(const Key('pinField')));
-      return balance;
-    }
-
-    Future<void> expectWrong(String pin) async {
-      await unlock(pin);
-      await pumpUntil(t, find.byKey(const Key('wrongPin')));
-    }
-
-    expect(await openWallet('135791'), '0.004 BTC'); // duress PIN → decoy
-    await expectWrong('9999');
-    expect(await openWallet('482915'), '2.5 BTC'); // real PIN → real wallet
-    expect(
-      await openWallet('246802'),
-      '0.004 BTC',
-    ); // panic PIN → same decoy...
-    await expectWrong('482915'); // ...and the real wallet is gone
-    expect(await openWallet('135791'), '0.004 BTC'); // decoy still works
+    // The PIN scenario every wallet can run against its own UI (package:duress/pin_scenario.dart): real, duress,
+    // wrong and panic PINs, the decoy looks like the real wallet, after panic the real PIN looks like a wrong one,
+    // and the app's files and settings outside the vault do not depend on the open profile.
+    final report = await runPinScenario(
+      realPin: setup['realPin']!,
+      duressPin: setup['decoyPin']!,
+      panicPin: setup['panicPin']!,
+      unlock: (pin) => unlockAndDescribe(t, pin),
+      lock: () => lockWallet(t),
+      persistentState: appState,
+      log: debugPrint,
+    );
+    debugPrint(report.format());
+    expect(report.passed, isTrue, reason: report.format());
 
     // The file is bound to this device: without the platform's device secret it does not open at all.
     final path = await vaultPath();

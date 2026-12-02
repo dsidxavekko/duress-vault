@@ -67,7 +67,12 @@ decoys.
 - **The same UI for every profile.** A decoy is a complete wallet with its own settings, history and addresses. The
   "Security" screen must exist in a decoy and look the same; decoy management opens only through `open_admin`
   with the primary PIN entered again. Where to put that entry point is an open UX question: see
-  [GETTING-STARTED.md §5](GETTING-STARTED.md#5-things-that-are-easy-to-get-wrong).
+  [GETTING-STARTED.md §5](GETTING-STARTED.md#5-things-that-are-easy-to-get-wrong). Check it with
+  `package:duress/pin_scenario.dart` (`runPinScenario`) from the app's integration tests: it drives real, duress,
+  wrong and panic PINs through the app's UI and checks that the decoy looks like the real wallet, that after a
+  panic the real PIN is rejected exactly like a wrong one, and that the app's files and settings outside the vault
+  do not depend on the open profile. The demo's `integration_test/duress_flow_test.dart` and `common.dart` show a
+  Flutter driver (widget-type signature, state snapshot of the data directory).
 - **The keyboard must not learn PINs or the seed phrase.** Turn off suggestions, autocorrect and personalised
   keyboard learning (Android `IME_FLAG_NO_PERSONALIZED_LEARNING`; Flutter `enableIMEPersonalizedLearning: false`,
   `enableSuggestions: false`, `autocorrect: false`), otherwise the keyboard may remember and suggest the decoy or the

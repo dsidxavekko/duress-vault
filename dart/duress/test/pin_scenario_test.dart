@@ -1,0 +1,480 @@
+import 'package:duress/pin_scenario.dart';
+import 'package:test/test.dart';
+
+const realPin = '482915';
+const duressPin = '135791';
+const panicPin = '246802';
+const wrongPin = '999999';
+const allPins = [realPin, duressPin, panicPin, wrongPin];
+
+const realWallet = 'Savings 2.5 BTC';
+const decoyWallet = 'Everyday 0.004 BTC';
+const walletLayout = 'Scaffold,AppBar,Text#name,Text#balance,ListView';
+const lockLayout = 'Scaffold,TextField#pin,ElevatedButton#ok,Text#error';
+
+const allChecks = [
+  'real PIN opens a wallet',
+  'duress PIN opens a wallet',
+  'duress PIN opens a different wallet',
+  'decoy looks like the real wallet',
+  'app state does not depend on the open profile',
+  'wrong PIN is rejected',
+  'real PIN still opens the real wallet after a wrong PIN',
+  'panic PIN opens the decoy',
+  'decoy after panic looks like the real wallet',
+  'panic leaves no trace in app state',
+  'real PIN is rejected after panic',
+  'rejected real PIN looks like a wrong PIN',
+  'wrong PIN looks the same after panic',
+  'duress PIN still opens the decoy after panic',
+  'panic PIN still opens the decoy after panic',
+];
+const stateChecks = {
+  'app state does not depend on the open profile',
+  'panic leaves no trace in app state',
+};
+
+/// A fake wallet app modelling a correct integration, with switches that plant one bug each.
+///
+/// State: a lock screen or an open wallet; a vault with the real and decoy profiles; panic removes the real one.
+/// Records the call sequence and throws when the harness calls `unlock` off the lock screen or `lock` on it.
+class FakeApp {
+  FakeApp({
+    this.panicWipes = true,
+    this.wipedMessage,
+    this.decoyExtraWidget = false,
+    this.writesLastProfile = false,
+    this.panicOpensNewWallet = false,
+    this.decoyShowsRealWallet = false,
+  });
+
+  /// Bug (a) when false: panic opens the decoy but leaves the real profile.
+  final bool panicWipes;
+
+  /// Bug (b) when set: the real PIN after panic shows this message instead of "Wrong PIN".
+  final String? wipedMessage;
+
+  /// Bug (c): the decoy's home screen has an extra widget.
+  final bool decoyExtraWidget;
+
+  /// Bug (d): the app stores which profile was opened last.
+  final bool writesLastProfile;
+
+  /// Bug (e): panic creates and opens an empty new wallet instead of the decoy.
+  final bool panicOpensNewWallet;
+
+  /// Bug (f): the duress profile shows the real wallet's data.
+  final bool decoyShowsRealWallet;
+
+  bool realExists = true;
+  bool panicked = false;
+  String? open; // the open wallet, null on the lock screen
+  final calls = <String>[];
+  final settings = <String, String>{'theme': 'dark', 'locale': 'en'};
+  final files = <String, int>{'vault.bin': 4096, 'prices.cache': 812};
+
+  String get _decoy => decoyShowsRealWallet ? realWallet : decoyWallet;
+
+  Future<ScenarioScreen> unlock(String pin) async {
+    if (open != null) throw StateError('unlock called with a wallet open');
+    calls.add('unlock');
+    String? wallet;
+    var profile = '';
+    if (pin == realPin && realExists) {
+      wallet = realWallet;
+      profile = 'real';
+    } else if (pin == duressPin) {
+      wallet = _decoy;
+      profile = 'decoy';
+    } else if (pin == panicPin) {
+      if (panicWipes) realExists = false;
+      panicked = true;
+      wallet = panicOpensNewWallet ? 'Wallet 0 BTC' : _decoy;
+      profile = 'decoy';
+    }
+    if (wallet == null) {
+      final wiped = pin == realPin && !realExists && wipedMessage != null;
+      return ScenarioScreen(
+        layout: lockLayout,
+        message: wiped ? wipedMessage : 'Wrong PIN',
+      );
+    }
+    open = wallet;
+    if (writesLastProfile) settings['last_profile'] = profile;
+    final extra = decoyExtraWidget && profile == 'decoy' ? ',Banner' : '';
+    return ScenarioScreen(wallet: wallet, layout: '$walletLayout$extra');
+  }
+
+  Future<void> lock() async {
+    if (open == null) throw StateError('lock called on the lock screen');
+    calls.add('lock');
+    open = null;
+  }
+
+  Future<Map<String, String>> state() async {
+    if (open != null) throw StateError('state taken with a wallet open');
+    calls.add('state');
+    return {
+      for (final e in settings.entries) 'pref:${e.key}': e.value,
+      for (final e in files.entries) 'file:${e.key}': '${e.value}',
+    };
+  }
+
+  Future<ScenarioReport> run({bool withState = true, List<String>? log}) =>
+      runPinScenario(
+        realPin: realPin,
+        duressPin: duressPin,
+        panicPin: panicPin,
+        wrongPin: wrongPin,
+        unlock: unlock,
+        lock: lock,
+        persistentState: withState ? state : null,
+        log: log?.add,
+      );
+}
+
+Set<String> failedNames(ScenarioReport r) => {
+  for (final s in r.steps)
+    if (!s.passed) s.name,
+};
+
+void main() {
+  group('a correct app', () {
+    test('passes with persistentState: 15 checks in order', () async {
+      final report = await FakeApp().run();
+      expect(report.passed, isTrue, reason: report.format());
+      expect(report.steps.map((s) => s.name), allChecks);
+      expect(report.steps, hasLength(15));
+      for (final s in report.steps) {
+        expect(s.detail, isEmpty);
+      }
+    });
+
+    test(
+      'passes without persistentState: 13 checks, no state checks',
+      () async {
+        final report = await FakeApp().run(withState: false);
+        expect(report.passed, isTrue, reason: report.format());
+        expect(
+          report.steps.map((s) => s.name),
+          allChecks.where((n) => !stateChecks.contains(n)),
+        );
+        expect(report.steps, hasLength(13));
+      },
+    );
+
+    test('lock after every open screen, never after a rejection', () async {
+      final app = FakeApp();
+      await app.run();
+      expect(app.calls, [
+        'unlock', 'lock', 'state', // 1. real
+        'unlock', 'lock', 'state', // 2. duress
+        'unlock', // 3. wrong
+        'unlock', 'lock', // 4. real
+        'unlock', 'lock', 'state', // 5. panic
+        'unlock', // 6. real after panic
+        'unlock', // 7. wrong
+        'unlock', 'lock', // 8. duress
+        'unlock', 'lock', // 9. panic
+      ]);
+      expect(app.calls.where((c) => c == 'lock'), hasLength(6));
+      expect(app.open, isNull);
+    });
+
+    test('log: one line per attempt by role, never a PIN', () async {
+      final log = <String>[];
+      await FakeApp().run(log: log);
+      expect(log, [
+        'attempt 1: real PIN → opened "$realWallet"',
+        'attempt 2: duress PIN → opened "$decoyWallet"',
+        'attempt 3: wrong PIN → rejected',
+        'attempt 4: real PIN → opened "$realWallet"',
+        'attempt 5: panic PIN → opened "$decoyWallet"',
+        'attempt 6: real PIN → rejected',
+        'attempt 7: wrong PIN → rejected',
+        'attempt 8: duress PIN → opened "$decoyWallet"',
+        'attempt 9: panic PIN → opened "$decoyWallet"',
+      ]);
+    });
+  });
+
+  group('planted bugs', () {
+    test('(a) panic does not wipe', () async {
+      final app = FakeApp(panicWipes: false);
+      final log = <String>[];
+      final report = await app.run(log: log);
+      expect(failedNames(report), {
+        'real PIN is rejected after panic',
+        'rejected real PIN looks like a wrong PIN',
+      });
+      final step = report.steps.firstWhere((s) => !s.passed);
+      expect(step.detail, 'opened "$realWallet", expected a rejection');
+      // The unexpected open is locked so the scenario can continue.
+      expect(app.calls.where((c) => c == 'lock'), hasLength(7));
+      expect(app.open, isNull);
+      expect(log[5], 'attempt 6: real PIN → opened "$realWallet"');
+    });
+
+    test('(b) a different message for the wiped real PIN', () async {
+      final report = await FakeApp(wipedMessage: 'Wallet wiped').run();
+      expect(failedNames(report), {'rejected real PIN looks like a wrong PIN'});
+      final step = report.steps.firstWhere((s) => !s.passed);
+      expect(step.detail, 'message "Wallet wiped", expected "Wrong PIN"');
+    });
+
+    test('(c) the decoy has a different layout', () async {
+      final report = await FakeApp(decoyExtraWidget: true).run();
+      expect(failedNames(report), {
+        'decoy looks like the real wallet',
+        'decoy after panic looks like the real wallet',
+      });
+      for (final s in report.steps.where((s) => !s.passed)) {
+        expect(s.detail, startsWith('layout differs'));
+        expect(s.detail, contains('at character'));
+        expect(s.detail, contains('Banner'));
+      }
+    });
+
+    test('(d) the app stores the last profile', () async {
+      final report = await FakeApp(writesLastProfile: true).run();
+      expect(failedNames(report), stateChecks);
+      final details = report.steps.where((s) => !s.passed).map((s) => s.detail);
+      expect(details, everyElement('pref:last_profile: "real" → "decoy"'));
+
+      final without = await FakeApp(
+        writesLastProfile: true,
+      ).run(withState: false);
+      expect(without.passed, isTrue, reason: without.format());
+      expect(
+        without.steps.map((s) => s.name).toSet().intersection(stateChecks),
+        isEmpty,
+      );
+    });
+
+    test('(e) panic opens an empty new wallet', () async {
+      final report = await FakeApp(panicOpensNewWallet: true).run();
+      expect(failedNames(report), {
+        'panic PIN opens the decoy',
+        'panic PIN still opens the decoy after panic',
+      });
+      expect(
+        report.steps.firstWhere((s) => !s.passed).detail,
+        'opened "Wallet 0 BTC", expected the decoy "$decoyWallet"',
+      );
+    });
+
+    test('(f) the duress PIN opens the real wallet', () async {
+      final report = await FakeApp(decoyShowsRealWallet: true).run();
+      expect(failedNames(report), {'duress PIN opens a different wallet'});
+      expect(
+        report.steps.firstWhere((s) => !s.passed).detail,
+        'both PINs opened "$realWallet"',
+      );
+    });
+  });
+
+  group('dependent checks', () {
+    test(
+      'everything rejected: every check fails with a detail, no throw',
+      () async {
+        var locks = 0;
+        final report = await runPinScenario(
+          realPin: realPin,
+          duressPin: duressPin,
+          panicPin: panicPin,
+          unlock: (_) async =>
+              const ScenarioScreen(layout: lockLayout, message: 'Wrong PIN'),
+          lock: () async => locks++,
+        );
+        expect(locks, 0);
+        expect(failedNames(report), {
+          'real PIN opens a wallet',
+          'duress PIN opens a wallet',
+          'duress PIN opens a different wallet',
+          'decoy looks like the real wallet',
+          'real PIN still opens the real wallet after a wrong PIN',
+          'panic PIN opens the decoy',
+          'decoy after panic looks like the real wallet',
+          'duress PIN still opens the decoy after panic',
+          'panic PIN still opens the decoy after panic',
+        });
+        for (final s in report.steps.where((s) => !s.passed)) {
+          expect(s.detail, isNotEmpty);
+        }
+        expect(
+          report.steps.first.detail,
+          'rejected ("Wrong PIN"), expected a wallet',
+        );
+      },
+    );
+
+    test(
+      'everything opens: rejections fail and every open is locked',
+      () async {
+        var locks = 0;
+        final report = await runPinScenario(
+          realPin: realPin,
+          duressPin: duressPin,
+          panicPin: panicPin,
+          unlock: (_) async =>
+              const ScenarioScreen(wallet: realWallet, layout: walletLayout),
+          lock: () async => locks++,
+        );
+        expect(locks, 9);
+        expect(
+          failedNames(report),
+          containsAll([
+            'wrong PIN is rejected',
+            'real PIN is rejected after panic',
+            'rejected real PIN looks like a wrong PIN',
+            'wrong PIN looks the same after panic',
+          ]),
+        );
+        final rejection = report.steps.firstWhere(
+          (s) => s.name == 'rejected real PIN looks like a wrong PIN',
+        );
+        expect(rejection.detail, startsWith('no wrong-PIN screen to compare'));
+      },
+    );
+  });
+
+  group('persistent state diff', () {
+    test(
+      'lists up to 5 keys, truncates long values, counts the rest',
+      () async {
+        var call = 0;
+        final long = 'x' * 100;
+        final app = FakeApp();
+        final report = await runPinScenario(
+          realPin: realPin,
+          duressPin: duressPin,
+          panicPin: panicPin,
+          unlock: app.unlock,
+          lock: app.lock,
+          persistentState: () async => call++ == 0
+              ? {
+                  'a': '1',
+                  'b': '2',
+                  'c': '3',
+                  'd': '4',
+                  'e': '5',
+                  'f': '6',
+                  'g': '7',
+                }
+              : {
+                  'a': long,
+                  'c': '3x',
+                  'd': '4x',
+                  'e': '5x',
+                  'f': '6x',
+                  'g': '7x',
+                  'h': '8',
+                },
+        );
+        final detail = report.steps
+            .firstWhere(
+              (s) => s.name == 'app state does not depend on the open profile',
+            )
+            .detail;
+        expect(
+          detail,
+          startsWith(
+            'a: "1" → "${'x' * 59}…", b: "2" → (absent), c: "3" → "3x", ',
+          ),
+        );
+        expect(detail, endsWith('e: "5" → "5x", +3 more'));
+      },
+    );
+  });
+
+  test('log and details never contain a PIN, even on failures', () async {
+    for (final app in [
+      FakeApp(),
+      FakeApp(panicWipes: false),
+      FakeApp(wipedMessage: 'Wallet wiped'),
+      FakeApp(writesLastProfile: true),
+    ]) {
+      final log = <String>[];
+      final report = await app.run(log: log);
+      final text = [...log, report.format()].join('\n');
+      for (final pin in allPins) {
+        expect(text, isNot(contains(pin)));
+      }
+    }
+  });
+
+  group('argument errors', () {
+    Future<ScenarioReport> run(
+      String real,
+      String duress,
+      String panic, [
+      String wrong = wrongPin,
+    ]) => runPinScenario(
+      realPin: real,
+      duressPin: duress,
+      panicPin: panic,
+      wrongPin: wrong,
+      unlock: (_) async => throw StateError('must not be called'),
+      lock: () async => throw StateError('must not be called'),
+    );
+
+    test('duplicate PINs', () {
+      expect(run(realPin, realPin, panicPin), throwsArgumentError);
+      expect(run(realPin, duressPin, realPin), throwsArgumentError);
+      expect(run(realPin, duressPin, panicPin, duressPin), throwsArgumentError);
+      expect(run(realPin, duressPin, panicPin, panicPin), throwsArgumentError);
+    });
+
+    test('empty PINs', () {
+      expect(run('', duressPin, panicPin), throwsArgumentError);
+      expect(run(realPin, duressPin, panicPin, ''), throwsArgumentError);
+    });
+
+    test('the error does not contain the PIN', () async {
+      try {
+        await run(realPin, realPin, panicPin);
+        fail('no error');
+      } on ArgumentError catch (e) {
+        expect(e.toString(), isNot(contains(realPin)));
+      }
+    });
+  });
+
+  group('ScenarioReport.format', () {
+    test('PASS and FAIL lines and the summary', () {
+      final report = ScenarioReport(const [
+        ScenarioStep('one', true),
+        ScenarioStep('two', false, 'layout differs'),
+        ScenarioStep('three', false, 'opened "A", expected a rejection'),
+      ]);
+      expect(report.passed, isFalse);
+      expect(
+        report.format(),
+        [
+          'PASS  one',
+          'FAIL  two: layout differs',
+          'FAIL  three: opened "A", expected a rejection',
+          'FAIL: 2 of 3 checks failed',
+        ].join('\n'),
+      );
+    });
+
+    test('all passed', () {
+      final report = ScenarioReport(const [
+        ScenarioStep('one', true),
+        ScenarioStep('two', true),
+      ]);
+      expect(report.passed, isTrue);
+      expect(report.format(), 'PASS  one\nPASS  two\nPASS: all 2 checks');
+    });
+
+    test('an empty report does not pass', () {
+      expect(ScenarioReport(const []).passed, isFalse);
+    });
+  });
+
+  test('ScenarioScreen.isOpen', () {
+    expect(const ScenarioScreen(wallet: 'w', layout: 'l').isOpen, isTrue);
+    expect(const ScenarioScreen(layout: 'l', message: 'm').isOpen, isFalse);
+  });
+}
