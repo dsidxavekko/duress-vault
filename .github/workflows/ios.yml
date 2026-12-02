@@ -9,6 +9,11 @@ on:
         description: GitHub-hosted macOS runner label
         required: true
         type: string
+      demo:
+        description: Also run the Flutter demo end to end (slow on macOS runners, ~30 minutes)
+        required: false
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -30,7 +35,8 @@ jobs:
           targets: aarch64-apple-ios, aarch64-apple-ios-sim, x86_64-apple-ios
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: scripts/build-ios.sh
-      - run: LANGUAGES=dart scripts/gen-bindings.sh
+      - if: inputs.demo
+        run: LANGUAGES=dart scripts/gen-bindings.sh
       - name: Pick a simulator
         run: |
           UDID=$(xcrun simctl list devices available -j | python3 -c '
@@ -42,12 +48,14 @@ jobs:
       - name: Swift tests
         working-directory: ios
         run: xcodebuild test -scheme Duress -destination "id=$SIMULATOR" -derivedDataPath DerivedData
-      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+      - if: inputs.demo
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
           cache: true
       - name: Demo end to end
+        if: inputs.demo
         working-directory: demo/flutter
         run: |
           xcrun simctl boot "$SIMULATOR" || true

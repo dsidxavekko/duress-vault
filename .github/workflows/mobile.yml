@@ -73,8 +73,10 @@ jobs:
             cd ../demo/flutter && flutter test integration_test -d emulator-5554
 
   # Intel runner: GitHub often cannot find a macOS arm64 runner, and a job that never starts fails the whole workflow.
-  # Intel runners start reliably and also cover the x86_64 simulator build. Apple Silicon: ios-arm64.yml (optional).
+  # Intel runners start reliably and also cover the x86_64 simulator build. Only the Swift tests run here: Flutter is
+  # dropping Intel Macs and the demo takes ~30 minutes on them. The iOS demo runs in ios-arm64.yml (optional).
   ios:
     uses: ./.github/workflows/ios.yml
     with:
       runner: macos-15-intel
+      demo: false

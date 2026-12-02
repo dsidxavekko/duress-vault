@@ -1,5 +1,7 @@
 # The iOS checks on Apple Silicon (macos-latest). Optional: GitHub often has no macOS arm64 runner free, and a job
 # that never starts would turn the required checks red, so this runs separately from mobile.yml and has no badge.
+# Pushes run the Swift tests; the daily and manual runs (`gh workflow run ios-arm64.yml`, e.g. before a release)
+# also run the Flutter demo end to end.
 name: iOS (Apple Silicon)
 
 on:
@@ -10,7 +12,7 @@ on:
       - "docs/**"
       - "LICENSE-*"
   schedule:
-    - cron: "41 4 * * 3"
+    - cron: "41 4 * * *"
   workflow_dispatch:
 
 permissions:
@@ -25,3 +27,4 @@ jobs:
     uses: ./.github/workflows/ios.yml
     with:
       runner: macos-latest
+      demo: ${{ github.event_name != 'push' }}
