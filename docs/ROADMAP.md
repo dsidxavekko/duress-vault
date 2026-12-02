@@ -19,7 +19,10 @@ change, and an external audit of the library before it protects real funds.
 - [x] Reference implementation, specification v0.1, bindings, demo, CI, fuzzing, statistical timing test.
 - [x] Guides for wallet teams: [GETTING-STARTED.md](GETTING-STARTED.md), [API.md](API.md),
       [INTEGRATION.md](INTEGRATION.md).
-- [x] Release workflow with prebuilt packages, checksums and build provenance (`v0.1.0-alpha.1`).
+- [x] Release workflow with prebuilt packages, checksums and build provenance (`v0.1.0-alpha.1`, `v0.1.0-alpha.2`
+      with the iOS simulator on Intel Macs).
+- [x] CI that stays green despite scarce macOS runners: required iOS checks on Intel, the iOS demo daily on Apple
+      Silicon, the Android demo on every push.
 - [ ] Talk to wallet teams: Cake Wallet first (issue #3005, Flutter), then other wallets. Ask whether
       they would integrate the library directly or prefer a ready-made plugin (below); their answer sets the order
       of the next milestones.
