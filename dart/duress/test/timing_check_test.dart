@@ -1,0 +1,339 @@
+import 'dart:math';
+
+import 'package:duress/timing_check.dart';
+import 'package:test/test.dart';
+
+const pins = {
+  'real': '482915',
+  'duress': '135791',
+  'panic': '246802',
+  'wrong': '999999',
+};
+
+/// A fake monotonic clock in microseconds, advanced explicitly by the fake app.
+class FakeClock {
+  int micros = 0;
+  int call() => micros;
+  void advanceMs(double ms) => micros += (ms * 1000).round();
+}
+
+/// A fake app whose unlock costs `base` ms plus deterministic jitter, plus `extra[label]` ms for some outcomes.
+/// Records the call sequence.
+class FakeApp {
+  FakeApp({
+    this.extra = const {},
+    int jitterSeed = 42,
+    this.resetMs = 0,
+    this.prepareMs = 0,
+  }) : _jitter = Random(jitterSeed);
+
+  final clock = FakeClock();
+  final Map<String, double> extra;
+  final double resetMs, prepareMs;
+  final Random _jitter;
+  final calls = <String>[];
+  final unlockedLabels = <String>[];
+
+  static const base = 120.0;
+  late final labelOf = {for (final e in pins.entries) e.value: e.key};
+
+  Future<void> reset() async {
+    calls.add('reset');
+    clock.advanceMs(resetMs);
+  }
+
+  Future<void> prepare(String pin) async {
+    calls.add('prepare:$pin');
+    clock.advanceMs(prepareMs);
+  }
+
+  Future<void> unlock(String pin) async {
+    calls.add('unlock:$pin');
+    final label = labelOf[pin]!;
+    unlockedLabels.add(label);
+    // Uniform jitter in [-5, +5) ms.
+    clock.advanceMs(
+      base + (extra[label] ?? 0) + (_jitter.nextDouble() * 10 - 5),
+    );
+  }
+
+  Future<TimingReport> measure({
+    int samples = 30,
+    int seed = 0x2545f491,
+    bool withPrepare = false,
+  }) => measureUnlockTiming(
+    pins: pins,
+    reset: reset,
+    unlock: unlock,
+    prepare: withPrepare ? prepare : null,
+    samples: samples,
+    seed: seed,
+    clockMicros: clock.call,
+  );
+}
+
+void main() {
+  group('welchT', () {
+    test('matches a hand-computed example', () {
+      // a = [1, 2, 3, 4]: mean 2.5, variance (2.25 + 0.25 + 0.25 + 2.25) / 3 = 5/3
+      // b = [2, 4, 6]:    mean 4,   variance (4 + 0 + 4) / 2 = 4
+      // se = sqrt((5/3) / 4 + 4 / 3) = sqrt(0.41667 + 1.33333) = sqrt(1.75) = 1.3228757
+      // t = (2.5 - 4) / 1.3228757 = -1.1338934
+      expect(welchT([1, 2, 3, 4], [2, 4, 6]), closeTo(-1.1338934, 1e-6));
+    });
+
+    test('is antisymmetric', () {
+      final a = [10.0, 12.5, 11.0, 13.2, 9.8];
+      final b = [11.0, 14.0, 15.5, 12.0];
+      expect(welchT(a, b), closeTo(-welchT(b, a), 1e-12));
+      expect(welchT(a, b), isNot(0));
+    });
+
+    test('is 0 for identical constant samples', () {
+      expect(welchT([5, 5, 5], [5, 5, 5, 5]), 0);
+    });
+
+    test('throws for fewer than 2 values', () {
+      expect(() => welchT([1], [1, 2]), throwsArgumentError);
+      expect(() => welchT([1, 2], []), throwsArgumentError);
+    });
+  });
+
+  group('median', () {
+    test('odd length', () => expect(median([3, 1, 2]), 2));
+    test(
+      'even length gives the upper median',
+      () => expect(median([4, 1, 3, 2]), 3),
+    );
+    test('unsorted input is not modified', () {
+      final xs = [9.0, 1.0, 5.0, 7.0, 3.0];
+      expect(median(xs), 5);
+      expect(xs, [9.0, 1.0, 5.0, 7.0, 3.0]);
+    });
+    test(
+      'throws on empty input',
+      () => expect(() => median([]), throwsArgumentError),
+    );
+  });
+
+  group('TimingReport', () {
+    final report = TimingReport({
+      'real': [100, 101, 102, 99],
+      'duress': [100, 102, 101, 100],
+      'panic': [101, 100, 99, 102],
+      'wrong': [150, 151, 149, 152],
+    });
+
+    test('pairs: every i < j in label order', () {
+      expect(report.pairs.map((p) => '${p.a}/${p.b}'), [
+        'real/duress',
+        'real/panic',
+        'real/wrong',
+        'duress/panic',
+        'duress/wrong',
+        'panic/wrong',
+      ]);
+      for (final p in report.pairs) {
+        expect(p.t, welchT(report.millis[p.a]!, report.millis[p.b]!));
+      }
+    });
+
+    test('worst and passed', () {
+      expect({report.worst.a, report.worst.b}, contains('wrong'));
+      expect(report.passed, isFalse);
+    });
+
+    test('format() lines', () {
+      final lines = report.format().split('\n');
+      expect(lines, hasLength(4 + 6 + 1));
+      expect(lines[0], '  real: median 101.0 ms, n = 4');
+      expect(lines[3], ' wrong: median 151.0 ms, n = 4');
+      expect(
+        lines[4],
+        matches(RegExp(r'^t\(real vs duress\) = [+-]\d+\.\d\d$')),
+      );
+      expect(lines[6], startsWith('t(real vs wrong) = -'));
+      expect(lines.last, startsWith('FAIL: largest |t| = '));
+      expect(
+        lines.last,
+        endsWith('>= 4.5 — the unlock time reveals the outcome'),
+      );
+    });
+
+    test('format() on a pass', () {
+      final ok = TimingReport({
+        'a': [1, 2, 3],
+        'b': [1, 2, 3],
+      });
+      expect(ok.passed, isTrue);
+      expect(
+        ok.format().split('\n').last,
+        'PASS: largest |t| = 0.00 (a vs b) < 4.5',
+      );
+      expect(ok.format(), contains('t(a vs b) = +0.00'));
+    });
+
+    test('custom threshold', () {
+      final r = TimingReport(report.millis, threshold: 1e9);
+      expect(r.passed, isTrue);
+    });
+  });
+
+  group('measureUnlockTiming', () {
+    test('equal cost: passes, exactly `samples` values per label', () async {
+      final app = FakeApp();
+      final report = await app.measure(samples: 30);
+      expect(report.millis.keys, pins.keys);
+      for (final xs in report.millis.values) {
+        expect(xs, hasLength(30));
+        for (final x in xs) {
+          expect(x, inInclusiveRange(115, 125));
+        }
+      }
+      expect(report.passed, isTrue, reason: report.format());
+      expect(report.format(), contains('PASS'));
+    });
+
+    test('a leak in one outcome fails', () async {
+      final app = FakeApp(extra: {'wrong': 8});
+      final report = await app.measure(samples: 30);
+      expect(report.passed, isFalse, reason: report.format());
+      expect({report.worst.a, report.worst.b}, contains('wrong'));
+      expect(report.format(), contains('FAIL'));
+      // The pairs without 'wrong' stay small.
+      for (final p in report.pairs.where(
+        (p) => p.a != 'wrong' && p.b != 'wrong',
+      )) {
+        expect(p.t.abs(), lessThan(4.5));
+      }
+    });
+
+    test('reset before every unlock, not timed', () async {
+      final app = FakeApp(resetMs: 10000);
+      final report = await app.measure(samples: 5);
+      expect(app.calls, hasLength(2 * 4 * 5));
+      for (var i = 0; i < app.calls.length; i += 2) {
+        expect(app.calls[i], 'reset');
+        expect(app.calls[i + 1], startsWith('unlock:'));
+      }
+      for (final xs in report.millis.values) {
+        for (final x in xs) {
+          expect(x, inInclusiveRange(115, 125));
+        }
+      }
+    });
+
+    test(
+      'prepare with the right PIN between reset and unlock, not timed',
+      () async {
+        final app = FakeApp(resetMs: 3000, prepareMs: 7000);
+        final report = await app.measure(samples: 5, withPrepare: true);
+        expect(app.calls, hasLength(3 * 4 * 5));
+        for (var i = 0; i < app.calls.length; i += 3) {
+          expect(app.calls[i], 'reset');
+          expect(app.calls[i + 1], startsWith('prepare:'));
+          final pin = app.calls[i + 1].substring('prepare:'.length);
+          expect(app.calls[i + 2], 'unlock:$pin');
+        }
+        for (final xs in report.millis.values) {
+          for (final x in xs) {
+            expect(x, inInclusiveRange(115, 125));
+          }
+        }
+      },
+    );
+
+    test('order is interleaved and deterministic for a seed', () async {
+      final a = FakeApp();
+      await a.measure(samples: 10, seed: 7);
+      final b = FakeApp();
+      await b.measure(samples: 10, seed: 7);
+      final c = FakeApp();
+      await c.measure(samples: 10, seed: 8);
+
+      expect(a.unlockedLabels, b.unlockedLabels);
+      expect(a.unlockedLabels, isNot(c.unlockedLabels));
+      // Not grouped by outcome: the first `samples` unlocks are not all the same label.
+      expect(a.unlockedLabels.take(10).toSet().length, greaterThan(1));
+      expect(a.unlockedLabels.where((l) => l == 'panic'), hasLength(10));
+    });
+
+    test('durations are recorded in measurement order per label', () async {
+      final seen = <String, List<double>>{};
+      final app = FakeApp();
+      final report = await measureUnlockTiming(
+        pins: pins,
+        reset: app.reset,
+        unlock: app.unlock,
+        samples: 4,
+        clockMicros: app.clock.call,
+        onSample: (label, index, total, ms) => (seen[label] ??= []).add(ms),
+      );
+      expect(report.millis, seen);
+    });
+
+    test('onSample is called once per sample with increasing index', () async {
+      final indices = <int>[];
+      final totals = <int>{};
+      final labels = <String>[];
+      final app = FakeApp();
+      await measureUnlockTiming(
+        pins: pins,
+        reset: app.reset,
+        unlock: app.unlock,
+        samples: 6,
+        clockMicros: app.clock.call,
+        onSample: (label, index, total, ms) {
+          indices.add(index);
+          totals.add(total);
+          labels.add(label);
+          expect(ms, inInclusiveRange(115, 125));
+        },
+      );
+      expect(indices, List.generate(24, (i) => i));
+      expect(totals, {24});
+      expect(labels, app.unlockedLabels);
+    });
+
+    test('default clock measures real time', () async {
+      final report = await measureUnlockTiming(
+        pins: {'a': '1', 'b': '2'},
+        reset: () async {},
+        unlock: (pin) => Future.delayed(const Duration(milliseconds: 2)),
+        samples: 2,
+      );
+      for (final xs in report.millis.values) {
+        for (final x in xs) {
+          expect(x, greaterThanOrEqualTo(1.5));
+        }
+      }
+    });
+
+    group('argument errors', () {
+      Future<TimingReport> run(Map<String, String> pins, {int samples = 2}) =>
+          measureUnlockTiming(
+            pins: pins,
+            reset: () async {},
+            unlock: (_) async {},
+            samples: samples,
+            clockMicros: () => 0,
+          );
+
+      test(
+        'one outcome',
+        () => expect(run({'real': '1'}), throwsArgumentError),
+      );
+      test(
+        'samples < 2',
+        () => expect(run(pins, samples: 1), throwsArgumentError),
+      );
+      test(
+        'duplicate PIN',
+        () => expect(
+          run({'real': '1', 'duress': '2', 'panic': '1'}),
+          throwsArgumentError,
+        ),
+      );
+    });
+  });
+}

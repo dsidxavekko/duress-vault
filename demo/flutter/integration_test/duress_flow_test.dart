@@ -9,19 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:material_ui/material_ui.dart';
 
-/// Vault work runs in an isolate, so pumpAndSettle cannot wait for it; poll for the expected widget.
-Future<void> pumpUntil(
-  WidgetTester t,
-  Finder f, {
-  Duration timeout = const Duration(seconds: 30),
-}) async {
-  final end = DateTime.now().add(timeout);
-  while (DateTime.now().isBefore(end)) {
-    await t.pump(const Duration(milliseconds: 100));
-    if (f.evaluate().isNotEmpty) return;
-  }
-  throw TestFailure('timed out waiting for $f');
-}
+import 'common.dart';
 
 Uint8List _pin(String s) => Uint8List.fromList(s.codeUnits);
 
@@ -33,15 +21,7 @@ void main() {
     await t.pumpWidget(const DemoApp());
     await pumpUntil(t, find.byKey(const Key('create')));
 
-    final setup = {
-      'realPin': '482915',
-      'realName': 'Savings',
-      'realBalance': '2.5 BTC',
-      'decoyPin': '135791',
-      'decoyName': 'Everyday',
-      'decoyBalance': '0.004 BTC',
-      'panicPin': '246802',
-    };
+    final setup = demoSetup;
     for (final e in setup.entries) {
       await t.enterText(find.byKey(Key(e.key)), e.value);
     }

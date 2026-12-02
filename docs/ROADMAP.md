@@ -40,7 +40,7 @@ In priority order. 1 and 2 remove most of the risk; 3 and 4 make agent-driven in
      what it does not cover yet).
    - End-to-end scenario on a device: real, duress, panic and wrong PINs; after a panic the real PIN is rejected;
      the app looks the same for every profile.
-   - App-level timing test (the library's statistical test, run through the app's own unlock path), so the app's
+   - [x] App-level timing test (the library's statistical test, run through the app's own unlock path), so the app's
      own work does not undo the library's padding.
    - Output a clear pass/fail report; an agent does not report "done" until it passes.
 2. **Platform adapters** — so wallets stop hand-writing the security-sensitive glue.

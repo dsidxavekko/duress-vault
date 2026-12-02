@@ -1,0 +1,233 @@
+/// App-level timing check: does the time an app takes to unlock reveal which PIN was entered?
+///
+/// This is the app-level counterpart of the Rust core's statistical timing test
+/// (`crates/duress-core/tests/timing.rs`). The library pads every unlock to the same minimum duration
+/// (`min_unlock_duration`), but the app can undo that padding with its own work: a profile-dependent animation, a
+/// network request before the home screen, deleting files after a panic in the foreground, and so on. See
+/// docs/INTEGRATION.md §3, "The same unlock time".
+///
+/// ## Method (as in dudect)
+///
+/// [measureUnlockTiming] times many unlocks per outcome (for example real / duress / panic / wrong PIN), in a
+/// shuffled order so that drift (thermal throttling, caches, disk) affects every outcome alike. Then Welch's t-test
+/// is computed between every pair of outcomes. With `|t| >= 4.5` ([defaultTimingThreshold], dudect's threshold)
+/// the timing distributions differ with overwhelming confidence: the unlock time reveals the outcome.
+///
+/// ## Usage
+///
+/// ```dart
+/// import 'package:duress/timing_check.dart';
+///
+/// final report = await measureUnlockTiming(
+///   pins: {'real': '482915', 'duress': '135791', 'panic': '246802', 'wrong': '999999'},
+///   // Restore the vault bytes saved right after setup and return to the lock screen. Not timed.
+///   reset: () async { ... },
+///   // Type the PIN into the field. Not timed.
+///   prepare: (pin) async { ... },
+///   // Tap "OK" and complete when the app SHOWS the result (home screen or error).
+///   unlock: (pin) async { ... },
+///   samples: 30,
+/// );
+/// print(report.format());
+/// expect(report.passed, isTrue, reason: report.format());
+/// ```
+///
+/// - `reset` should restore a snapshot of the vault file(s) taken after setup, so that every sample starts from the
+///   same state. This is what makes the panic outcome measurable repeatedly: a panic unlock destroys the real
+///   profile, and the next sample must start with it present again. `reset` is awaited before every sample and is
+///   not included in the measured time.
+/// - `unlock` should complete when the app *shows* the result (the wallet's home screen, or the "wrong PIN" error),
+///   not when the library call returns: an observer sees the screen, so that is the moment that must not depend on
+///   the outcome.
+///
+/// ## Limits
+///
+/// A pass with `n` samples per outcome only rules out differences large enough to show at that `n`: for a fixed
+/// difference in means, `t` grows with `sqrt(n)`, so a small leak may pass at 30 samples and fail at 300. A failure,
+/// on the other hand, is strong evidence. Run with more samples (and on real devices) before relying on a pass.
+///
+/// This library is pure Dart (no FFI, no native code), so it can be used from plain `dart test`, Flutter
+/// integration tests or any other harness.
+library;
+
+import 'dart:async';
+import 'dart:math';
+
+/// Welch's t statistic for two samples (sample variance with n-1). Returns 0 when the standard error is 0.
+/// Throws ArgumentError if either list has fewer than 2 values.
+double welchT(List<double> a, List<double> b) {
+  if (a.length < 2)
+    throw ArgumentError.value(a, 'a', 'needs at least 2 values');
+  if (b.length < 2)
+    throw ArgumentError.value(b, 'b', 'needs at least 2 values');
+  final (ma, va) = _meanVar(a);
+  final (mb, vb) = _meanVar(b);
+  final se = sqrt(va / a.length + vb / b.length);
+  return se == 0 ? 0 : (ma - mb) / se;
+}
+
+/// Mean and sample variance (divided by n-1).
+(double, double) _meanVar(List<double> xs) {
+  final n = xs.length;
+  final mean = xs.fold<double>(0, (s, x) => s + x) / n;
+  final variance =
+      xs.fold<double>(0, (s, x) => s + (x - mean) * (x - mean)) / (n - 1);
+  return (mean, variance);
+}
+
+/// Median (upper median for even lengths, like timing.rs: sorted[n ~/ 2]). Throws ArgumentError on empty input.
+double median(List<double> xs) {
+  if (xs.isEmpty) throw ArgumentError.value(xs, 'xs', 'must not be empty');
+  final sorted = [...xs]..sort();
+  return sorted[sorted.length ~/ 2];
+}
+
+/// dudect's threshold.
+const double defaultTimingThreshold = 4.5;
+
+/// Welch's t between the durations of two outcomes.
+class TimingPair {
+  /// Outcome labels, [a] before [b] in the label order of `pins`.
+  final String a, b;
+
+  /// `welchT(millis[a], millis[b])`: positive when [a] is slower.
+  final double t;
+
+  const TimingPair(this.a, this.b, this.t);
+
+  @override
+  String toString() => 't($a vs $b) = ${_signed(t)}';
+}
+
+/// Durations per outcome and the pairwise Welch's t-test between them.
+class TimingReport {
+  TimingReport(this.millis, {this.threshold = defaultTimingThreshold});
+
+  /// Durations in milliseconds per outcome label, in the order they were measured; label order = insertion order.
+  final Map<String, List<double>> millis;
+
+  /// `|t|` at or above this means the timing reveals the outcome.
+  final double threshold;
+
+  /// Every pair `i < j` in label order.
+  List<TimingPair> get pairs {
+    final labels = millis.keys.toList();
+    return [
+      for (var i = 0; i < labels.length; i++)
+        for (var j = i + 1; j < labels.length; j++)
+          TimingPair(
+            labels[i],
+            labels[j],
+            welchT(millis[labels[i]]!, millis[labels[j]]!),
+          ),
+    ];
+  }
+
+  /// The pair with the largest `|t|` (the first such pair on ties). Throws [StateError] with fewer than 2 labels.
+  TimingPair get worst {
+    final all = pairs;
+    if (all.isEmpty)
+      throw StateError('a timing report needs at least 2 outcomes');
+    return all.reduce((w, p) => p.t.abs() > w.t.abs() ? p : w);
+  }
+
+  /// Whether every pair stays below [threshold].
+  bool get passed => worst.t.abs() < threshold;
+
+  /// Human-readable report: one line per outcome with its median and n, one line per pair, then the verdict.
+  String format() {
+    final width = millis.keys.fold<int>(0, (w, l) => max(w, l.length));
+    final all = pairs;
+    final w = worst;
+    final verdict = w.t.abs() < threshold
+        ? 'PASS: largest |t| = ${w.t.abs().toStringAsFixed(2)} (${w.a} vs ${w.b}) < $threshold'
+        : 'FAIL: largest |t| = ${w.t.abs().toStringAsFixed(2)} (${w.a} vs ${w.b}) >= $threshold'
+              ' — the unlock time reveals the outcome';
+    return [
+      for (final MapEntry(key: label, value: xs) in millis.entries)
+        '${label.padLeft(width)}: median ${median(xs).toStringAsFixed(1)} ms, n = ${xs.length}',
+      for (final p in all) p.toString(),
+      verdict,
+    ].join('\n');
+  }
+
+  @override
+  String toString() => format();
+}
+
+String _signed(double t) => '${t >= 0 ? '+' : ''}${t.toStringAsFixed(2)}';
+
+/// Times `samples` calls of `unlock` per outcome, interleaved in a shuffled order (Fisher–Yates with
+/// `Random(seed)`), so drift (thermal, caches, disk) affects every outcome alike. Before EVERY sample `reset()` is
+/// awaited and NOT timed (the app restores the vault and returns to the lock screen). `unlock(pin)` is timed from
+/// the call until its future completes. `onSample`, if given, is called after each sample (label, index 0-based across all
+/// samples, total, ms) for progress logging.
+/// Throws ArgumentError if pins has fewer than 2 entries, if samples < 2, or if two labels share a PIN.
+/// `clockMicros` is for tests: a monotonic clock in microseconds; the default uses a Stopwatch.
+///
+/// `prepare(pin)`, if given, is awaited after `reset()` and before the timed `unlock(pin)`, and is NOT timed: the
+/// app types the PIN into the field there, and `unlock` only taps the confirm button and waits for the result, so
+/// the typing time (which may depend on the PIN) is not measured. Per sample: reset, prepare, unlock (timed),
+/// onSample.
+///
+/// Errors thrown by `reset` or `unlock` are not caught: they abort the measurement. A wrong PIN should therefore
+/// complete normally (with the app showing its error), not throw.
+Future<TimingReport> measureUnlockTiming({
+  required Map<String, String> pins,
+  required Future<void> Function() reset,
+  required Future<void> Function(String pin) unlock,
+  Future<void> Function(String pin)? prepare,
+  int samples = 30,
+  int seed = 0x2545f491,
+  double threshold = defaultTimingThreshold,
+  void Function(String label, int index, int total, double ms)? onSample,
+  int Function()? clockMicros,
+}) async {
+  if (pins.length < 2)
+    throw ArgumentError.value(pins, 'pins', 'needs at least 2 outcomes');
+  if (samples < 2)
+    throw ArgumentError.value(samples, 'samples', 'must be at least 2');
+  final seen = <String, String>{};
+  for (final MapEntry(key: label, value: pin) in pins.entries) {
+    final other = seen[pin];
+    if (other != null) {
+      throw ArgumentError.value(
+        pins,
+        'pins',
+        '"$other" and "$label" share the same PIN',
+      );
+    }
+    seen[pin] = label;
+  }
+
+  final clock = clockMicros ?? _stopwatchClock();
+
+  final labels = pins.keys.toList();
+  final order = [for (final label in labels) ...List.filled(samples, label)];
+  final rng = Random(seed);
+  for (var i = order.length - 1; i > 0; i--) {
+    final j = rng.nextInt(i + 1);
+    final tmp = order[i];
+    order[i] = order[j];
+    order[j] = tmp;
+  }
+
+  final millis = {for (final label in labels) label: <double>[]};
+  for (var index = 0; index < order.length; index++) {
+    final label = order[index];
+    final pin = pins[label]!;
+    await reset();
+    if (prepare != null) await prepare(pin);
+    final start = clock();
+    await unlock(pin);
+    final ms = (clock() - start) / 1000.0;
+    millis[label]!.add(ms);
+    onSample?.call(label, index, order.length, ms);
+  }
+  return TimingReport(millis, threshold: threshold);
+}
+
+int Function() _stopwatchClock() {
+  final sw = Stopwatch()..start();
+  return () => sw.elapsedMicroseconds;
+}

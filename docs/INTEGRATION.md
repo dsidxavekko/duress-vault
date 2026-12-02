@@ -77,7 +77,10 @@ decoys.
 - **Manual PIN confirmation** (an "OK" button), no automatic check on the N-th digit — otherwise PIN length reveals
   the profile.
 - **The same unlock time.** The library already equalises timing (`min_unlock_duration`); do not add
-  profile-dependent animations or network requests *before* the home screen is shown.
+  profile-dependent animations or network requests *before* the home screen is shown. Check it through the app's
+  own unlock path with `package:duress/timing_check.dart` (`measureUnlockTiming`: Welch's t-test across real,
+  duress, panic and wrong PINs, restoring a copy of the vault before every attempt); the demo's
+  `integration_test/unlock_timing_test.dart` shows how, timed from the tap on "Unlock" to the result on screen.
 - **After panic** the app shows the decoy immediately. Deleting the real profile's SDK files (already unreadable —
   the key disappeared with the slot) happens only in the background after that (R11).
 - **Biometrics.** A fingerprint can be bound to one profile only, and under coercion the attacker will press the
