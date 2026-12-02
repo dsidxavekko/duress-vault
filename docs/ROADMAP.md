@@ -23,9 +23,9 @@ change, and an external audit of the library before it protects real funds.
       with the iOS simulator on Intel Macs).
 - [x] CI that stays green despite scarce macOS runners: required iOS checks on Intel, the iOS demo daily on Apple
       Silicon, the Android demo on every push.
-- [ ] Talk to wallet teams: Cake Wallet first (issue #3005, Flutter), then other wallets. Ask whether
-      they would integrate the library directly or prefer a ready-made plugin (below); their answer sets the order
-      of the next milestones.
+- [ ] Talk to wallet teams: Bull Bitcoin and Cake Wallet (both Flutter) and Zodl contacted on 2026-12-02, then
+      other wallets. Ask whether they would integrate the library directly or prefer a ready-made plugin (below);
+      their answer sets the order of the next milestones.
 - [ ] Grant applications (HRF, OpenSats, ZCG, MAGIC) with an external audit as a separate milestone.
 
 ## Next: integration kit
