@@ -59,7 +59,9 @@ import 'check_report.dart';
 
 export 'check_report.dart' show reportLinePrefix;
 
-/// Welch's t statistic for two samples (sample variance with n-1). Returns 0 when the standard error is 0.
+/// Welch's t statistic for two samples (sample variance with n-1). When the standard error is 0 (both samples
+/// constant), returns 0 if the means are equal and ±infinity if they differ: two constant, different samples are
+/// completely separated.
 /// Throws ArgumentError if either list has fewer than 2 values.
 double welchT(List<double> a, List<double> b) {
   if (a.length < 2)
@@ -69,7 +71,9 @@ double welchT(List<double> a, List<double> b) {
   final (ma, va) = _meanVar(a);
   final (mb, vb) = _meanVar(b);
   final se = sqrt(va / a.length + vb / b.length);
-  return se == 0 ? 0 : (ma - mb) / se;
+  if (se == 0)
+    return ma == mb ? 0 : (ma > mb ? double.infinity : double.negativeInfinity);
+  return (ma - mb) / se;
 }
 
 /// Mean and sample variance (divided by n-1).
@@ -164,7 +168,7 @@ class TimingReport {
     Map<String, Object?> pair(TimingPair p) => {
       'a': p.a,
       'b': p.b,
-      't': _round(p.t),
+      't': _reportT(p.t),
     };
     return {
       'check': 'unlock-timing',
@@ -189,6 +193,11 @@ class TimingReport {
 }
 
 double _round(double x) => (x * 1000).roundToDouble() / 1000;
+
+/// JSON has no infinity: an infinite t (constant, different samples) is written as ±[_reportTLimit], which fails
+/// any threshold.
+const double _reportTLimit = 1e9;
+double _reportT(double t) => t.isFinite ? _round(t) : t.sign * _reportTLimit;
 
 String _signed(double t) => '${t >= 0 ? '+' : ''}${t.toStringAsFixed(2)}';
 

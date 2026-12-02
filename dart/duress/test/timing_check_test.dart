@@ -94,6 +94,11 @@ void main() {
       expect(welchT([5, 5, 5], [5, 5, 5, 5]), 0);
     });
 
+    test('is ±infinity for constant samples with different means', () {
+      expect(welchT([100, 100], [200, 200]), double.negativeInfinity);
+      expect(welchT([200, 200], [100, 100]), double.infinity);
+    });
+
     test('throws for fewer than 2 values', () {
       expect(() => welchT([1], [1, 2]), throwsArgumentError);
       expect(() => welchT([1, 2], []), throwsArgumentError);
@@ -196,6 +201,22 @@ void main() {
       expect({worst['a'], worst['b']}, contains('wrong'));
       expect((worst['t'] as num).abs(), closeTo(report.worst.t.abs(), 0.001));
     });
+
+    test(
+      'constant, different samples fail and encode t as a finite number',
+      () {
+        final r = TimingReport({
+          'real': [100, 100, 100],
+          'wrong': [200, 200, 200],
+        });
+        expect(r.passed, isFalse);
+        final json =
+            jsonDecode(r.toReportLine().substring(reportLinePrefix.length))
+                as Map<String, Object?>;
+        expect(json['result'], 'fail');
+        expect((json['worst'] as Map)['t'], -1e9);
+      },
+    );
 
     test('custom threshold', () {
       final r = TimingReport(report.millis, threshold: 1e9);

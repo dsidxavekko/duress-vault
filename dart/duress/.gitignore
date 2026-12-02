@@ -1,4 +1,4 @@
-lib/src/duress_ffi.dart
+lib/src/
 native/
 .dart_tool/
 pubspec.lock

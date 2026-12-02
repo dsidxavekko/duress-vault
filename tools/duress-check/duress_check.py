@@ -25,6 +25,7 @@ import argparse
 import bisect
 import fnmatch
 import json
+import math
 import os
 import re
 import sys
@@ -763,7 +764,12 @@ class Part:
 
 
 def _num(x) -> bool:
-    return isinstance(x, (int, float)) and not isinstance(x, bool)
+    """A finite JSON number (NaN or an infinity would slip past every comparison with the threshold)."""
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+
+
+def _reject_constant(name: str):
+    raise ValueError(f"{name} is not a JSON number")
 
 
 def _scenario_part(r: dict, where: str) -> Part:
@@ -824,9 +830,12 @@ def _timing_part(r: dict, where: str) -> Part:
 
 def parse_report_line(payload: str, where: str) -> Part:
     try:
-        r = json.loads(payload)
+        # Python accepts NaN and Infinity, which are not JSON; reject them rather than compare with them.
+        r = json.loads(payload, parse_constant=_reject_constant)
     except json.JSONDecodeError as e:
         raise ReportError(f"{where}: not valid JSON ({e.msg}); was the line cut by the log?") from None
+    except ValueError as e:
+        raise ReportError(f"{where}: not valid JSON ({e})") from None
     if not isinstance(r, dict):
         raise ReportError(f"{where}: a report must be a JSON object")
     if r.get("format") != REPORT_FORMAT:

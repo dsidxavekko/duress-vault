@@ -96,7 +96,7 @@ go uncounted). The reference implementation uses an advisory lock on a separate 
 vault file itself is replaced by rename on every write.
 
 1. Read the file and remove the outer layer. Any error → `Corrupt`.
-2. `failed_attempts += 1`; **write the file synchronously** (atomically) before any PIN work (R4).
+2. `failed_attempts += 1`, saturating at 2³²−1; **write the file synchronously** (atomically) before any PIN work (R4).
 3. Compute `K` and `SK` — exactly one Argon2id per attempt.
 4. Try to decrypt **all** `SLOT_COUNT` slots in order 0..N−1 without early exit (R2). If several match (impossible
    in a well-formed file, since PINs are unique), the lowest index wins.

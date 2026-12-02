@@ -48,7 +48,7 @@ jobs:
         run: |
           mkdir -p out/android out/dart/lib/src out/dart/native
           cp android/duress/build/outputs/aar/duress-release.aar out/android/
-          cp dart/duress/lib/src/duress_ffi.dart out/dart/lib/src/
+          cp dart/duress/lib/src/*.dart out/dart/lib/src/
           cp -R dart/duress/native/android out/dart/native/
           cp dart/duress/native/libduress_ffi.so out/dart/native/
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

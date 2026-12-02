@@ -60,7 +60,7 @@ provenance attestations.
 | --- | --- |
 | `crates/duress-core` | Rust core: format, KDF, unlocking, panic, profile management, BIP-85 |
 | `crates/duress-ffi` | UniFFI bindings (Kotlin, Swift, Python, Dart), UniFFI 0.31.2 |
-| `crates/duress-dart-gen` | Dart bindings generator using uniffi-dart (pinned to the commit of tag `v0.2.1+v0.31.2`) |
+| `crates/duress-dart-gen` | Dart bindings generator using uniffi-dart (pinned to a `main` commit after tag `v0.2.1+v0.31.2` with buffer-ownership fixes) |
 | `demo/flutter` | Flutter demo: real, duress and panic PINs on one screen, device secret; end-to-end test on Android and iOS ([screenshots](demo/flutter/README.md)) |
 | `ios/` | Swift package with an XCFramework (iPhone + simulator) and tests; `scripts/build-ios.sh` builds the libraries and generates Swift |
 | `android/` | Android library (Gradle) with Kotlin bindings and instrumented tests; `scripts/build-android.sh` builds the `.so` files and generates Kotlin |

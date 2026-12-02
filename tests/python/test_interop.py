@@ -28,7 +28,8 @@ FAST = d.CreateConfig(kdf=d.KdfConfig(m_cost_kib=64, t_cost=1, p_cost=1), max_at
 
 class Interop(unittest.TestCase):
     def test_rust_reads_files_rewritten_by_reference(self):
-        v = json.load(open(os.path.join(ROOT, "test-vectors", "v1", "02-decoy-and-panic.json")))
+        with open(os.path.join(ROOT, "test-vectors", "v1", "02-decoy-and-panic.json")) as fh:
+            v = json.load(fh)
         ds = bytes.fromhex(v["device_secret"])
         py = ref.Vault(bytes.fromhex(v["file"]), ds)
         self.assertEqual(py.unlock(b"1379")["secret"], b"decoy secret")
@@ -54,6 +55,25 @@ class Interop(unittest.TestCase):
             py.unlock(b"2580")
         with self.assertRaises(ref.Corrupt):
             ref.Vault(st.b, os.urandom(32)).unlock(b"2580")
+
+    def test_counter_saturates_like_rust(self):
+        # max_attempts = 0 (no wipe): a counter at u32::MAX stays there on both sides instead of overflowing.
+        st = Mem()
+        ds = os.urandom(32)
+        rust = d.Vault.with_storage(st, d.VaultConfig(device_secret=ds, min_unlock_ms=0))
+        rust.create(FAST, b"2580", d.Profile(secret=b"real", settings=b""))
+        py = ref.Vault(st.b, ds)
+        s = py._load()
+        s["failed"] = 0xFFFFFFFF
+        py._store(s)
+        with self.assertRaises(ref.InvalidPin):
+            py.unlock(b"0000")
+        self.assertEqual(py._load()["failed"], 0xFFFFFFFF)
+        st.b = py.file
+        with self.assertRaises(d.DuressError.InvalidPin):
+            rust.unlock(b"0000")
+        self.assertEqual(ref.Vault(st.b, ds)._load()["failed"], 0xFFFFFFFF)
+        self.assertEqual(bytes(rust.unlock(b"2580").profile().secret), b"real")
 
 
 if __name__ == "__main__":

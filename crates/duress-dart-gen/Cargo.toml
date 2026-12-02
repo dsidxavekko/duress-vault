@@ -9,6 +9,8 @@ publish = false
 
 [dependencies]
 # Pinned: uniffi-dart targets one exact uniffi-rs release, which duress-ffi must match (=0.31.2).
-uniffi-dart = { git = "https://github.com/Uniffi-Dart/uniffi-dart", rev = "872dcacdaa2e0760d787dccec5ca9b2e55e71f55" } # tag v0.2.1+v0.31.2
+# Untagged commit: v0.2.1 leaked native scratch memory and RustBuffers (upstream #164, #165, #180, #182);
+# move to the next tag once one is released.
+uniffi-dart = { git = "https://github.com/Uniffi-Dart/uniffi-dart", rev = "9e212d1fcff90c05bb5abaa70120e32e97520410" } # main after v0.2.1+v0.31.2: buffer-ownership and 32-bit handle fixes
 camino = "1"
 anyhow = "1"

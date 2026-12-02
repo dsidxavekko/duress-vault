@@ -143,7 +143,7 @@ class Vault:
 
     def unlock(self, pin):
         st = self._load()
-        st["failed"] += 1
+        st["failed"] = min(st["failed"] + 1, 0xFFFFFFFF)  # saturating u32, as in the Rust core
         self._store(st)  # step 2: persist the attempt before PIN work
 
         key = self._slot_key(st, pin)

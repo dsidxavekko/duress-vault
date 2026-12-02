@@ -422,7 +422,8 @@ class Cli(unittest.TestCase):
         self.assertTrue(f["fix"] and f["doc"].startswith("docs/INTEGRATION.md"))
 
     def test_every_rule_is_documented(self):
-        readme = open(os.path.join(ROOT, "tools", "duress-check", "README.md"), encoding="utf-8").read()
+        with open(os.path.join(ROOT, "tools", "duress-check", "README.md"), encoding="utf-8") as fh:
+            readme = fh.read()
         for r in dc.RULES:
             self.assertIn(f"`{r}`", readme)
 
@@ -521,6 +522,19 @@ class DeviceReports(unittest.TestCase):
         self.assertEqual(self.parts(scenario_line(), dc.REPORT_PREFIX + json.dumps(r))[0], 1)
         # A "fail" stays a fail.
         self.assertEqual(self.parts(scenario_line(), timing_line(result="fail"))[0], 1)
+
+    def test_non_finite_numbers_are_rejected(self):
+        # NaN compares false with the threshold, so it must not count as a small t.
+        for bad in ("NaN", "Infinity", "-Infinity"):
+            line = timing_line().replace('"t": 1.2', f'"t": {bad}')
+            with self.subTest(t=bad), redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(self.run_all(scenario_line(), line)[0], 2)
+                self.assertIn("not valid JSON", err.getvalue())
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual(self.run_all(scenario_line(), timing_line().replace('"threshold": 4.5',
+                                                                                '"threshold": NaN'))[0], 2)
+        # A huge finite t (how the Dart report writes an infinite one) fails.
+        self.assertEqual(self.parts(scenario_line(), timing_line(t=-1e9))[0], 1)
 
     def test_warnings_fail_with_strict(self):
         lines = (scenario_line(state=False), timing_line(n=10, labels=("real", "duress", "wrong")))

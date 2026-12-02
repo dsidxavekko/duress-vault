@@ -4,7 +4,7 @@
 # <staged-dir> holds:
 #   android/duress-release.aar
 #   ios/{Package.swift,Sources,Tests,DuressFFI.xcframework}
-#   dart/lib/src/duress_ffi.dart
+#   dart/lib/src/{duress_ffi.dart,uniffi_runtime.dart}
 #   dart/native/{libduress_ffi.so,libduress_ffi.dylib,android/<abi>/…,ios/<sdk>/…}
 # Produces in <out-dir>: duress-android-<v>.aar, duress-ios-<v>.zip, duress-dart-<v>.zip, SHA256SUMS.
 set -euo pipefail
@@ -18,7 +18,7 @@ trap 'rm -rf "$WORK"' EXIT
 
 need() { [ -e "$IN/$1" ] || { echo "missing staged file: $1" >&2; exit 1; }; }
 for f in android/duress-release.aar ios/Package.swift ios/DuressFFI.xcframework ios/Sources/Duress/duress_ffi.swift ios/Tests/DuressTests/DuressTests.swift \
-  dart/lib/src/duress_ffi.dart dart/native/libduress_ffi.so dart/native/libduress_ffi.dylib \
+  dart/lib/src/duress_ffi.dart dart/lib/src/uniffi_runtime.dart dart/native/libduress_ffi.so dart/native/libduress_ffi.dylib \
   dart/native/android/arm64-v8a/libduress_ffi.so dart/native/android/armeabi-v7a/libduress_ffi.so \
   dart/native/android/x86_64/libduress_ffi.so dart/native/ios/iphoneos/libduress_ffi.dylib \
   dart/native/ios/iphonesimulator/arm64/libduress_ffi.dylib dart/native/ios/iphonesimulator/x86_64/libduress_ffi.dylib; do

@@ -69,7 +69,12 @@ fn welch_t(a: &[f64], b: &[f64]) -> f64 {
     let (mb, vb) = mean_var(b);
     let se = (va / a.len() as f64 + vb / b.len() as f64).sqrt();
     if se == 0.0 {
-        0.0
+        // Both samples constant: equal means give 0, different means are completely separated.
+        if ma == mb {
+            0.0
+        } else {
+            (ma - mb).signum() * f64::INFINITY
+        }
     } else {
         (ma - mb) / se
     }

@@ -133,6 +133,7 @@ class _RootState extends State<Root> {
   String? _path;
   Uint8List? _secret;
   bool? _exists;
+  String? _loadError;
   bool _unreadable = false;
   WalletView? _open;
 
@@ -143,17 +144,48 @@ class _RootState extends State<Root> {
   }
 
   Future<void> _load() async {
-    final path = await vaultPath();
-    final secret = await deviceSecret();
-    setState(() {
-      _path = path;
-      _secret = secret;
-      _exists = File(path).existsSync();
-    });
+    // Only on a retry: setState is not allowed while initState runs.
+    if (_loadError != null) setState(() => _loadError = null);
+    try {
+      final path = await vaultPath();
+      final secret = await deviceSecret();
+      if (!mounted) return;
+      setState(() {
+        _path = path;
+        _secret = secret;
+        _exists = File(path).existsSync();
+      });
+    } catch (e) {
+      // Without the device secret the vault cannot be opened or created: say so instead of spinning forever.
+      if (mounted) {
+        setState(() => _loadError = 'Could not get the device secret: $e');
+      }
+    }
   }
 
   @override
   Widget build(BuildContext context) {
+    if (_loadError != null) {
+      return Scaffold(
+        body: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(_loadError!, textAlign: TextAlign.center),
+                const SizedBox(height: 16),
+                FilledButton(
+                  key: const Key('retry'),
+                  onPressed: _load,
+                  child: const Text('Try again'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
     if (_exists == null) {
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
@@ -258,7 +290,17 @@ class _SetupScreenState extends State<SetupScreen> {
       _busy = true;
       _error = null;
     });
-    await widget.onCreate(v);
+    try {
+      await widget.onCreate(v);
+    } catch (e) {
+      // On success this screen is replaced; on failure let the user see why and try again.
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _error = 'Could not create the vault: $e';
+        });
+      }
+    }
   }
 
   @override
