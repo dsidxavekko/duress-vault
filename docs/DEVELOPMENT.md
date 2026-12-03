@@ -63,7 +63,9 @@ workflow, even with `continue-on-error`. The same checks on Apple Silicon run se
 (`ios-arm64.yml`, on pushes and daily). Intel runners are supported by GitHub until August 2027. The Intel job
 runs only the Swift tests: Flutter is dropping Intel Macs and the demo took ~30 minutes there. The iOS demo end to
 end runs on Apple Silicon daily and on manual runs (`gh workflow run ios-arm64.yml`, e.g. before a release); the
-Android demo runs on every push.
+Android demo runs on every push. Both demo jobs get one retry with a 15-minute limit per attempt, because Flutter
+sometimes loses the app's VM service on CI machines (`ios.yml`; `scripts/ci-android-demo.sh` for Android); a real
+test failure fails both attempts.
 
 ```bash
 cargo test --workspace --features duress-core/insecure-test-rng

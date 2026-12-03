@@ -68,10 +68,12 @@ jobs:
           disable-animations: true
           working-directory: android
           # One emulator boot for both: library tests, then the demo end to end (the PIN scenario and the app-level
-          # unlock timing test, about two minutes). The demo's output is kept in device.log for the next step.
+          # unlock timing test, about two minutes), with one retry when Flutter loses the emulator. The demo's output is
+          # kept in device.log for the next step. The action runs each script line on its own, so the retry loop lives
+          # in a script file.
           script: |
             ./gradlew :duress:connectedDebugAndroidTest
-            cd ../demo/flutter && flutter test integration_test -d emulator-5554 > device.log 2>&1; rc=$?; cat device.log; exit $rc
+            ../scripts/ci-android-demo.sh emulator-5554
       # The integration checker's verdict over all three parts, as a wallet would run it: the static scan of the demo
       # and the report lines the PIN scenario and the timing test printed on the emulator.
       - name: Integration checker, all parts
