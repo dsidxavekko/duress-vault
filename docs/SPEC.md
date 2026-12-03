@@ -150,7 +150,7 @@ the same number of files for every profile and a random write order (R12).
 
 ## 10. Decisions (formerly open questions)
 
-Decided on 2026-11-30 after on-device measurements (`docs/STATUS.md`, "Device measurements"). Every decision can
+Decided on 2026-11-30 after on-device measurements (`docs/DEVELOPMENT.md`, "Device measurements"). Every decision can
 be revisited in an audit; the reasoning is below.
 
 ### 10.1 No separate "wipe PIN" without a decoy in v1

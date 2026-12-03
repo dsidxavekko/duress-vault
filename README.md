@@ -43,8 +43,8 @@ Dart, pitfalls), then the checklist [docs/INTEGRATION.md](docs/INTEGRATION.md). 
 
 The file format is described in [docs/SPEC.md](docs/SPEC.md) (v0.1, draft, not audited).
 
-**What is done, the decisions taken and the next steps: [docs/STATUS.md](docs/STATUS.md); where the project is
-going: [docs/ROADMAP.md](docs/ROADMAP.md).**
+**How to build and test, device measurements and known limitations: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md);
+where the project is going: [docs/ROADMAP.md](docs/ROADMAP.md).**
 
 > Not audited. Do not protect real funds with it yet.
 
@@ -144,7 +144,7 @@ Besides the regular tests there are:
 - `cargo-fuzz` targets in `fuzz/` (nightly): the slot decoder, the header parser, and crafted vault files followed
   by unlocks and management calls.
 
-Android, iOS and the Flutter demo: see [docs/STATUS.md](docs/STATUS.md#how-to-run-everything).
+Android, iOS and the Flutter demo: see [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md#how-to-run-everything).
 
 ## License
 

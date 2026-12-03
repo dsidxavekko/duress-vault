@@ -20,7 +20,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  FLUTTER_VERSION: "3.50.1" # keep in sync with docs/STATUS.md "Development environment"
+  FLUTTER_VERSION: "3.50.1" # keep in sync with docs/DEVELOPMENT.md "Development environment"
 
 jobs:
   ios:

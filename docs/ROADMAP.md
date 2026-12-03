@@ -1,7 +1,7 @@
 # Roadmap
 
-Where the project is going after the v0.1 reference implementation. The current state, done work and measurements
-are in [STATUS.md](STATUS.md); this file is about what comes next and why.
+Where the project is going after the v0.1 reference implementation. Building, testing and measurements
+are in [DEVELOPMENT.md](DEVELOPMENT.md); this file is about what comes next and why.
 
 ## Goal: integration a wallet team can trust, in one step
 

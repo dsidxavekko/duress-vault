@@ -16,6 +16,7 @@
 
 - **All documentation in the repository is in English** (README, `docs/`, comments, commit messages). Conversation
   with the owner is in Ukrainian.
-- Project status, decisions and next steps: `docs/STATUS.md`. Read it before starting work and update it after
-  every stage.
+- Project status, decisions and next steps: `docs/STATUS.md`, a local file that is not committed (it is in
+  `.gitignore`; the repository is public). Read it before starting work and update it after every stage. Build,
+  test and measurement notes that are fine to publish go in `docs/DEVELOPMENT.md`.
 - Requirements come from the owner's private design notes (Notion); the public summary is `docs/SPEC.md` Appendix A.
