@@ -5,6 +5,11 @@
 //! (`FileStorage`, so writes and fsyncs are included), then Welch's t-test between every pair of outcomes. With
 //! |t| > 4.5 the timing distributions differ with overwhelming confidence; dudect uses the same threshold.
 //!
+//! Like dudect, the slowest measurements are cropped before the t-test: for each pair, values above the 90th
+//! percentile of the two samples together are dropped. A few unlocks that a busy machine stalls for milliseconds
+//! (shared CI runners do) would otherwise swamp the variance and hide a real, constant difference; a leak shifts the
+//! whole distribution and survives the crop.
+//!
 //! Two runs:
 //! - with the minimum unlock duration, every pair must stay below the threshold;
 //! - without it, the test must see the difference that the padding hides (a wrong PIN writes the file once, every
@@ -80,6 +85,23 @@ fn welch_t(a: &[f64], b: &[f64]) -> f64 {
     }
 }
 
+/// Share of the pooled measurements of a pair kept for the t-test; the slowest rest is cropped (see the module notes).
+const KEEP: f64 = 0.9;
+
+/// Welch's t after dropping, from both samples, the values above the `KEEP` percentile of the two pooled together.
+fn cropped_t(a: &[f64], b: &[f64]) -> f64 {
+    let mut pooled: Vec<f64> = a.iter().chain(b).copied().collect();
+    pooled.sort_by(f64::total_cmp);
+    let limit = pooled[((pooled.len() as f64 * KEEP) as usize).min(pooled.len() - 1)];
+    let crop = |xs: &[f64]| -> Vec<f64> { xs.iter().copied().filter(|&x| x <= limit).collect() };
+    let (ca, cb) = (crop(a), crop(b));
+    if ca.len() < 2 || cb.len() < 2 {
+        // One sample lies almost entirely above the limit: the outcomes are separated anyway.
+        return welch_t(a, b);
+    }
+    welch_t(&ca, &cb)
+}
+
 fn median(xs: &[f64]) -> f64 {
     let mut s = xs.to_vec();
     s.sort_by(f64::total_cmp);
@@ -95,7 +117,7 @@ fn report(label: &str, times: &[Vec<f64>]) -> (f64, &'static str, &'static str) 
     let mut worst = (0.0, "", "");
     for i in 0..OUTCOMES.len() {
         for j in i + 1..OUTCOMES.len() {
-            let t = welch_t(&times[i], &times[j]);
+            let t = cropped_t(&times[i], &times[j]);
             println!("  t({} vs {}) = {t:+.2}", OUTCOMES[i].0, OUTCOMES[j].0);
             if t.abs() > worst.0 {
                 worst = (t.abs(), OUTCOMES[i].0, OUTCOMES[j].0);
@@ -122,4 +144,24 @@ fn unpadded_unlock_time_is_detectably_different() {
         t > T_THRESHOLD,
         "the test should see the leak that padding hides, but the largest |t| was {t:.2} ({a} vs {b})"
     );
+}
+
+#[test]
+fn cropping_keeps_a_constant_leak_visible_through_stalls() {
+    // The shape of a CI failure: "wrong" is 0.6 ms faster, and a few unlocks of each outcome stall for 30–60 ms.
+    let sample = |base: f64, seed: u64| -> Vec<f64> {
+        let mut x = seed;
+        (0..60)
+            .map(|i| {
+                x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+                let jitter = (x >> 40) as f64 / (1u64 << 24) as f64 * 0.2;
+                base + jitter + if i % 12 == 5 { 30.0 + (x >> 58) as f64 * 2.0 } else { 0.0 }
+            })
+            .collect()
+    };
+    let (slow, fast) = (sample(2.33, 1), sample(1.74, 2));
+    assert!(welch_t(&slow, &fast).abs() < T_THRESHOLD, "without cropping the stalls should hide the leak");
+    assert!(cropped_t(&slow, &fast).abs() > T_THRESHOLD, "cropping must keep the leak visible");
+    // And equal distributions with stalls stay below the threshold.
+    assert!(cropped_t(&sample(2.33, 3), &sample(2.33, 4)).abs() < T_THRESHOLD);
 }
