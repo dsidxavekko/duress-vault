@@ -59,7 +59,10 @@ In priority order. 1 and 2 remove most of the risk; 3 and 4 make agent-driven in
      with wallet teams.
 4. **Instructions for coding agents** — an `AGENTS.md` / skill in the repository: the integration plan step by
    step, what is allowed and forbidden, migration of existing users, and "run the integration checker before you
-   finish". Quick to write from the existing guides once 1–3 exist.
+   finish".
+   - [x] First version: [AGENTS.md](AGENTS.md), with the native Android walk-through [ANDROID.md](ANDROID.md),
+     both written from the first integration into a real native Android wallet (Gallium).
+   - [ ] Revise after the first integration by a wallet team's own agent; a Swift walk-through like ANDROID.md.
 
 ## Later
 

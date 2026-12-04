@@ -71,6 +71,8 @@ provenance attestations.
 | `docs/SPEC.md` | Specification of the format and the unlock algorithm, decisions, threat model |
 | `docs/GETTING-STARTED.md` | Guide for wallet teams: install, step-by-step code (Kotlin, Swift, Dart), pitfalls |
 | `docs/API.md` | API reference of the bindings, with error handling |
+| `docs/ANDROID.md` | Step by step: integrating into an existing native Android wallet (written from a real integration) |
+| `docs/AGENTS.md` | Instructions for coding agents that integrate the library into a wallet: rules, decisions to ask, plan, definition of done |
 | `docs/ROADMAP.md` | What comes next: integration kit (checker, adapters, UI components, agent instructions), audit |
 | `docs/INTEGRATION.md` | Wallet integration checklist: device secret, OS metadata, UI, backups |
 | `reference/python` | Independent pure-Python reader written from SPEC only (tests only) |

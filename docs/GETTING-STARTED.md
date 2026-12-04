@@ -53,7 +53,10 @@ dependencies {
 }
 ```
 
-`minSdk` 24. Native libraries are included for `arm64-v8a`, `armeabi-v7a` and `x86_64`.
+`minSdk` 24. Native libraries are included for `arm64-v8a`, `armeabi-v7a` and `x86_64`. Release builds that shrink
+code with R8 need keep rules for JNA: the AAR carries them from the release after `v0.1.0-alpha.3`; with
+`alpha.3`, copy them from [ANDROID.md §1](ANDROID.md#1-add-the-library) into your `proguard-rules.pro`. An existing
+native wallet: follow [ANDROID.md](ANDROID.md) step by step.
 
 **iOS.** Unzip `duress-ios-<version>.zip` and add the folder as a local Swift package (Xcode → Add Package
 Dependencies → Add Local…), then `import Duress`. iOS 15+, device (arm64) and simulator (arm64 and x86_64, i.e. Apple Silicon and Intel Macs).

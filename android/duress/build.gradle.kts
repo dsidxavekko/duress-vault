@@ -13,6 +13,8 @@ android {
     defaultConfig {
         minSdk = 24
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // Keep rules for apps that shrink their release builds with R8 (JNA works by reflection).
+        consumerProguardFiles("consumer-rules.pro")
     }
 
     compileOptions {
