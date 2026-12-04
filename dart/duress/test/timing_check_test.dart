@@ -74,6 +74,79 @@ class FakeApp {
 }
 
 void main() {
+  group('croppedWelchT', () {
+    // The shape of a CI failure of timing.rs: "slow" is 0.6 ms slower, and a few unlocks of each stall for 30-60 ms.
+    List<double> sample(double base, int seed) {
+      final rng = Random(seed);
+      return [
+        for (var i = 0; i < 60; i++)
+          base +
+              rng.nextDouble() * 0.2 +
+              (i % 12 == 5 ? 30 + rng.nextInt(16) * 2.0 : 0),
+      ];
+    }
+
+    test('keeps a constant leak visible through stalls', () {
+      final slow = sample(2.33, 1), fast = sample(1.74, 2);
+      expect(
+        welchT(slow, fast).abs(),
+        lessThan(defaultTimingThreshold),
+        reason: 'without cropping the stalls hide the leak',
+      );
+      expect(
+        croppedWelchT(slow, fast).abs(),
+        greaterThan(defaultTimingThreshold),
+      );
+    });
+
+    test('TimingReport uses it: the leak fails the report', () {
+      final report = TimingReport({
+        'slow': sample(2.33, 1),
+        'fast': sample(1.74, 2),
+      });
+      expect(report.passed, isFalse);
+      expect(report.worst.t, croppedWelchT(sample(2.33, 1), sample(1.74, 2)));
+    });
+
+    test('equal distributions with stalls stay below the threshold', () {
+      expect(
+        croppedWelchT(sample(2.33, 3), sample(2.33, 4)).abs(),
+        lessThan(defaultTimingThreshold),
+      );
+    });
+
+    test('drops the values above the pooled 90th percentile', () {
+      // 20 values pooled: the limit is sorted[18] = 9, so only 100 is dropped.
+      final a = <double>[1, 2, 3, 4, 5, 6, 7, 8, 9, 100];
+      final b = <double>[1, 2, 3, 4, 5, 6, 7, 8, 9, 9];
+      expect(croppedWelchT(a, b), welchT([1, 2, 3, 4, 5, 6, 7, 8, 9], b));
+    });
+
+    test('small samples keep everything', () {
+      expect(
+        croppedWelchT([1, 2, 3, 4], [2, 4, 6]),
+        welchT([1, 2, 3, 4], [2, 4, 6]),
+      );
+    });
+
+    test('falls back to the whole samples when one would be cropped away', () {
+      final a = List<double>.filled(18, 1);
+      final b = <double>[5, 6];
+      expect(croppedWelchT(a, b), welchT(a, b));
+      expect(croppedWelchT(a, b), lessThan(-defaultTimingThreshold));
+    });
+
+    test('is antisymmetric', () {
+      final a = sample(2.0, 5), b = sample(2.1, 6);
+      expect(croppedWelchT(a, b), closeTo(-croppedWelchT(b, a), 1e-12));
+    });
+
+    test('throws for fewer than 2 values', () {
+      expect(() => croppedWelchT([1], [1, 2]), throwsArgumentError);
+      expect(() => croppedWelchT([1, 2], []), throwsArgumentError);
+    });
+  });
+
   group('welchT', () {
     test('matches a hand-computed example', () {
       // a = [1, 2, 3, 4]: mean 2.5, variance (2.25 + 0.25 + 0.25 + 2.25) / 3 = 5/3
@@ -140,7 +213,7 @@ void main() {
         'panic/wrong',
       ]);
       for (final p in report.pairs) {
-        expect(p.t, welchT(report.millis[p.a]!, report.millis[p.b]!));
+        expect(p.t, croppedWelchT(report.millis[p.a]!, report.millis[p.b]!));
       }
     });
 

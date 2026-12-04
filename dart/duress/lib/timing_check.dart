@@ -13,6 +13,11 @@
 /// is computed between every pair of outcomes. With `|t| >= 4.5` ([defaultTimingThreshold], dudect's threshold)
 /// the timing distributions differ with overwhelming confidence: the unlock time reveals the outcome.
 ///
+/// Like dudect (and timing.rs), the slowest measurements are cropped before the t-test ([croppedWelchT]): for each
+/// pair, values above the 90th percentile of the two samples together are dropped. A few unlocks that the device
+/// stalls (garbage collection, a busy CI machine) would otherwise swamp the variance and hide a real, constant
+/// difference; a leak shifts the whole distribution and survives the crop.
+///
 /// ## Usage
 ///
 /// ```dart
@@ -85,6 +90,33 @@ double welchT(List<double> a, List<double> b) {
   return (mean, variance);
 }
 
+/// Share of the pooled durations of a pair kept for the t-test; the slowest rest is cropped. Same as timing.rs.
+const double timingCropKeep = 0.9;
+
+/// Welch's t after dropping, from both samples, the values above the [timingCropKeep] percentile of the two pooled
+/// together (`sorted[min(floor(n * keep), n - 1)]`, as in timing.rs). Falls back to [welchT] on the whole samples
+/// when fewer than 2 values of either would remain: then one sample lies almost entirely above the other.
+/// Throws ArgumentError if either list has fewer than 2 values.
+double croppedWelchT(List<double> a, List<double> b) {
+  if (a.length < 2)
+    throw ArgumentError.value(a, 'a', 'needs at least 2 values');
+  if (b.length < 2)
+    throw ArgumentError.value(b, 'b', 'needs at least 2 values');
+  final pooled = [...a, ...b]..sort();
+  final limit =
+      pooled[min((pooled.length * timingCropKeep).floor(), pooled.length - 1)];
+  final ca = [
+    for (final x in a)
+      if (x <= limit) x,
+  ];
+  final cb = [
+    for (final x in b)
+      if (x <= limit) x,
+  ];
+  if (ca.length < 2 || cb.length < 2) return welchT(a, b);
+  return welchT(ca, cb);
+}
+
 /// Median (upper median for even lengths, like timing.rs: sorted[n ~/ 2]). Throws ArgumentError on empty input.
 double median(List<double> xs) {
   if (xs.isEmpty) throw ArgumentError.value(xs, 'xs', 'must not be empty');
@@ -95,12 +127,12 @@ double median(List<double> xs) {
 /// dudect's threshold.
 const double defaultTimingThreshold = 4.5;
 
-/// Welch's t between the durations of two outcomes.
+/// Welch's t (after cropping, see [croppedWelchT]) between the durations of two outcomes.
 class TimingPair {
   /// Outcome labels, [a] before [b] in the label order of `pins`.
   final String a, b;
 
-  /// `welchT(millis[a], millis[b])`: positive when [a] is slower.
+  /// `croppedWelchT(millis[a], millis[b])`: positive when [a] is slower.
   final double t;
 
   const TimingPair(this.a, this.b, this.t);
@@ -128,7 +160,7 @@ class TimingReport {
           TimingPair(
             labels[i],
             labels[j],
-            welchT(millis[labels[i]]!, millis[labels[j]]!),
+            croppedWelchT(millis[labels[i]]!, millis[labels[j]]!),
           ),
     ];
   }
