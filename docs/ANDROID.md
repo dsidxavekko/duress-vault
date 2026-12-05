@@ -235,6 +235,25 @@ python3 tools/duress-check/duress_check.py --all --run-id $RUN_ID --device-repor
 run on a test vault: the scenario performs a panic, and the timing check needs `reset` to restore the vault before
 every sample.
 
+What the first run inside a real app (Gallium, Jetpack Compose) taught:
+
+- **Do not start the app with `ActivityScenario.launch`** if it keeps the splash screen up until its first
+  composition. The launch waits for the main thread to go idle, while Compose's test clock runs that composition
+  only once the test waits on Compose: a deadlock. Start the activity with a plain intent and wait for the lock
+  screen with `composeTestRule.waitUntil`.
+- **Decide "opened" from the merged semantics tree.** An app that clears the semantics of its content under the
+  lock (as it should) still has those nodes in the unmerged tree, so a lookup there sees Home while the lock screen
+  is up. In the merged tree Home appears the moment the PIN is accepted, before the lock screen fades: the right end
+  point for the timing check.
+- **Let the screen settle before taking `layout`.** A balance from the network still loading in one wallet and
+  loaded in the other is not a leak; wait until spinners and skeletons are gone.
+- **Wrong-PIN counters.** If the message counts the tries left, compare it with the digits masked: the count depends
+  on the order of the tries, not on which PIN was typed.
+- **Leave out files that the system writes on its own schedule** (`files/profileInstalled` from
+  androidx.profileinstaller) from `persistentState`; keep everything the app writes.
+- Use `am instrument` rather than `connectedAndroidTest` on a shared emulator: the Gradle task uninstalls the app for
+  every user on the device afterwards.
+
 ## Known gaps
 
 What this integration does not cover yet, and why:
