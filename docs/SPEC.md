@@ -1,6 +1,9 @@
 # Duress Vault — specification v0.1 (draft)
 
-Status: draft, not externally audited yet. Reference implementation: `crates/duress-core`.
+> [!WARNING]
+> Draft, not externally audited yet. Reference implementation: `crates/duress-core`; test vectors in
+> [`test-vectors/v1`](../test-vectors/v1).
+
 Requirement numbers (R1–R14), threats (A1–A5) and user goals (G1–G4) are listed in [Appendix A](#appendix-a-threat-model-and-requirements).
 
 ## 1. Terms

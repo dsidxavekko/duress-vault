@@ -1,5 +1,12 @@
 # Integrating into a wallet — checklist (R10, R13, R14)
 
+> **For:** wallet developers, before shipping. **You get:** everything *outside* the library that the app must get
+> right so it does not undo the protection.
+
+**Contents:** [Device secret](#1-device-secret-r13) · [What to store, and where](#2-what-to-store-and-where) ·
+[UI behaviour](#3-ui-behaviour-r14) · [OS backups](#4-os-backups) · [Network](#5-network) ·
+[Seed backup](#6-seed-backup-and-the-risk-of-loss-g4) · [Advice for users](#7-limitations-and-advice-worth-telling-the-user)
+
 The library hides the structure of profiles inside the vault file. But most leaks found in existing wallets were
 **outside** the vault: flags in settings, file names, a different UI. This document lists what the application has
 to do so it does not undo the protection.

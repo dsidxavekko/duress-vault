@@ -1,7 +1,13 @@
 # Getting started — for wallet teams
 
-This guide takes a wallet from "never heard of duress-vault" to a working integration on Android (Kotlin), iOS
-(Swift) or Flutter (Dart). It is the practical companion to:
+> **For:** wallet developers. **You get:** a working integration on Android (Kotlin), iOS (Swift) or Flutter
+> (Dart), from install to the checks before you ship.
+
+**Contents:** [The idea](#1-the-idea-in-five-sentences) · [What you call](#2-what-you-call-and-when) ·
+[Install](#3-install) · [Step by step](#4-step-by-step) · [Easy to get wrong](#5-things-that-are-easy-to-get-wrong) ·
+[Timing](#6-timing-and-parameters) · [Before you ship](#7-before-you-ship)
+
+It is the practical companion to:
 
 - [INTEGRATION.md](INTEGRATION.md) — the checklist of everything *outside* the library the app must get right
   (device secret, file names, UI, backups, network). Read it before shipping; most leaks we found in existing
@@ -9,8 +15,9 @@ This guide takes a wallet from "never heard of duress-vault" to a working integr
 - [API.md](API.md) — every type, method and error, in all languages.
 - [SPEC.md](SPEC.md) — the file format and the unlock algorithm.
 
-> **Status:** v0.1, not audited. Fine for prototypes, reviews and test builds. Do not protect real funds with it
-> until an external audit is done.
+> [!WARNING]
+> v0.1, not audited. Fine for prototypes, reviews and test builds. Do not protect real funds with it until an
+> external audit is done.
 
 ## 1. The idea in five sentences
 
@@ -24,19 +31,25 @@ other traces (see INTEGRATION.md).
 
 ## 2. What you call, and when
 
+```mermaid
+flowchart LR
+    subgraph first["First launch"]
+        DS["deviceSecret()"] --> WF["Vault.withFile(path, config)"] --> CR["create(realPin, realProfile)<br/><i>always, even without decoys</i>"]
+    end
+    subgraph lock["Lock screen"]
+        UN["unlock(pin)"] -->|ok| SE[Session]
+        UN -->|InvalidPin| WR["Wrong PIN<br/><i>always the same message</i>"]
+        SE --> PR["profile() → show the wallet"]
+        SE --> ST["setSettings(…) → persist settings"]
+        SE --> BL["blobName / blobKey → SDK databases"]
+    end
+    subgraph mgmt["Management"]
+        OA["openAdmin(realPin)"] --> AD["Admin: addDecoy · addPanic · remove ·<br/>changePrimaryPin · changeProfilePin · setMaxAttempts"]
+    end
 ```
-first launch ─► deviceSecret() ─► Vault.withFile(path, config) ─► create(realPin, realProfile)
-                                                                   └─ always, even if the user never adds a decoy
 
-lock screen ──► unlock(pin) ──► Session ──► session.profile() ─► show the wallet
-                   │                        session.setSettings(...) ─► persist settings
-                   │                        session.blobName/blobKey ─► SDK databases (BDK, Zcash, Monero…)
-                   └─ InvalidPin ─► "Wrong PIN" (always the same message)
-
-management ───► openAdmin(realPin) ─► Admin ─► addDecoy / addPanic / remove / changePrimaryPin / changeProfilePin / setMaxAttempts
-```
-
-There is no "which profile is this" call and no flag to store. If you need one, the design has gone wrong.
+> [!IMPORTANT]
+> There is no "which profile is this" call and no flag to store. If you need one, the design has gone wrong.
 
 ## 3. Install
 
@@ -302,6 +315,9 @@ gets no such lock.
 - [ ] Panic and auto-wipe only after a backup warning (§6).
 - [ ] Network sync only for the open profile (§5).
 - [ ] Help text of the duress mode says: turn the phone off before a checkpoint or a border (§7).
+- [ ] Byte arrays with seeds and PINs wiped after use; PINs and seeds never kept as strings (§2).
 - [ ] Tested on real phones with all four outcomes, including "after a panic, the real PIN is rejected".
+- [ ] The integration checker passes: static scan, PIN scenario and timing check, joined with `--all`
+      ([tools/duress-check](../tools/duress-check/README.md#one-report-for-all-three-parts)).
 
 Questions, or something that does not fit your wallet: open an issue. Security problems: [SECURITY.md](../SECURITY.md).

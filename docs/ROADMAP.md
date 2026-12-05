@@ -1,7 +1,8 @@
 # Roadmap
 
-Where the project is going after the v0.1 reference implementation. Building, testing and measurements
-are in [DEVELOPMENT.md](DEVELOPMENT.md); this file is about what comes next and why.
+> **For:** wallet teams, funders and contributors. **You get:** what is done, what comes next, and why.
+>
+> Building, testing and measurements are in [DEVELOPMENT.md](DEVELOPMENT.md).
 
 ## Goal: integration a wallet team can trust, in one step
 
@@ -25,6 +26,8 @@ change, and an external audit of the library before it protects real funds.
       fixes from a second internal review).
 - [x] CI that stays green despite scarce macOS runners: required iOS checks on Intel, the iOS demo daily on Apple
       Silicon, the Android demo on every push.
+- [x] Secrets wiped from memory on the Rust side of the bindings, including UniFFI's own copies; guidance for
+      wiping the app's copies on each platform ([INTEGRATION.md §2](INTEGRATION.md#2-what-to-store-and-where)).
 - [ ] Talk to wallet teams: three teams (two of them Flutter wallets) contacted on 2026-12-02, then
       other wallets. Ask whether they would integrate the library directly or prefer a ready-made plugin (below);
       their answer sets the order of the next milestones.
@@ -72,6 +75,5 @@ In priority order. 1 and 2 remove most of the risk; 3 and 4 make agent-driven in
 - **External audit** of the library and specification (funded by grants); specification v1.0 after it, with any
   format changes it requires and a migration path.
 - **First production integration** with a wallet partner, including testing on iPhones (not yet done on a device).
-- Zeroising secrets on the platform side of the bindings where the platform allows it.
 - More platforms if wallets ask: React Native, desktop wallets (Python/Rust are already available).
 - Publication of the review of existing duress implementations, after the responsible-disclosure window.

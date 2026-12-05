@@ -1,157 +1,228 @@
+<div align="center">
+
 # duress-vault
+
+**Decoy and panic PINs for any crypto wallet, done once and done right.**
 
 [![CI](https://github.com/dsidxavekko/duress-vault/actions/workflows/ci.yml/badge.svg)](https://github.com/dsidxavekko/duress-vault/actions/workflows/ci.yml)
 [![Mobile](https://github.com/dsidxavekko/duress-vault/actions/workflows/mobile.yml/badge.svg)](https://github.com/dsidxavekko/duress-vault/actions/workflows/mobile.yml)
+[![Fuzz](https://github.com/dsidxavekko/duress-vault/actions/workflows/fuzz.yml/badge.svg)](https://github.com/dsidxavekko/duress-vault/actions/workflows/fuzz.yml)
+[![Release](https://img.shields.io/github/v/release/dsidxavekko/duress-vault?include_prereleases&label=release)](https://github.com/dsidxavekko/duress-vault/releases)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](#license)
 
-An open plausible-deniability vault library for wallets (independent of the blockchain):
+Rust core · Kotlin · Swift · Dart / Flutter · Python
 
-- the **real PIN** opens the real profile;
-- a **duress PIN** opens a decoy — a complete profile with its own settings;
-- a **panic PIN** silently overwrites the real profile with random bytes and opens the decoy.
+[Getting started](docs/GETTING-STARTED.md) ·
+[Integration checklist](docs/INTEGRATION.md) ·
+[API](docs/API.md) ·
+[Specification](docs/SPEC.md) ·
+[Roadmap](docs/ROADMAP.md)
 
-## In plain words
+</div>
 
-Imagine someone grabs you on the street, or a guard at a border stops you, and says: "Unlock your crypto wallet
-and show me what is in it." Refusing can be dangerous.
+> [!WARNING]
+> **Not audited yet.** The library and its specification (v0.1, draft) are ready for prototypes, reviews and test
+> builds, not for protecting real funds. An external audit is planned.
 
-This library lets a wallet app give you more than one PIN:
+## Why
 
-- **Your real PIN** opens your real wallet, as usual.
-- **A second PIN (the duress PIN)** opens a *decoy* — a normal-looking wallet, usually holding a small amount of
-  money, with its own history and settings. You hand it over, and the attacker sees an ordinary wallet.
-- **A third PIN (the panic PIN)** does the same, but also quietly destroys the real wallet on the phone. Your money
-  is not lost: you restore it later from your seed phrase backup.
+Someone stops you at a border, at a checkpoint or on the street and says: *"Unlock your wallet. Show me."*
+Refusing can be dangerous.
 
-The important part is that **nobody can tell** that there is anything more. Whichever PIN you enter, the app looks
-the same and takes the same time to open; the data on the phone is one file of a fixed size that looks the same
-whether it holds one wallet or several. There is no setting, file name or flag that says "this wallet has a decoy".
+With duress-vault, a wallet app gives you more than one PIN:
 
-Several wallets already have something similar, but each built its own, and our review found ways to tell the
-decoy apart in most of them. This project is one shared, open implementation that any wallet (Bitcoin, Monero,
-Zcash or anything else) can plug in, so the protection is done once, carefully, and checked by many people.
+| PIN | What opens | What else happens |
+| --- | --- | --- |
+| 🔑 **Real PIN** | Your real wallet | Nothing |
+| 🎭 **Duress PIN** | A decoy: a complete, normal-looking wallet with its own balance, history and settings | Nothing |
+| 🔥 **Panic PIN** | The same decoy | The real wallet on this phone is silently destroyed. Your money is safe: you restore it later from your seed backup |
 
-What it does **not** protect against: a forensic lab that takes your phone apart, spyware already on the phone, or
-an attacker who already knows exactly how much money you have. Without the optional device secret (a key kept in the
-phone's secure hardware), someone who can replace the vault file can also reset or max out its wrong-PIN counter;
-wallets should set the device secret. One habit helps against data extraction more than any app can: turn the
-phone off before a checkpoint or a border, so that its data stays locked until you unlock it again.
+**Nobody can tell there is anything more.** Every PIN takes the same time and leads to the same screens. On the
+phone the data is one file of fixed size that looks the same with one wallet or four. There is no setting, flag or
+file name that says "this wallet has a decoy".
 
-## For wallet teams
+Several wallets already have something like this, but each team built its own, and a review of open-source
+implementations found ways to tell the decoy apart in most of them. duress-vault is one shared, open, carefully
+tested implementation that any wallet (Bitcoin, Monero, Zcash or any other) can plug in.
 
-Start with [docs/GETTING-STARTED.md](docs/GETTING-STARTED.md) (install, step-by-step code for Kotlin, Swift and
-Dart, pitfalls), then the checklist [docs/INTEGRATION.md](docs/INTEGRATION.md). Every call and error:
-[docs/API.md](docs/API.md).
+| Setup | Lock screen | Duress PIN | Real PIN | Panic PIN | Real PIN after panic |
+| --- | --- | --- | --- | --- | --- |
+| ![Setup](docs/demo/demo-1-setup.png) | ![Lock screen](docs/demo/demo-2-lock.png) | ![Duress PIN](docs/demo/demo-3-duress-pin.png) | ![Real PIN](docs/demo/demo-4-real-pin.png) | ![Panic PIN](docs/demo/demo-5-panic-pin.png) | ![Real PIN after panic](docs/demo/demo-6-real-pin-after-panic.png) |
 
-## Details
+<sub>The [Flutter demo](demo/flutter/README.md): one lock screen, three PINs.</sub>
 
-The file format is described in [docs/SPEC.md](docs/SPEC.md) (v0.1, draft, not audited).
+## How it works
 
-**How to build and test, device measurements and known limitations: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md);
-where the project is going: [docs/ROADMAP.md](docs/ROADMAP.md).**
+```mermaid
+flowchart LR
+    PIN([PIN entered]) --> KDF["One Argon2id<br/>+ hardware device secret"]
+    KDF --> TRY["Try all 4 slots<br/>(same work every time)"]
+    TRY -->|real| R[Real wallet]
+    TRY -->|duress| D[Decoy wallet]
+    TRY -->|panic| P["Wipe the real slot<br/>in the same write"] --> D
+    TRY -->|no match| W[Wrong PIN]
+    R & D & W --> PAD["Padded to at least 750 ms"]
+```
 
-> Not audited. Do not protect real funds with it yet.
+- **One fixed-size file** (16,637 bytes) with four equal encrypted slots. Empty slots are random bytes, so a vault
+  with one profile looks exactly like a vault with four.
+- **One Argon2id (64 MiB) per attempt**, then every slot is tried, so the work never depends on the outcome. Every
+  attempt is padded to a minimum time, and the file is re-encrypted on every write.
+- **A device secret** from the phone's secure hardware (Android Keystore / StrongBox, iOS Secure Enclave) binds the
+  file to the phone: a copied file cannot be brute-forced elsewhere, and the wrong-PIN counter in its header cannot
+  be edited without the secret.
+- **The app is never told which profile opened.** `unlock(pin)` returns a session, not a "this is the decoy" flag,
+  so the app cannot accidentally behave differently.
+- **Panic and wipe are one atomic write.** There is no moment in which the real profile survives a panic PIN.
+- **Decoys from your main seed** via BIP-85 at Coldcard's indexes: a decoy restores from the same backup.
+- **Secrets are wiped from memory** on the Rust side, including every copy the bindings make.
 
-Found a vulnerability? Please report it privately: [SECURITY.md](SECURITY.md).
+The full design, with every decision, is in the [specification](docs/SPEC.md).
 
-Prebuilt packages (Android AAR, iOS Swift package, Dart/Flutter package) are attached to
-[GitHub Releases](https://github.com/dsidxavekko/duress-vault/releases) as pre-releases, with SHA-256 sums and build
-provenance attestations.
+## Quick start
 
-## Layout
+Prebuilt packages for Android, iOS and Flutter are attached to every
+[release](https://github.com/dsidxavekko/duress-vault/releases), with SHA-256 sums and build-provenance
+attestations:
 
-| Path | Contents |
-| --- | --- |
-| `crates/duress-core` | Rust core: format, KDF, unlocking, panic, profile management, BIP-85 |
-| `crates/duress-ffi` | UniFFI bindings (Kotlin, Swift, Python, Dart), UniFFI 0.31.2 |
-| `crates/duress-dart-gen` | Dart bindings generator using uniffi-dart (pinned to a `main` commit after tag `v0.2.1+v0.31.2` with buffer-ownership fixes) |
-| `demo/flutter` | Flutter demo: real, duress and panic PINs on one screen, device secret; end-to-end test on Android and iOS ([screenshots](demo/flutter/README.md)) |
-| `ios/` | Swift package with an XCFramework (iPhone + simulator) and tests; `scripts/build-ios.sh` builds the libraries and generates Swift |
-| `android/` | Android library (Gradle) with Kotlin bindings and instrumented tests; `scripts/build-android.sh` builds the `.so` files and generates Kotlin |
-| `dart/duress` | Dart package: `pubspec`, Native Assets build hook (Android, iOS, macOS), tests; generated code and libraries are not in git |
-| `scripts/gen-bindings.sh` | Builds `duress-ffi` and generates bindings into `bindings/` and `dart/duress` (not in git) |
-| `tests/python` | Smoke tests of the generated Python bindings; interop with the independent reader |
-| `test-vectors/v1` | Format test vectors for checking other implementations (see SPEC §11) |
-| `docs/SPEC.md` | Specification of the format and the unlock algorithm, decisions, threat model |
-| `docs/GETTING-STARTED.md` | Guide for wallet teams: install, step-by-step code (Kotlin, Swift, Dart), pitfalls |
-| `docs/API.md` | API reference of the bindings, with error handling |
-| `docs/ANDROID.md` | Step by step: integrating into an existing native Android wallet (written from a real integration) |
-| `docs/AGENTS.md` | Instructions for coding agents that integrate the library into a wallet: rules, decisions to ask, plan, definition of done |
-| `docs/ROADMAP.md` | What comes next: integration kit (checker, adapters, UI components, agent instructions), audit |
-| `docs/INTEGRATION.md` | Wallet integration checklist: device secret, OS metadata, UI, backups |
-| `reference/python` | Independent pure-Python reader written from SPEC only (tests only) |
-| `fuzz/` | cargo-fuzz targets (nightly Rust; separate workspace) |
+| Platform | Package | Requirements |
+| --- | --- | --- |
+| Android | `duress-android-<version>.aar` + JNA | `minSdk` 24 · arm64-v8a, armeabi-v7a, x86_64 |
+| iOS | `duress-ios-<version>.zip` (local Swift package) | iOS 15+ · device and simulator |
+| Flutter / Dart | `duress-dart-<version>.zip` (path dependency) | Dart 3.10+ · Android, iOS, macOS, Linux |
+| Rust | `crates/duress-core` from this repository | Rust 1.89+ |
 
-On the Rust side every heap block is zeroed before it is freed, including the copies UniFFI makes of PINs,
-`secret`, `settings` and keys. The arrays the app receives on the Kotlin/Swift/Python/Dart side are its own copies,
-which the app wipes when done (`docs/INTEGRATION.md` §2).
+```kotlin
+// Kotlin: create once, then unlock with whatever PIN the user types
+val vault = Vault.withFile(File(dir, "c7").path, VaultConfig(deviceSecret = DeviceSecret.get(context)))
+if (!vault.isInitialized()) vault.create(CreateConfig(KdfConfig()), realPin, Profile(seed, settingsJson))
 
-Dart bindings are generated by [uniffi-dart](https://github.com/Uniffi-Dart/uniffi-dart) (MIT, "experimental"). It
-targets one uniffi-rs release, so `duress-ffi` is pinned to UniFFI `=0.31.2`; upgrade both together.
+val session = try { vault.unlock(pin) } catch (e: DuressException.InvalidPin) { null }
+if (session == null) showWrongPin() else showWallet(session.profile())   // real or decoy: shown the same way
+```
 
-## Short example
+<details>
+<summary>Swift, Dart and Rust</summary>
+
+```swift
+// Swift
+let vault = try Vault.withFile(path: path, config: VaultConfig(deviceSecret: try DeviceSecret.get()))
+if try !vault.isInitialized() {
+    _ = try vault.create(config: CreateConfig(kdf: KdfConfig()), primaryPin: realPin,
+                         profile: Profile(secret: seed, settings: settingsJson))
+}
+do {
+    showWallet(try vault.unlock(pin: pin).profile())
+} catch DuressError.InvalidPin {
+    showWrongPin()
+}
+```
+
+```dart
+// Dart: vault calls run Argon2id, so keep them off the UI isolate
+final profile = await Isolate.run(() {
+  final vault = Vault.withFile(path: path, config: VaultConfig(deviceSecret: secret));
+  try {
+    return vault.unlock(pin: pin).profile();
+  } on InvalidPinDuressException {
+    return null;
+  }
+});
+```
 
 ```rust
+// Rust
 use duress_core::{CreateOptions, FileStorage, Profile, Vault, VaultOptions};
 
-let vault = Vault::new(FileStorage::new("files/c7"), VaultOptions {
-    device_secret: Some(secret_from_keystore()), // R13: hardware-backed device secret
+let vault = Vault::new(FileStorage::new("files/s/c7"), VaultOptions {
+    device_secret: Some(secret_from_keystore()),
     ..Default::default()
 });
 let mut admin = vault.create(CreateOptions::default(), b"482915", Profile::new(real_seed, settings))?;
 let decoy = admin.add_decoy(b"135791", Profile::new(decoy_seed, decoy_settings))?;
 admin.add_panic(b"246802", decoy, &[])?;
 
-let session = vault.unlock(pin)?; // the session does not reveal which profile is open
+let session = vault.unlock(pin)?; // does not reveal which profile is open
 ```
 
-PINs must have at least 6 digits (SPEC §10.2). A decoy can be derived from the main seed with BIP-85
-(`duress_core::bip85`); the indexes are compatible with Coldcard.
+</details>
 
-## Development
+Add decoys and panic PINs from a management session opened with the real PIN:
 
-Rust 1.89 or newer. CI (`.github/workflows`) runs everything below, plus the Android emulator and iOS simulator tests.
+```kotlin
+val admin = vault.openAdmin(realPin)
+val decoyId = admin.addDecoy(decoyPin, Profile(decoySeed, decoySettingsJson))
+admin.addPanic(panicPin, decoyId, alsoWipe = emptyList())   // only after a backup warning
+```
+
+PINs have at least six digits. **Next:** the [getting-started guide](docs/GETTING-STARTED.md) walks through install,
+the device secret, unlocking, settings, SDK databases and management in all three mobile languages.
+
+## Check your integration
+
+Most leaks in existing wallets were **outside** the encrypted store: a settings flag, a file name, a screen that
+differs, a keyboard that learns the PIN. So the library ships an integration checker that gives one pass/fail
+verdict:
+
+| Part | Where it runs | What it catches |
+| --- | --- | --- |
+| [Static scan](tools/duress-check/README.md) | The wallet's source tree | Profile flags in preferences, revealing file and key names, logs, clipboard, OS backups, PIN fields that learn |
+| PIN scenario | The app on a device (Dart, Kotlin) | Real, duress, wrong and panic PINs through the app's own flow; after a panic the real PIN looks wrong; nothing outside the vault depends on the open profile |
+| Timing check | The app on a device (Dart, Kotlin) | Unlock time, from tap to screen, that gives the outcome away |
 
 ```bash
-cargo test
+python3 tools/duress-check/duress_check.py --all --device-report device.log path/to/wallet
 ```
 
-```bash
-scripts/gen-bindings.sh && python3 tests/python/test_bindings.py
-```
+The Flutter demo passes all three in CI on Android and iOS. Integrating with a coding agent? Point it at
+[docs/AGENTS.md](docs/AGENTS.md): rules, the decisions to ask you about, a plan and a definition of done.
 
-```bash
-cd dart/duress && dart pub get && dart test
-```
+## What it protects against, and what it does not
 
-Independent Python reader against the test vectors, and file compatibility in both directions:
+| ✅ Protects against | ❌ Does not protect against |
+| --- | --- |
+| Someone who forces you to unlock the phone and the wallet | A forensic lab with long access to a seized phone |
+| Someone who copies the app's files and inspects them | Spyware or malware already running on the phone |
+| Someone who measures how long an unlock takes | An attacker who already knows your real balance or xpub |
+| Brute force of a copied vault file (with the device secret) | Losing the phone *and* the seed backup |
 
-```bash
-python3 -I reference/python/check_vectors.py
-```
+> [!TIP]
+> **Turn your phone off before a border or a checkpoint.** Until it is unlocked again, every app's data stays
+> encrypted by the screen lock. It costs nothing and helps more than any app can.
 
-```bash
-python3 tests/python/test_interop.py
-```
+The threat model in full: [SPEC.md, Appendix A](docs/SPEC.md#appendix-a-threat-model-and-requirements).
 
-Test-vector checks, including byte-for-byte regeneration:
+## Documentation
 
-```bash
-cargo test -p duress-core --features insecure-test-rng
-```
+| I want to… | Read |
+| --- | --- |
+| Add duress PINs to my wallet | [Getting started](docs/GETTING-STARTED.md) → [Integration checklist](docs/INTEGRATION.md) |
+| Integrate into an existing native Android wallet | [Android step by step](docs/ANDROID.md) |
+| Let a coding agent do the integration | [Instructions for agents](docs/AGENTS.md) |
+| Look up a call or an error | [API reference](docs/API.md) |
+| Review the cryptography and the file format | [Specification](docs/SPEC.md) · [test vectors](test-vectors/v1) |
+| Build, test or contribute | [Development](docs/DEVELOPMENT.md) |
+| Know what comes next | [Roadmap](docs/ROADMAP.md) |
+| Report a vulnerability | [Security policy](SECURITY.md) |
 
-```bash
-cargo run -p duress-core --example gen_vectors --features insecure-test-rng
-```
+## Status
 
-Besides the regular tests there are:
-- `tests/model.rs` — a model-based property test: random sequences of management actions and unlocks are checked
-  against a reference model (the real profile disappears only after a panic PIN; panic wipes exactly its targets);
-- property tests of slot and header parsing on random and corrupted data (`src/format.rs`);
-- `cargo-fuzz` targets in `fuzz/` (nightly): the slot decoder, the header parser, and crafted vault files followed
-  by unlocks and management calls.
+| | |
+| --- | --- |
+| **Version** | [`v0.1.0-alpha.5`](https://github.com/dsidxavekko/duress-vault/releases) (pre-release) |
+| **Specification** | v0.1 draft · test vectors checked by an independent Python reader written from the spec alone |
+| **Testing** | Unit, model-based and property tests · continuous fuzzing · statistical timing test · CI on every commit |
+| **Devices** | Pixel 10 Pro, Redmi Note 11, Redmi Note 12, Nothing Phone 2a Plus; iOS on the simulator (no physical iPhone yet) |
+| **Reviews** | One external code review and two internal security reviews, all findings fixed · external audit planned |
+| **In wallets** | First integration into a native Android wallet; wallet partners wanted |
 
-Android, iOS and the Flutter demo: see [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md#how-to-run-everything).
+## Contributing
+
+Issues and pull requests are welcome, and so is feedback from wallet teams, especially on where decoy management
+should live in the UI ([open question](docs/GETTING-STARTED.md#5-things-that-are-easy-to-get-wrong)). Build and
+test instructions and the repository layout: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md). Security issues go through
+[private reporting](SECURITY.md), never a public issue.
 
 ## License
 
-At your option: [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE).
+At your option, [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE).

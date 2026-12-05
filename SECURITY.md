@@ -5,8 +5,11 @@ funds. Please report vulnerabilities privately and give us time to fix them befo
 
 ## Status
 
-The library and its specification (`docs/SPEC.md`, v0.1 draft) have **not been audited**. No release is
-recommended for protecting real funds yet. Reports against the current `main` branch are welcome.
+> [!WARNING]
+> The library and its specification (`docs/SPEC.md`, v0.1 draft) have **not been audited**. No release is
+> recommended for protecting real funds yet.
+
+Reports against the current `main` branch are welcome.
 
 | Version | Supported |
 | --- | --- |
@@ -18,7 +21,8 @@ recommended for protecting real funds yet. Reports against the current `main` br
 Use GitHub's private vulnerability reporting: open the repository's **Security** tab and choose **Report a
 vulnerability**. Only the maintainer sees the report.
 
-Please do not open a public issue, pull request or discussion for a vulnerability.
+> [!CAUTION]
+> Please do not open a public issue, pull request or discussion for a vulnerability.
 
 A useful report says:
 

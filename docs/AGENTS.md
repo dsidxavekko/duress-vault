@@ -1,5 +1,8 @@
 # Instructions for coding agents: integrating duress-vault into a wallet
 
+> **For:** AI coding agents, and the people who hand them the task. **You get:** rules, the decisions to ask the
+> human about, a plan and a definition of done.
+
 This file is for an AI coding assistant (Claude Code, Codex, Cursor and others) that a wallet team asks to
 integrate duress-vault. A human can hand it over as is: "Integrate duress-vault into this wallet. Follow
 https://github.com/dsidxavekko/duress-vault/blob/main/docs/AGENTS.md". To use it as a Claude Code skill, copy it into

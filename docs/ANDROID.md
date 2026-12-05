@@ -1,10 +1,17 @@
 # Integrating into an existing native Android wallet — step by step
 
-[GETTING-STARTED.md](GETTING-STARTED.md) shows the calls. This guide is the order of work for a Kotlin wallet that
-already has a PIN, a seed store and maybe its own decoy, written from the first integration into a real app
-(Gallium, a native Android wallet with a decoy wallet of its own). Each step ends with what to check before the next.
+> **For:** teams with a native Kotlin wallet that already has a PIN, a seed store and maybe its own decoy.
+> **You get:** the order of work, with a check at the end of every step.
 
-For coding agents the same plan, with rules and stop points, is in [AGENTS.md](AGENTS.md).
+Written from the first integration into a real app (Gallium, a native Android wallet with a decoy wallet of its
+own). [GETTING-STARTED.md](GETTING-STARTED.md) shows the calls; for coding agents the same plan, with rules and stop
+points, is in [AGENTS.md](AGENTS.md).
+
+**Steps:** [0. Read the app](#0-before-you-write-code-read-the-app) · [1. Add the library](#1-add-the-library) ·
+[2. Device secret](#2-device-secret-and-vault-file) · [3. Slots](#3-decide-what-goes-into-each-slot) ·
+[4. PIN class](#4-replace-the-pin-class-keep-the-interface) · [5. Files outside](#5-per-wallet-files-outside-the-vault) ·
+[6. Biometrics](#6-biometrics) · [7. UI](#7-what-changes-in-the-ui) · [8. Signing](#8-signing) ·
+[9. Existing users](#9-existing-users) · [10. Tests](#10-tests-and-checks)
 
 ## 0. Before you write code: read the app
 
