@@ -1,7 +1,8 @@
 //! UniFFI bindings for `duress-core`.
 //!
-//! Byte arrays that cross the FFI boundary (`secret`, `settings`, keys) are plain copies on the foreign
-//! side and are **not** zeroized there. Keep them in memory as briefly as the platform allows.
+//! Every heap block on the Rust side is zeroed before it is freed ([`wipe_alloc`]), which covers the copies UniFFI
+//! makes of PINs, `secret`, `settings` and keys. The byte arrays the foreign side receives are its own copies and
+//! are **not** zeroed by the library: wipe them in the app when done (`docs/INTEGRATION.md`).
 
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -10,6 +11,11 @@ use duress_core as core;
 use duress_core::{PinTarget, ProfileId};
 
 uniffi::setup_scaffolding!();
+
+pub mod wipe_alloc;
+
+#[global_allocator]
+static ALLOC: wipe_alloc::WipeOnFree<std::alloc::System> = wipe_alloc::WipeOnFree(std::alloc::System);
 
 // ---------------------------------------------------------------- errors
 

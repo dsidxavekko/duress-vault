@@ -51,7 +51,7 @@ What `unlock` returns. The same type for the real profile and for decoys.
 
 | Method | Returns | Notes |
 | --- | --- | --- |
-| `profile()` | `Profile` | `secret` and `settings` of the open profile (copies, not zeroised). |
+| `profile()` | `Profile` | `secret` and `settings` of the open profile. A copy the app owns: wipe it when done (INTEGRATION.md §2). |
 | `save(profile)` | — | Replaces this profile's secret and settings. Writes only this profile's slot. |
 | `setSettings(settings)` | — | Replaces only the settings. |
 | `blobName(logical)` | `String` | Neutral, per-profile file name for an SDK file, e.g. `blobName("bdk.sqlite")` → 32 hex characters. |

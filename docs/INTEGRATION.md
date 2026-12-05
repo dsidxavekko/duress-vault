@@ -84,6 +84,22 @@ app's own: no "first opened" date, no "last seen" time, no cache warmed up on th
 that follow a person's action come later, and go into `settings` where they can (above). The PIN scenario checks this
 ("app state does not depend on the open profile").
 
+**Wipe the bytes the library hands back.** On the Rust side every heap block is zeroed before it is freed, which
+covers the library's own copies of PINs, `secret`, `settings` and keys (`duress-ffi`'s
+`wipe_alloc`). The arrays your code receives or passes in are copies the platform owns, and only the app can clear
+them. Hold them as briefly as possible and overwrite them when done:
+
+| Platform | Type | How to wipe | What it cannot reach |
+| --- | --- | --- | --- |
+| Kotlin | `ByteArray` | `bytes.fill(0)` | Copies the garbage collector made when it moved the array; `String`s built from the bytes |
+| Swift | `Data` | `data.resetBytes(in: 0..<data.count)` on the only reference | Copies made by copy-on-write when the `Data` was shared; `String`s |
+| Dart | `Uint8List` | `bytes.fillRange(0, bytes.length, 0)` | Copies the garbage collector made; `String`s |
+| Python | `bytes` | Cannot be wiped (immutable) | Use the Python bindings for tools and tests, not to hold real keys |
+
+Keep PINs and seeds as byte arrays, not strings: strings cannot be wiped on any of these platforms. This narrows what
+a memory dump of a running app finds; it does not protect against an attacker who can read the app's memory while a
+profile is open (A5, out of scope).
+
 ## 3. UI behaviour (R14)
 
 - **The same UI for every profile.** A decoy is a complete wallet with its own settings, history and addresses. The
