@@ -24,6 +24,11 @@ pub enum Op {
         opens: usize,
         also_wipe: &'static [usize],
     },
+    /// Replaces the plaintext of the slot `pin` opens with `plaintext_prefix` and zero padding (a malformed slot).
+    TamperSlot {
+        pin: &'static str,
+        plaintext_prefix: &'static [u8],
+    },
 }
 
 pub struct Scenario {
@@ -97,6 +102,23 @@ pub fn scenarios() -> Vec<Scenario> {
             ],
             unlocks: vec!["1", "2", "1379", "3", "482915", "1379"],
         },
+        Scenario {
+            name: "05-malformed-panic",
+            description: "The panic slot decrypts but its plaintext is malformed (kind 3, body_len = 0xFFFFFFFF). \
+                          Entering the panic PIN returns corrupt and still wipes every other slot (fail safe), so \
+                          the real and decoy PINs no longer work.",
+            seed: [5; 32],
+            device_secret: None,
+            kdf: KDF,
+            max_attempts: 0,
+            setup: vec![
+                Op::Create { pin: "482915", secret: b"real", settings: b"" },
+                Op::AddDecoy { pin: "1379", secret: b"decoy", settings: b"" },
+                Op::AddPanic { pin: "0000", opens: 1, also_wipe: &[] },
+                Op::TamperSlot { pin: "0000", plaintext_prefix: &[3, 0xff, 0xff, 0xff, 0xff] },
+            ],
+            unlocks: vec!["1379", "0000", "482915", "1379", "0000"],
+        },
     ]
 }
 
@@ -133,6 +155,14 @@ pub fn run(s: &Scenario) -> Value {
                     ids.push(Some(a.add_panic(pin.as_bytes(), ids[*opens].unwrap(), &wipe).unwrap()));
                     setup.push(
                         json!({"op": "add_panic", "pin": pin, "opens_step": opens, "also_wipe_steps": also_wipe}),
+                    );
+                }
+                Op::TamperSlot { pin, plaintext_prefix } => {
+                    admin = None;
+                    let file = st.snapshot().unwrap();
+                    st.replace(Some(testing::tamper_slot(&file, s.device_secret, pin.as_bytes(), plaintext_prefix)));
+                    setup.push(
+                        json!({"op": "tamper_slot", "pin": pin, "plaintext_prefix": hex::encode(plaintext_prefix)}),
                     );
                 }
             }

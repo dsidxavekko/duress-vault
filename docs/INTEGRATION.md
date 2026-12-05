@@ -27,15 +27,29 @@ secret must be 32 bytes, stable across launches and unavailable outside the devi
 val alias = "c7"  // neutral name: no "duress"/"decoy"
 val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
 if (!ks.containsAlias(alias)) {
-    KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_HMAC_SHA256, "AndroidKeyStore").apply {
-        init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN)
-            .setIsStrongBoxBacked(hasStrongBox)   // if the device supports it
-            .build())
-    }.generateKey()
+    fun spec(strongBox: Boolean) = KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN)
+        .setKeySize(256)
+        .apply { if (strongBox && Build.VERSION.SDK_INT >= 28) setIsStrongBoxBacked(true) }
+        .build()   // no setUserAuthenticationRequired: see below
+    val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_HMAC_SHA256, "AndroidKeyStore")
+    try {
+        gen.init(spec(strongBox = true)); gen.generateKey()
+    } catch (e: ProviderException) {   // StrongBoxUnavailableException, or a StrongBox without HMAC-SHA256
+        gen.init(spec(strongBox = false)); gen.generateKey()
+    }
 }
 val mac = Mac.getInstance("HmacSHA256").apply { init(ks.getKey(alias, null)) }
 val deviceSecret = mac.doFinal("duress/v1/device-secret".toByteArray())  // 32 bytes
 ```
+
+Losing this key loses **every** profile at once: `load` returns `Corrupt` for every PIN (documented, not silent,
+but the user must restore from the seed backup). So:
+
+- Do not call `setUserAuthenticationRequired(true)`. Such a key is invalidated when the user removes the screen lock
+  or (with the default `setInvalidatedByBiometricEnrollment(true)`) enrols a new fingerprint, and the vault cannot
+  be opened any more. The PIN already gates the vault.
+- Never delete the alias on an error. A `KeyPermanentlyInvalidatedException` or `UnrecoverableKeyException` means
+  the vault is lost on this device: show the restore flow, do not create a new key over the old file.
 
 **iOS.** A P-256 key in the Secure Enclave; the secret is ECDH with a fixed application public key, then HKDF:
 

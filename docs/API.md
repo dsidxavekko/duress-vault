@@ -82,14 +82,14 @@ opaque.
 | `updateDecoy(id, profile)` | — | Keeps the decoy's `storageKey`, so its SDK files stay valid. |
 | `remove(id)` | — | Removes a decoy or panic PIN and wipes its slot. `InUse` while a panic PIN still opens that decoy. |
 | `changePrimaryPin(newPin)` | — | |
-| `changeProfilePin(id, newPin)` | — | Panic PINs that open this decoy keep working. |
+| `changeProfilePin(id, newPin)` | — | `id` may be a decoy or a panic PIN. For a decoy: panic PINs that open it keep working. For a panic PIN: only its PIN changes; it still opens the same decoy and wipes the same profiles. `PinInUse` if `newPin` opens another profile. |
 | `setMaxAttempts(n)` | — | `0` disables auto-wipe. |
 
 ## Free functions
 
 | Function | Returns | Notes |
 | --- | --- | --- |
-| `bip85MnemonicFromSeed(seed, words, index)` | `String` | BIP-85 BIP-39 child (12, 18 or 24 words) of a 64-byte BIP-39 seed. |
+| `bip85MnemonicFromSeed(seed, words, index)` | `String` | BIP-85 BIP-39 child (12, 18 or 24 words) of a 64-byte BIP-39 seed; `InvalidArgument` for any other length. |
 | `coldcardDecoyIndex(words, n)` | index | Coldcard-compatible decoy index, `n` = 1…3 (1001–1003 for 24 words, 2001–2003 for 12). |
 | `vaultFileLen()` | `16637` | Size of every vault file of this format version. |
 | `maxProfileDataLen()` | `3948` | Limit for `secret` + `settings`. |
@@ -102,7 +102,9 @@ opaque.
 | `store(bytes)` | Replace the bytes **atomically**: a reader sees the old or the new content, never a mix. |
 
 Throw `StorageError.Failed` on I/O errors. If more than one process can reach the storage, serialise writers
-yourself, or use `Vault.withFile`.
+yourself, or use `Vault.withFile`. Never return an older version than the last one stored (no restore from
+snapshots, backups or a write-ahead log): the failed-attempt counter lives in these bytes, and rolling them back
+undoes counted attempts.
 
 ## Errors
 
@@ -111,7 +113,7 @@ yourself, or use `Vault.withFile`.
 | `InvalidPin` | Wrong PIN; also `openAdmin` with a decoy or panic PIN (after behaving like `unlock`). | Show one generic "Wrong PIN". Never explain why. |
 | `NotInitialized` | No vault file yet. | Run first-launch setup. |
 | `AlreadyInitialized` | `create` on an existing vault. | Open it instead. |
-| `Corrupt` | The file is damaged, or was sealed with another device secret (app reinstalled, key lost, file copied from another phone). | Treat the vault as lost on this device: offer restore from the seed backup. Do not delete the file automatically. |
+| `Corrupt` | The file is damaged, or was sealed with another device secret (app reinstalled, key lost, file copied from another phone). A panic PIN whose own slot is damaged also returns `Corrupt`, after wiping every other profile. | Treat the vault as lost on this device: offer restore from the seed backup. Do not delete the file automatically. |
 | `ProfileTooLarge` | `secret` + `settings` above the limit. | Move bulky data into SDK files (`blobName`/`blobKey`). |
 | `PinInUse` | A new PIN already opens another profile. | Ask for another PIN (only reachable through `Admin`, i.e. with the real PIN). |
 | `NoFreeSlot` | Four slots already used. | Remove a decoy or panic PIN first. |

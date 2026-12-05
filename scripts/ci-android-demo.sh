@@ -25,7 +25,7 @@ for attempt in 1 2; do
     echo "::warning::demo e2e attempt $((attempt - 1)) failed, retrying"
     wait_for_device || echo "::warning::emulator did not come back after reconnecting"
   fi
-  timeout --kill-after=30 900 flutter test integration_test -d "$DEVICE" > device.log 2>&1
+  timeout --kill-after=30 900 flutter test integration_test -d "$DEVICE" --dart-define=DURESS_CHECK_RUN_ID="${DURESS_CHECK_RUN_ID:-}" > device.log 2>&1
   rc=$?
   cat device.log
   [ "$rc" -eq 124 ] && echo "::warning::demo e2e hung for 15 minutes, stopped it"

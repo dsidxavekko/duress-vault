@@ -26,11 +26,16 @@ const String reportLinePrefix = 'duress-check-report: ';
 /// Version of the JSON in report lines; `duress_check.py` refuses versions it does not know.
 const int reportFormat = 1;
 
-/// `prefix + JSON` on one line. [json] gets `format` (and `device` when given) added in front.
+/// Identifies the test run, from `--dart-define=DURESS_CHECK_RUN_ID=<id>`; empty when not given. Report lines
+/// carry it, and `duress_check.py --run-id <id>` fails any line from another run, so an old log cannot be reused.
+const String reportRunId = String.fromEnvironment('DURESS_CHECK_RUN_ID');
+
+/// `prefix + JSON` on one line. [json] gets `format` (and `device` and `run_id` when set) added in front.
 String encodeReportLine(Map<String, Object?> json, {String? device}) =>
     reportLinePrefix +
     jsonEncode({
       'format': reportFormat,
       ...json,
       if (device != null) 'device': device,
+      if (reportRunId.isNotEmpty) 'run_id': reportRunId,
     });

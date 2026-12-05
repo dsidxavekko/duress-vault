@@ -66,6 +66,14 @@ impl FileStorage {
     }
 }
 
+/// New files are readable by their owner only (`0o600` on Unix). On Android and iOS the app sandbox already does
+/// this; on a desktop the default umask would leave them readable by other users.
+fn private(o: &mut OpenOptions) -> &mut OpenOptions {
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(o, 0o600);
+    o
+}
+
 impl Storage for FileStorage {
     fn load(&self) -> io::Result<Option<Vec<u8>>> {
         match fs::read(&self.path) {
@@ -78,7 +86,7 @@ impl Storage for FileStorage {
     fn store(&self, bytes: &[u8]) -> io::Result<()> {
         let tmp = self.tmp_path();
         {
-            let mut f = OpenOptions::new().write(true).create(true).truncate(true).open(&tmp)?;
+            let mut f = private(OpenOptions::new().write(true).create(true).truncate(true)).open(&tmp)?;
             f.write_all(bytes)?;
             f.sync_all()?;
         }
@@ -94,7 +102,8 @@ impl Storage for FileStorage {
     /// `flock` on Unix, `LockFileEx` on Windows, on `<name>.lock`. Advisory: it excludes other users of this
     /// library (any process, any `Vault` instance), not arbitrary programs.
     fn lock(&self) -> io::Result<StorageLock> {
-        let f = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(self.lock_path())?;
+        let f =
+            private(OpenOptions::new().read(true).write(true).create(true).truncate(false)).open(self.lock_path())?;
         f.lock()?;
         Ok(StorageLock { _file: Some(f) })
     }

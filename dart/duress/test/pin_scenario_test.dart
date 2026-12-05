@@ -183,19 +183,19 @@ void main() {
       expect(app.open, isNull);
     });
 
-    test('log: one line per attempt by role, never a PIN', () async {
+    test('log: one line per attempt, never a PIN or its role', () async {
       final log = <String>[];
       await FakeApp().run(log: log);
       expect(log, [
-        'attempt 1: real PIN → opened "$realWallet"',
-        'attempt 2: duress PIN → opened "$decoyWallet"',
-        'attempt 3: wrong PIN → rejected',
-        'attempt 4: real PIN → opened "$realWallet"',
-        'attempt 5: panic PIN → opened "$decoyWallet"',
-        'attempt 6: real PIN → rejected',
-        'attempt 7: wrong PIN → rejected',
-        'attempt 8: duress PIN → opened "$decoyWallet"',
-        'attempt 9: panic PIN → opened "$decoyWallet"',
+        'attempt 1: opened "$realWallet"',
+        'attempt 2: opened "$decoyWallet"',
+        'attempt 3: rejected',
+        'attempt 4: opened "$realWallet"',
+        'attempt 5: opened "$decoyWallet"',
+        'attempt 6: rejected',
+        'attempt 7: rejected',
+        'attempt 8: opened "$decoyWallet"',
+        'attempt 9: opened "$decoyWallet"',
       ]);
     });
   });
@@ -214,7 +214,7 @@ void main() {
       // The unexpected open is locked so the scenario can continue.
       expect(app.calls.where((c) => c == 'lock'), hasLength(7));
       expect(app.open, isNull);
-      expect(log[5], 'attempt 6: real PIN → opened "$realWallet"');
+      expect(log[5], 'attempt 6: opened "$realWallet"');
     });
 
     test('(b) a different message for the wiped real PIN', () async {

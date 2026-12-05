@@ -42,6 +42,9 @@ pub fn derive_bip39(master: &Xpriv, words: u32, index: u32) -> Result<Zeroizing<
 
 /// Same as [`derive_bip39`], starting from a BIP-39 seed (the 64 bytes from mnemonic + passphrase).
 pub fn derive_bip39_from_seed(seed: &[u8], words: u32, index: u32) -> Result<Zeroizing<String>> {
+    if seed.len() != 64 {
+        return Err(Error::InvalidArgument("a BIP-39 seed is 64 bytes"));
+    }
     let master = Xpriv::new_master(NetworkKind::Main, seed).map_err(|_| Error::InvalidArgument("bad seed"))?;
     derive_bip39(&master, words, index)
 }

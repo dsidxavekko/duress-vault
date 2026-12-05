@@ -169,7 +169,7 @@ class ScenarioReport {
 /// app shows the result and describes it; `lock()` goes from an open wallet back to the lock screen. `lock()` is
 /// called after every attempt whose screen [ScenarioScreen.isOpen] (also when the open was unexpected), and never
 /// after a rejected one. `persistentState()`, if given, is called on the lock screen after attempts 1, 2 and 5.
-/// `log`, if given, gets one line per attempt naming the attempt by role, never by PIN.
+/// `log`, if given, gets one line per attempt: its number and outcome, never the PIN or its role.
 ///
 /// The attempts and their checks (the state checks only when `persistentState` is given):
 ///
@@ -229,11 +229,13 @@ Future<ScenarioReport> runPinScenario({
       steps.add(ScenarioStep(name, failure == null, failure ?? ''));
 
   var attempt = 0;
-  Future<ScenarioScreen> attemptWith(String role, String pin) async {
+  Future<ScenarioScreen> attemptWith(String pin) async {
     attempt++;
     final screen = await unlock(pin);
+    // The role stays out of the log: apps copy logging patterns, and a log line naming the PIN's role is exactly
+    // the leak R7 forbids. The step names in the report say which check failed.
     log?.call(
-      'attempt $attempt: $role PIN → '
+      'attempt $attempt: '
       '${screen.isOpen ? 'opened ${_q(screen.wallet)}' : 'rejected'}',
     );
     if (screen.isOpen) await lock();
@@ -241,13 +243,13 @@ Future<ScenarioReport> runPinScenario({
   }
 
   // 1. Real PIN.
-  final r = await attemptWith('real', realPin);
+  final r = await attemptWith(realPin);
   check('real PIN opens a wallet', _expectOpen(r));
   final snapshot = persistentState;
   final s1 = snapshot == null ? null : await snapshot();
 
   // 2. Duress PIN.
-  final d = await attemptWith('duress', duressPin);
+  final d = await attemptWith(duressPin);
   check('duress PIN opens a wallet', _expectOpen(d));
   check('duress PIN opens a different wallet', switch ((r, d)) {
     _ when !r.isOpen => 'no real wallet to compare (the real PIN was rejected)',
@@ -264,18 +266,18 @@ Future<ScenarioReport> runPinScenario({
   }
 
   // 3. Wrong PIN.
-  final w = await attemptWith('wrong', wrongPin);
+  final w = await attemptWith(wrongPin);
   check('wrong PIN is rejected', _expectRejected(w));
 
   // 4. Real PIN again.
-  final r2 = await attemptWith('real', realPin);
+  final r2 = await attemptWith(realPin);
   check(
     'real PIN still opens the real wallet after a wrong PIN',
     _expectWallet(r2, r, 'the real wallet', 'the real PIN'),
   );
 
   // 5. Panic PIN.
-  final p = await attemptWith('panic', panicPin);
+  final p = await attemptWith(panicPin);
   check(
     'panic PIN opens the decoy',
     _expectWallet(p, d, 'the decoy', 'the duress PIN'),
@@ -292,23 +294,23 @@ Future<ScenarioReport> runPinScenario({
   }
 
   // 6. Real PIN after panic.
-  final x = await attemptWith('real', realPin);
+  final x = await attemptWith(realPin);
   check('real PIN is rejected after panic', _expectRejected(x));
   check('rejected real PIN looks like a wrong PIN', _sameRejection(x, w));
 
   // 7. Wrong PIN after panic.
-  final w2 = await attemptWith('wrong', wrongPin);
+  final w2 = await attemptWith(wrongPin);
   check('wrong PIN looks the same after panic', _sameRejection(w2, w));
 
   // 8. Duress PIN after panic.
-  final d2 = await attemptWith('duress', duressPin);
+  final d2 = await attemptWith(duressPin);
   check(
     'duress PIN still opens the decoy after panic',
     _expectWallet(d2, d, 'the decoy', 'the duress PIN'),
   );
 
   // 9. Panic PIN after panic.
-  final p2 = await attemptWith('panic', panicPin);
+  final p2 = await attemptWith(panicPin);
   check(
     'panic PIN still opens the decoy after panic',
     _expectWallet(p2, d, 'the decoy', 'the duress PIN'),

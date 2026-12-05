@@ -86,7 +86,9 @@ argument error when creating) parameters outside `1 ≤ t ≤ 64`, `1 ≤ p ≤ 
 upper bounds stop a planted file from making the application allocate gigabytes or compute for hours: without
 `D` the outer key is public and anyone can craft such a file. Low values are for tests only.
 
-The PIN is not stored anywhere; the only "verifier" is that a slot decrypts under `SK`.
+The PIN is not stored in any reversible form; the only "verifier" is that a slot decrypts under `SK` (R3). Management
+calls that take a new PIN (§5, `open_admin`) refuse one that already opens any slot, so whoever holds the real PIN
+can test whether a given PIN is in use. This needs the real PIN and reveals nothing to anyone else.
 
 ## 5. Unlocking
 
@@ -108,8 +110,13 @@ vault file itself is replaced by rename on every write.
    - `Panic` → `failed_attempts −= 1`; overwrite every slot in `wipe` except the panic slot `i` itself and
      `decoy_index` with random bytes; open `decoy_index` with `decoy_SK`. If the decoy does not decrypt or is not of
      kind `Decoy` → write the file (the wipe is kept) and return `Corrupt`.
+   - The plaintext is rejected by §3.1 → if its `kind` byte is `Panic` (3), its `wipe` list cannot be trusted:
+     overwrite **every** slot except `i` with random bytes, write the file and return `Corrupt` (a panic PIN must
+     fail safe, never fail open). Any other kind → return `Corrupt` without a further write. In both cases the
+     attempt stays counted.
    - Re-encrypt the opened slot with a fresh nonce (R6).
-7. Write the file in **one** atomic write — the same I/O pattern for duress and panic (R9, R11, R12).
+7. Write the file in **one** atomic write — the same I/O pattern for duress and panic (R9, R11, R12). Every outcome
+   that writes after step 2 writes exactly once.
 8. Wait until `min_unlock_duration` (default 750 ms) has passed since the attempt started — for success and failure
    alike (R11).
 9. Return a session. The session **does not reveal** which slot kind was opened (R7).
@@ -145,6 +152,12 @@ the same number of files for every profile and a random write order (R12).
 - An attacker running code in the application's context (A5) or holding `D` sees the counter and can compare
   snapshots.
 - Counter: `Primary` resets it to 0, a decoy does not. Only someone holding `D` can see this.
+- Without `D` the outer key is public, so anyone who can **write** the vault file can also change `failed_attempts`
+  and `max_attempts`: reset the counter (auto-wipe never triggers) or set it near the limit (the next wrong PIN
+  wipes the vault). Slots stay protected by the PIN. With `D` the header cannot be changed without `D`.
+- Restoring an older copy of the file (from a backup, or storage that keeps snapshots or a write-ahead log) rolls the
+  counter back as well. R4 holds only if the storage never goes back to an older version; an application that
+  provides its own storage must guarantee this.
 - PIN length is not hidden by the library — the UI must require manual confirmation (R14).
 - `SLOT_COUNT = 4` limits a vault to 1 real profile + up to 3 decoys/panic PINs.
 
@@ -199,7 +212,8 @@ change. Slot kind `4` is reserved in case a wipe-only kind is needed in v2.
 
 `test-vectors/v1/*.json` — ready vault files (`file`, hex) with their parameters (`device_secret`, `kdf`,
 `max_attempts`), a description of the setup (`setup`) and a sequence of attempts `unlocks` with the expected result
-of each (`ok` + `secret`/`settings`, `invalid_pin` or `corrupt`). The attempts run in order against the same file,
+of each (`ok` + `secret`/`settings`, `invalid_pin` or `corrupt`; `05-malformed-panic` covers `corrupt` and the
+fail-safe wipe of §5 step 6). The attempts run in order against the same file,
 because each one changes it (counter, panic). Another implementation conforms to the format if it passes all
 `unlocks`.
 

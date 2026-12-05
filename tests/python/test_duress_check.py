@@ -85,6 +85,7 @@ Future<void> open(String pin, Uint8List secret) async {
     debugPrint('unlock failed: $e');
   }
   Clipboard.setData(ClipboardData(text: address));
+  Clipboard.setData(ClipboardData(text: 'Copied: the key is safe'));
 }
 
 Widget pinField(TextEditingController c) => TextField(
@@ -192,6 +193,38 @@ Widget pinput() => Pinput(length: 6, onCompleted: (pin) => unlock(pin));
             ("storage-key", "leaks.dart", 2),
             ("storage-key", "leaks.dart", 3),
             ("storage-key", "leaks.dart", 12),
+        ])
+
+    def test_clipboard_and_log_forms(self):
+        app = good_app()
+        app["lib/more.dart"] = """\
+void f(Wallet wallet, Uint8List keyBytes, List<String> words) {
+  Clipboard.setData(ClipboardData(text: '${stringify(secret)}'));
+  Clipboard.setData(ClipboardData(text: keyBytes));
+  Clipboard.setData(ClipboardData(text: words.join(' ')));
+  final m = wallet.mnemonic;
+  final copy = m;
+  Clipboard.setData(ClipboardData(text: copy));
+  Clipboard.setData(ClipboardData(text: wallet.receiveAddress));
+  debugPrintSynchronously('decoy opened');
+  log?.call('panic used');
+  onLog?.call('decoy opened');
+}
+"""
+        app["android/app/src/main/kotlin/w/More.kt"] = """\
+fun g() {
+    Timber.tag("x").w("decoy opened")
+    val mac = Mac.getInstance("HmacSHA256").apply { init(ks.getKey(alias, null)) }
+}
+"""
+        self.assertEqual(rules(scan(app)), [
+            ("clipboard-seed", "more.dart", 2),
+            ("clipboard-seed", "more.dart", 3),
+            ("clipboard-seed", "more.dart", 4),
+            ("clipboard-seed", "more.dart", 7),
+            ("log-leak", "More.kt", 2),
+            ("log-leak", "more.dart", 9),
+            ("log-leak", "more.dart", 10),
         ])
 
     def test_missing_suggestions_only_is_a_warning(self):
@@ -537,13 +570,35 @@ class DeviceReports(unittest.TestCase):
         self.assertEqual(self.parts(scenario_line(), timing_line(t=-1e9))[0], 1)
 
     def test_warnings_fail_with_strict(self):
-        lines = (scenario_line(state=False), timing_line(n=10, labels=("real", "duress", "wrong")))
+        lines = (scenario_line(), timing_line(n=10, labels=("real", "duress", "wrong")))
         code, out = self.run_all(*lines)
         self.assertEqual(code, 0, out)
-        self.assertIn("WARNING: no persistentState given", out)
         self.assertIn("WARNING: only 10 samples per outcome", out)
         self.assertIn("WARNING: outcomes not measured: panic", out)
         self.assertEqual(self.run_all(*lines, args=("--all", "--strict"))[0], 1)
+
+    def test_all_requires_persistent_state(self):
+        code, out = self.run_all(scenario_line(state=False), timing_line())
+        self.assertEqual(code, 1, out)
+        self.assertIn("FAIL: no persistentState given", out)
+        code, out = self.run_all(scenario_line(state=False), timing_line(), args=())
+        self.assertEqual(code, 0, out)
+        self.assertIn("WARNING: no persistentState given", out)
+
+    def test_run_id_binds_reports_to_the_run(self):
+        def with_id(line, run_id):
+            head, payload = line.split(dc.REPORT_PREFIX)
+            r = json.loads(payload)
+            r["run_id"] = run_id
+            return head + dc.REPORT_PREFIX + json.dumps(r)
+        good = (with_id(scenario_line(), "42-1"), with_id(timing_line(), "42-1"))
+        self.assertEqual(self.run_all(*good, args=("--all", "--run-id", "42-1"))[0], 0)
+        code, out = self.run_all(*good, args=("--all", "--run-id", "43-1"))
+        self.assertEqual(code, 1)
+        self.assertIn("report is from run '42-1', not '43-1'", out)
+        code, out = self.run_all(scenario_line(), timing_line(), args=("--all", "--run-id", "43-1"))
+        self.assertEqual(code, 1)
+        self.assertIn("report has no run_id", out)
 
     def test_unreadable_reports_are_usage_errors(self):
         bad = [

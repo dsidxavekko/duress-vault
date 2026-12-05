@@ -26,6 +26,8 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   FLUTTER_VERSION: "3.50.1" # keep in sync with docs/DEVELOPMENT.md "Development environment"
+  # Binds the demo's device report lines to this run (duress_check.py --run-id).
+  DURESS_CHECK_RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
 
 jobs:
   android:
@@ -77,7 +79,7 @@ jobs:
       # The integration checker's verdict over all three parts, as a wallet would run it: the static scan of the demo
       # and the report lines the PIN scenario and the timing test printed on the emulator.
       - name: Integration checker, all parts
-        run: python3 -I tools/duress-check/duress_check.py --strict --all --device-report demo/flutter/device.log demo/flutter
+        run: python3 -I tools/duress-check/duress_check.py --strict --all --run-id "$DURESS_CHECK_RUN_ID" --device-report demo/flutter/device.log demo/flutter
 
   # Intel runner: GitHub often cannot find a macOS arm64 runner, and a job that never starts fails the whole workflow.
   # Intel runners start reliably and also cover the x86_64 simulator build. Only the Swift tests run here: Flutter is

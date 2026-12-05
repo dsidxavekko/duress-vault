@@ -465,7 +465,9 @@ class WalletScreen extends StatelessWidget {
 }
 
 /// Shown when the vault file cannot be opened on this device, e.g. a file from another phone or from an older
-/// demo build without the device secret. Never shown for a wrong PIN.
+/// demo build without the device secret. Never shown for a wrong PIN. `Corrupt` says nothing about profiles: it
+/// comes from the file (or a damaged panic slot, after its wipe), so a separate screen for it is safe; never vary the
+/// wrong-PIN path by which PIN was typed.
 class UnreadableScreen extends StatelessWidget {
   final Future<void> Function() onReset;
   const UnreadableScreen({super.key, required this.onReset});

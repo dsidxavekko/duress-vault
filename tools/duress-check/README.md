@@ -29,7 +29,8 @@ python3 tools/duress-check/duress_check.py path/to/wallet
 | `--exclude GLOB` | Skip paths relative to the root, e.g. `--exclude 'packages/legacy/*'` (repeatable) |
 | `--include-tests` | Also scan test directories (`test`, `integration_test`, `androidTest`, `*Tests`, …), skipped by default |
 | `--device-report FILE` | Saved output of the app's integration tests, with the device parts' report lines; `-` reads stdin (repeatable). See below |
-| `--all` | Fail unless the static scan, the PIN scenario and the timing check all ran and passed |
+| `--all` | Fail unless the static scan, the PIN scenario (with `persistentState`) and the timing check all ran and passed |
+| `--run-id ID` | Fail any device report line whose `run_id` is not `ID` (see below) |
 | `--list-rules` | List the rules |
 
 Exit code: `0` pass, `1` the check failed (any error; any finding with `--strict`; with `--all`, a part that did not
@@ -52,8 +53,9 @@ debugPrint(report.toReportLine(device: Platform.operatingSystem));
 ```
 
 ```bash
-flutter test integration_test -d <device> 2>&1 | tee device.log
-python3 tools/duress-check/duress_check.py --all --device-report device.log path/to/wallet
+RUN_ID=$(date +%s)-$RANDOM
+flutter test integration_test -d <device> --dart-define=DURESS_CHECK_RUN_ID=$RUN_ID 2>&1 | tee device.log
+python3 tools/duress-check/duress_check.py --all --run-id $RUN_ID --device-report device.log path/to/wallet
 ```
 
 ```text
@@ -68,8 +70,12 @@ PASS: static scan, PIN scenario and unlock timing all passed. …
 A coding agent integrating the library does not report the integration as done until this passes with `--all`.
 The verdict is the checker's own, not the line's `result`:
 
-- **PIN scenario:** every check must pass, and every check of `runPinScenario` must be present except the two that
-  need `persistentState` (their absence is a warning: the app's files and settings were not compared).
+- **PIN scenario:** every check must pass, and every check of `runPinScenario` must be present. The two that need
+  `persistentState` (the app's files and settings outside the vault, compared between profiles and before/after the
+  panic) are required with `--all` and only a warning without it.
+- **Run id:** with `--run-id`, every report line must carry that `run_id` (`package:duress` adds it from
+  `--dart-define=DURESS_CHECK_RUN_ID`), so the log of an older run cannot be passed off as this one. The lines are
+  not signed: the check stops mistakes and stale logs, not someone who forges a log on purpose.
 - **Unlock timing:** every pair of outcomes must be compared and have `|t| < 4.5`, whatever threshold the report
   used. Fewer than 30 samples per outcome, or a missing real, duress, panic or wrong outcome, is a warning.
 - **Several runs** (devices, platforms) are all listed; any failing run fails the whole.
@@ -91,8 +97,8 @@ identifiers (`package:duress`, `…DuressException`, the `duress/v1/device-secre
 | `file-name` | error | File, directory or database names that name a profile (`File(…)`, `getDatabasePath(…)`, `appendingPathComponent(…)`, `"decoy.db"`, …) |
 | `per-profile-name` | error | File names, settings keys or Keystore/Keychain names built from a profile id (reveals how many profiles exist); use `session.blobName(…)` |
 | `keystore-alias` | error | Android Keystore aliases or Keychain service/account/label/tag that name a profile |
-| `log-leak` | error | Logs, crash reports and analytics (`print`, `Log.d`, `Timber`, `NSLog`, `logger.*`, `logEvent`, Crashlytics, Sentry, …) that name a profile |
-| `clipboard-seed` | error | A seed phrase, mnemonic or private key copied to the clipboard |
+| `log-leak` | error | Logs, crash reports and analytics (`print`, `debugPrint`, `debugPrintSynchronously`, `Log.d`, `Timber` (also `Timber.tag(…)`), `NSLog`, `logger.*`, `log?.call`, `logEvent`, Crashlytics, Sentry, …) that name a profile |
+| `clipboard-seed` | error | A seed phrase, mnemonic or private key copied to the clipboard: by name (`mnemonic`, `secret`, `words`, `keyBytes`, …, also inside string interpolation) or through a local variable assigned from one; values named as public (`address`, `xpub`, …) pass |
 | `device-secret` | error | `VaultConfig` without a device secret, or with `null`/`nil` |
 | `pin-keyboard` | error | Flutter `TextField`s for PINs or seeds (obscured, or named pin/password/seed/mnemonic) without `enableIMEPersonalizedLearning: false`; Android password `EditText`s without `flagNoPersonalizedLearning`. Only `enableSuggestions`/`autocorrect` missing is a warning |
 | `pin-auto-submit` | warning | `onCompleted:` handlers and `onChanged` that compare the input length: a PIN checked at a fixed length reveals which PIN is which |
@@ -121,6 +127,10 @@ reported.
 - Jetpack Compose text fields, SwiftUI `TextField`s, React Native `TextInput` keyboard options.
 - Notifications, network sync of several profiles, biometrics and PIN length policy (`docs/INTEGRATION.md` §3, §5).
 - Whether the files excluded from backup are actually the vault and SDK databases.
+- Data flow beyond one step inside a file: a file name or log message built in another function or file, a value
+  passed through fields or parameters, or a device secret cleared after construction
+  (`config.copyWith(deviceSecret: null)`). Names are judged by their words, so a secret held in a variable with a
+  neutral name is not seen.
 - Anything that happens at run time: that is what the PIN scenario and the timing check are for (above).
 
 Tests: `python3 tests/python/test_duress_check.py`.

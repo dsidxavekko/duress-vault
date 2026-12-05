@@ -286,6 +286,19 @@ fn change_pins() {
 }
 
 #[test]
+fn changing_a_panic_pin_keeps_what_it_wipes_and_opens() {
+    let (v, _, _) = setup();
+    let mut a = v.open_admin(PRIMARY).unwrap();
+    let panic = a.profiles().unwrap().into_iter().find(|i| i.kind == ProfileKind::Panic).unwrap().id;
+    a.change_pin(PinTarget::Profile(panic), b"5555").unwrap();
+    drop(a);
+    assert!(matches!(v.unlock(PANIC), Err(Error::InvalidPin)));
+    assert_eq!(secret(&v, PRIMARY).unwrap(), "real");
+    assert_eq!(secret(&v, b"5555").unwrap(), "decoy");
+    assert!(matches!(v.unlock(PRIMARY), Err(Error::InvalidPin)));
+}
+
+#[test]
 fn panic_must_open_a_decoy() {
     let (v, _, d) = setup();
     let mut a = v.open_admin(PRIMARY).unwrap();
@@ -335,6 +348,20 @@ fn minimum_unlock_duration_applies_to_every_outcome() {
         let t = Instant::now();
         let _ = v.unlock(pin);
         assert!(t.elapsed() >= min);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn file_storage_files_are_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("c7");
+    let v = Vault::new(FileStorage::new(&path), opts());
+    v.create(fast(), PRIMARY, p("real")).unwrap();
+    for f in [path.clone(), dir.path().join("c7.lock")] {
+        let mode = std::fs::metadata(&f).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "{}", f.display());
     }
 }
 

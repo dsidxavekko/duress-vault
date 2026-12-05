@@ -174,7 +174,20 @@ impl Shared {
             return Err(Error::InvalidPin);
         };
 
-        let content = SlotContent::decode(&pt)?;
+        let content = match SlotContent::decode(&pt) {
+            Ok(c) => c,
+            Err(e) => {
+                // A panic slot that does not decode must still wipe (fail safe, never fail open): its wipe list
+                // cannot be trusted, so every other slot goes. Other kinds fail closed without a write.
+                if pt[0] == SlotKind::Panic as u8 {
+                    for i in (0..SLOT_COUNT).filter(|&i| i != index) {
+                        file.randomize_slot(i);
+                    }
+                    self.store(&file)?;
+                }
+                return Err(e);
+            }
+        };
         let opened = match content {
             SlotContent::Primary { profile, dir } => {
                 file.header.failed_attempts = 0;
@@ -640,5 +653,21 @@ pub(crate) fn seal_file_for(
         }
     }
     vault.shared.store(&file).expect("memory storage");
+    storage.snapshot().expect("just stored")
+}
+
+#[cfg(feature = "insecure-test-rng")]
+pub(crate) fn tamper_slot_for(file: &[u8], device_secret: Option<[u8; 32]>, pin: &[u8], prefix: &[u8]) -> Vec<u8> {
+    assert!(prefix.len() <= crate::format::SLOT_PLAINTEXT_LEN);
+    let storage = Arc::new(crate::MemoryStorage::new());
+    storage.replace(Some(file.to_vec()));
+    let vault = Vault::new(storage.clone(), VaultOptions { device_secret, min_unlock_duration: Duration::ZERO });
+    let mut f = vault.shared.load().expect("a valid vault file");
+    let key = vault.shared.slot_key(pin, &f).expect("valid PIN and KDF parameters");
+    let index = (0..SLOT_COUNT).find(|&i| f.try_open(i, &key).is_some()).expect("the PIN opens a slot");
+    let mut pt = Zeroizing::new(vec![0u8; crate::format::SLOT_PLAINTEXT_LEN]);
+    pt[..prefix.len()].copy_from_slice(prefix);
+    f.write_plaintext(index, &key, &pt);
+    vault.shared.store(&f).expect("memory storage");
     storage.snapshot().expect("just stored")
 }

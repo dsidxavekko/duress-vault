@@ -183,6 +183,14 @@ PAIRS = [
 SEED_WORDS = {"seed", "mnemonic", "xprv", "tprv", "zprv", "yprv", "wif", "privkey"}
 SEED_PAIRS = [({"private", "secret", "spend"}, {"key"}), ({"recovery", "backup", "seed", "secret"}, {"phrase", "words"})]
 PIN_WORDS = {"pin", "passcode", "password", "passphrase", "seed", "mnemonic"}
+# Clipboard writes: wider than SEED_WORDS, since a value that is not a plain literal is usually a variable whose
+# name is all there is to go on. Public values (addresses, xpubs) are fine to copy.
+CLIP_SECRET_WORDS = SEED_WORDS | {"secret", "secrets", "entropy", "words", "phrase", "priv", "private", "key", "keys",
+                                  "spend", "spending", "xpriv", "pin"}
+CLIP_PUBLIC_WORDS = {"address", "addr", "xpub", "ypub", "zpub", "pub", "public", "invoice", "txid", "uri", "url",
+                     "label", "memo", "amount"}
+ASSIGN_RE = re.compile(r"\b(?:final|var|val|let|const|late)\s+(?:[\w<>?,\[\] ]+\s+)?(\w+)\s*(?::\s*[\w<>?\[\]]+\s*)?=\s*"
+                       r"([^;\n]+)")
 
 WORD_RE = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")
 
@@ -408,11 +416,14 @@ class Scanner:
     LOG_NAMES = {
         "print", "debugPrint", "println", "NSLog", "os_log", "logEvent", "setCustomKey", "setUserProperty",
         "recordError", "captureMessage", "captureException", "addBreadcrumb", "logError", "logInfo", "logDebug",
+        "debugPrintSynchronously", "debugPrintThrottled", "printToConsole", "logWarning", "logMessage",
     }
     LOG_LEVELS = {"v", "d", "i", "w", "e", "wtf", "log", "debug", "info", "warning", "warn", "error", "notice",
-                  "fault", "trace", "verbose", "critical", "fine", "finer", "severe", "shout", "track"}
+                  "fault", "trace", "verbose", "critical", "fine", "finer", "severe", "shout", "track", "call"}
     LOG_RECEIVERS = re.compile(r"(?:^|\.)(?:Log|Timber|logger|_logger|log|_log|Logger|console|developer|"
-                               r"Analytics|analytics|Crashlytics|crashlytics|Sentry|Firebase\w*|os|logging)\.$")
+                               r"Analytics|analytics|Crashlytics|crashlytics|Sentry|Firebase\w*|os|logging)[?!]?\.$")
+    # `Timber.tag("x").w(…)`, `Log.withTag(…).i(…)`: the receiver chain goes through a call the qualifier stops at.
+    LOG_TAGGED = re.compile(r"\b(?:Timber|Log|Logger|logger|_logger|log)\s*\.\s*(?:tag|withTag|named)\s*\([^()]*\)\s*\.\s*$")
     TEXT_FIELDS = {"TextField", "TextFormField", "CupertinoTextField"}
 
     def scan_sources(self) -> None:
@@ -460,7 +471,10 @@ class Scanner:
                 elif PROFILE_INTERP.search(args):
                     self.add_at("per-profile-name", src, start, f"{full}(…) uses a key alias built from a profile")
                 continue
-            is_log = name in self.LOG_NAMES or (name in self.LOG_LEVELS and self.LOG_RECEIVERS.search(qual or "^"))
+            is_log = name in self.LOG_NAMES or (name in self.LOG_LEVELS and (
+                self.LOG_RECEIVERS.search(qual or "^") or self.LOG_TAGGED.search(src.skel[max(0, start - 200):start])))
+            if name == "call" and not (qual and self.LOG_RECEIVERS.search(qual)):
+                is_log = False
             if name == "log" and not qual:
                 is_log = src.lang in ("dart", "js")
             if is_log:
@@ -471,7 +485,7 @@ class Scanner:
             if name in ("setData", "setPrimaryClip", "newPlainText", "setString", "setText", "setClipboard") and (
                 "Clipboard" in qual or "clipboard" in qual.lower() or name in ("setPrimaryClip", "newPlainText")
             ):
-                w = seed_like(args)
+                w = self._clipboard_secret(src, args)
                 if w:
                     self.add_at("clipboard-seed", src, start, f"{full}(…) copies a {w} to the clipboard")
                 continue
@@ -486,6 +500,34 @@ class Scanner:
                 continue
             if name in self.TEXT_FIELDS and src.lang == "dart":
                 self._check_dart_field(src, name, start, args)
+
+    def _tainted(self, src: Source) -> dict[str, str]:
+        """Local names assigned from something seed-like in this file (one step of data flow)."""
+        if not hasattr(src, "_taint"):
+            taint: dict[str, str] = {}
+            for _ in range(2):  # a second pass follows `final b = a;` after `final a = seed;`
+                for m in ASSIGN_RE.finditer(src.code):
+                    rhs = m.group(2)
+                    w = seed_like(rhs) or next((taint[x] for x in re.findall(r"[A-Za-z_]\w*", rhs) if x in taint), None)
+                    if w:
+                        taint.setdefault(m.group(1), w)
+            src._taint = taint
+        return src._taint
+
+    def _clipboard_secret(self, src: Source, args: str) -> str | None:
+        w = seed_like(args)
+        if w:
+            return w
+        # Only what is evaluated: string interpolation counts, the text of plain literals does not.
+        evaluated = re.sub(r"(['\"`])(?:(?!\1)[^\\$\n]|\\.)*\1", " ", args)
+        for name in re.findall(r"[A-Za-z_]\w*", args):
+            if name in self._tainted(src):
+                return f"{self._tainted(src)[name]} (via '{name}')"
+        ws = set(words(evaluated))
+        if ws & CLIP_PUBLIC_WORDS:
+            return None
+        hit = sorted(ws & CLIP_SECRET_WORDS)
+        return f"secret ('{hit[0]}')" if hit else None
 
     def _check_dart_field(self, src: Source, name: str, start: int, args: str) -> None:
         obscure = self._named(args, "obscureText")
@@ -748,6 +790,10 @@ TIMING_MIN_SAMPLES = 30  # per outcome; fewer is a warning
 TIMING_OUTCOMES = {"real", "duress", "panic", "wrong"}
 
 
+NO_STATE = ("no persistentState given: the app's settings and files outside the vault were not compared between "
+            "profiles and before/after the panic")
+
+
 class ReportError(ValueError):
     """A device report line that cannot be read."""
 
@@ -761,6 +807,8 @@ class Part:
     device: str = ""
     failures: list[str] | None = None
     warnings: list[str] | None = None
+    run_id: str = ""
+    no_state: bool | None = None  # a PIN scenario run without persistentState
 
 
 def _num(x) -> bool:
@@ -782,14 +830,15 @@ def _scenario_part(r: dict, where: str) -> Part:
     names = {s["name"] for s in steps}
     failures += [f"{n}: missing from the report" for n in SCENARIO_CHECKS if n not in names]
     warnings = []
-    if not any(n in names for n in SCENARIO_STATE_CHECKS):
-        warnings.append("no persistentState given: the app's settings and files outside the vault were not compared "
-                        "between profiles and before/after the panic")
+    no_state = not any(n in names for n in SCENARIO_STATE_CHECKS)
+    if no_state:
+        warnings.append(NO_STATE)
     failed = sum(not s["passed"] for s in steps)
     summary = (f"{failed} of {len(steps)} checks failed" if failed else f"all {len(steps)} checks passed")
     if r["result"] == "pass" and failures:
         failures.append("the report says pass, but its checks do not")
-    return Part("pin-scenario", "fail" if failures else "pass", summary, failures=failures, warnings=warnings)
+    return Part("pin-scenario", "fail" if failures else "pass", summary, failures=failures, warnings=warnings,
+                no_state=no_state or None)
 
 
 def _timing_part(r: dict, where: str) -> Part:
@@ -854,6 +903,10 @@ def parse_report_line(payload: str, where: str) -> Part:
         part.result, part.failures = "fail", ["the report says fail"]
     part.source = where
     part.device = str(r.get("device") or "")
+    run_id = r.get("run_id", "")
+    if not isinstance(run_id, str):
+        raise ReportError(f"{where}: \"run_id\" must be a string")
+    part.run_id = run_id
     return part
 
 
@@ -877,8 +930,24 @@ def read_device_reports(paths: list[str]) -> list[Part]:
     return parts
 
 
-def combine(static: Part, device: list[Part], require_all: bool, strict: bool) -> tuple[list[Part], bool]:
-    """All parts, one per run, with a `missing` entry for each device part never run; and whether the whole fails."""
+def combine(static: Part, device: list[Part], require_all: bool, strict: bool,
+            run_id: str | None = None) -> tuple[list[Part], bool]:
+    """All parts, one per run, with a `missing` entry for each device part never run; and whether the whole fails.
+
+    With `require_all`, a PIN scenario without persistentState fails: the profile-revealing state outside the vault
+    is the one thing the other checks cannot see. With `run_id`, a report from any other run fails, so an old log
+    cannot stand in for this run."""
+    for p in device:
+        if run_id is not None and p.run_id != run_id:
+            p.result = "fail"
+            p.failures = (p.failures or []) + [
+                f"report is from run {p.run_id!r}, not {run_id!r}" if p.run_id else
+                f"report has no run_id (expected {run_id!r}); pass --dart-define=DURESS_CHECK_RUN_ID={run_id} "
+                "to flutter test"]
+        if require_all and p.no_state:
+            p.result = "fail"
+            p.warnings = [w for w in p.warnings or [] if w != NO_STATE]
+            p.failures = (p.failures or []) + [NO_STATE + " (required with --all)"]
     parts = [static] + device
     for check in ("pin-scenario", "unlock-timing"):
         if not any(p.check == check for p in device):
@@ -961,6 +1030,9 @@ def main(argv: list[str] | None = None) -> int:
                          "scenario and the timing check; '-' reads stdin (repeatable)")
     ap.add_argument("--all", action="store_true",
                     help="fail unless the static scan, the PIN scenario and the timing check all ran and passed")
+    ap.add_argument("--run-id", metavar="ID",
+                    help="fail any device report whose run_id is not ID (the tests get it with "
+                         "--dart-define=DURESS_CHECK_RUN_ID=ID), so a report from an older run cannot be reused")
     ap.add_argument("--list-rules", action="store_true", help="list the rules and exit")
     ap.add_argument("--version", action="version", version=f"duress-check {VERSION}")
     a = ap.parse_args(argv)
@@ -987,7 +1059,7 @@ def main(argv: list[str] | None = None) -> int:
     errors = sum(f.severity == "error" for f in findings)
     static = Part("static-scan", "fail" if static_failed else "pass",
                   f"{errors} error(s), {len(findings) - errors} warning(s)")
-    parts, failed = combine(static, device, a.all, a.strict) if combined else ([static], static_failed)
+    parts, failed = combine(static, device, a.all, a.strict, a.run_id) if combined else ([static], static_failed)
     if a.json:
         out = {
             "tool": "duress-check", "version": VERSION, "root": sc.root, "result": "fail" if failed else "pass",
@@ -998,7 +1070,8 @@ def main(argv: list[str] | None = None) -> int:
         }
         if combined:
             out["all_required"] = a.all
-            out["parts"] = [{k: v for k, v in asdict(p).items() if v not in (None, "", [])} for p in parts]
+            out["parts"] = [{k: v for k, v in asdict(p).items() if v not in (None, "", []) and k != "no_state"}
+                            for p in parts]
         json.dump(out, sys.stdout, indent=2)
         print()
     else:

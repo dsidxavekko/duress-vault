@@ -67,3 +67,39 @@ fn regeneration_is_byte_identical() {
         assert_eq!(&common::vectors::run(s), v, "{} changed: format or RNG order drifted", path.display());
     }
 }
+
+/// A malformed panic slot must still wipe (SPEC §5 step 6): counted in writes, not only in results.
+#[cfg(feature = "insecure-test-rng")]
+#[test]
+fn malformed_panic_slot_wipes_in_one_write() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    #[derive(Default)]
+    struct Counting {
+        inner: MemoryStorage,
+        stores: AtomicUsize,
+    }
+    impl Storage for Counting {
+        fn load(&self) -> std::io::Result<Option<Vec<u8>>> {
+            self.inner.load()
+        }
+        fn store(&self, b: &[u8]) -> std::io::Result<()> {
+            self.stores.fetch_add(1, Ordering::SeqCst);
+            self.inner.store(b)
+        }
+    }
+    let kdf = KdfParams { m_cost_kib: 64, t_cost: 1, p_cost: 1 };
+    let st = Arc::new(Counting::default());
+    let v = Vault::new(st.clone(), VaultOptions { device_secret: None, min_unlock_duration: Duration::ZERO });
+    let mut a =
+        v.create(CreateOptions { kdf, max_attempts: 0 }, b"482915", Profile::new(b"real".to_vec(), vec![])).unwrap();
+    let d = a.add_decoy(b"1379", Profile::new(b"decoy".to_vec(), vec![])).unwrap();
+    a.add_panic(b"0000", d, &[]).unwrap();
+    drop(a);
+    let file = st.inner.snapshot().unwrap();
+    st.inner.replace(Some(testing::tamper_slot(&file, None, b"0000", &[3, 0xff, 0xff, 0xff, 0xff])));
+    let before = st.stores.load(Ordering::SeqCst);
+    assert!(matches!(v.unlock(b"0000"), Err(Error::Corrupt)));
+    assert_eq!(st.stores.load(Ordering::SeqCst) - before, 2, "counter write, then the wipe");
+    assert!(matches!(v.unlock(b"482915"), Err(Error::InvalidPin)));
+    assert!(matches!(v.unlock(b"1379"), Err(Error::InvalidPin)));
+}

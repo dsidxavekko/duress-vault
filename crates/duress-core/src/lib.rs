@@ -47,6 +47,12 @@ pub mod testing {
         let _reset = Reset;
         f()
     }
+
+    /// Re-encrypts the slot that `pin` opens with `prefix` followed by zero padding as its plaintext, for test
+    /// vectors of malformed slots (`docs/SPEC.md` §3.1, §5 step 6).
+    pub fn tamper_slot(file: &[u8], device_secret: Option<[u8; 32]>, pin: &[u8], prefix: &[u8]) -> Vec<u8> {
+        crate::vault::tamper_slot_for(file, device_secret, pin, prefix)
+    }
 }
 
 /// Hooks for the fuzz targets in `fuzz/`: they reach the format below the outer seal, which random bytes never

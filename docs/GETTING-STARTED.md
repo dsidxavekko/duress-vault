@@ -33,7 +33,7 @@ lock screen ──► unlock(pin) ──► Session ──► session.profile() 
                    │                        session.blobName/blobKey ─► SDK databases (BDK, Zcash, Monero…)
                    └─ InvalidPin ─► "Wrong PIN" (always the same message)
 
-management ───► openAdmin(realPin) ─► Admin ─► addDecoy / addPanic / remove / changePin / setMaxAttempts
+management ───► openAdmin(realPin) ─► Admin ─► addDecoy / addPanic / remove / changePrimaryPin / changeProfilePin / setMaxAttempts
 ```
 
 There is no "which profile is this" call and no flag to store. If you need one, the design has gone wrong.

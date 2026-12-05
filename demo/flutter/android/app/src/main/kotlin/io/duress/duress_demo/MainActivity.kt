@@ -5,12 +5,12 @@ import android.os.Build
 import android.os.Bundle
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
-import android.security.keystore.StrongBoxUnavailableException
 import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.security.KeyStore
+import java.security.ProviderException
 import javax.crypto.KeyGenerator
 import javax.crypto.Mac
 
@@ -53,14 +53,16 @@ object DeviceSecret {
     }
 
     private fun generate() {
+        // No setUserAuthenticationRequired: such a key dies with the screen lock and every profile with it.
         fun spec(strongBox: Boolean) = KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_SIGN).apply {
+            setKeySize(256)
             if (strongBox && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) setIsStrongBoxBacked(true)
         }.build()
         val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_HMAC_SHA256, "AndroidKeyStore")
         try {
             gen.init(spec(strongBox = true))
             gen.generateKey()
-        } catch (e: StrongBoxUnavailableException) {
+        } catch (e: ProviderException) { // StrongBoxUnavailableException, or a StrongBox without HMAC-SHA256
             gen.init(spec(strongBox = false))
             gen.generateKey()
         }

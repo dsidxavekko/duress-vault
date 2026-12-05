@@ -40,6 +40,10 @@ DART="$WORK/duress-dart-$VERSION"
 mkdir -p "$DART"
 cp -R dart/duress/pubspec.yaml dart/duress/analysis_options.yaml dart/duress/hook dart/duress/lib dart/duress/test "$DART/"
 cp -R "$IN/dart/." "$DART/"
+# Checksums of the prebuilt libraries inside the package, for checking an unpacked or vendored copy:
+# (cd native && shasum -a 256 -c SHA256SUMS)
+(cd "$DART/native" && find . -type f \( -name '*.so' -o -name '*.dylib' -o -name '*.dll' \) | LC_ALL=C sort \
+  | sed 's|^\./||' | xargs shasum -a 256 > SHA256SUMS)
 cp LICENSE-MIT LICENSE-APACHE "$DART/"
 (cd "$WORK" && zip -qry "$OUT/duress-dart-$VERSION.zip" "duress-dart-$VERSION")
 

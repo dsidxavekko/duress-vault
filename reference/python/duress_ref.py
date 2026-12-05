@@ -157,7 +157,13 @@ class Vault:
             raise InvalidPin()
 
         i, pt = match
-        kind, fields = decode_slot(pt)
+        try:
+            kind, fields = decode_slot(pt)
+        except Corrupt:
+            if pt[0] == PANIC:  # step 6: a malformed panic slot still wipes every other slot (fail safe)
+                st["slots"] = [s if j == i else os.urandom(SLOT_LEN) for j, s in enumerate(st["slots"])]
+                self._store(st)
+            raise
         if kind == PRIMARY:
             st["failed"] = 0
             st["slots"][i] = xchacha_seal(key, os.urandom(NONCE_LEN), self._aad(st, i), pt)
@@ -173,7 +179,10 @@ class Vault:
                 if w not in (i, d):
                     st["slots"][w] = os.urandom(SLOT_LEN)
             dpt = xchacha_open(dkey, self._aad(st, d), st["slots"][d])
-            dkind, dfields = decode_slot(dpt) if dpt is not None else (None, None)
+            try:
+                dkind, dfields = decode_slot(dpt) if dpt is not None else (None, None)
+            except Corrupt:
+                dkind, dfields = None, None
             if dkind != DECOY:
                 self._store(st)  # the wipe is still persisted
                 raise Corrupt("panic decoy missing")
