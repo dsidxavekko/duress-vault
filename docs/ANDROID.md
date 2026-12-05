@@ -41,7 +41,7 @@ dependencies {
 - **Gradle dependency verification** (`gradle/verification-metadata.xml`): record JNA with
   `./gradlew --write-verification-metadata sha256 <any task>` and review the diff: it should add only
   `net.java.dev.jna:jna`.
-- **R8.** Releases after `v0.1.0-alpha.3` carry these rules in the AAR. With `alpha.3` add them to the app's
+- **R8.** The AAR carries these rules from `v0.1.0-alpha.4`. With `alpha.3` or older add them to the app's
   `proguard-rules.pro` yourself, or the release build crashes while the debug build works:
 
   ```

@@ -152,11 +152,12 @@ cd fuzz && cargo +nightly fuzz run vault_ops -- -max_total_time=600
 Release (only the maintainer; the tag version must start with the crate version in `Cargo.toml`):
 
 ```bash
-git tag -a v0.1.0-alpha.3 -m "duress-vault 0.1.0-alpha.3" && git push origin v0.1.0-alpha.3
+git tag -a v0.1.0-alpha.4 -m "duress-vault 0.1.0-alpha.4" && git push origin v0.1.0-alpha.4
 ```
 
-The `Release` workflow first checks that `CI` and `Mobile` passed on the tagged commit (push it to `main` and wait
-for them before tagging), then builds and publishes the pre-release. To check packaging locally, stage the pieces as
+The `Release` workflow first checks that `CI` and `Mobile` passed on the tagged commit, or on its newest ancestor
+they ran on when only documentation changed since (`scripts/release-gate.sh`; run it locally before tagging), then
+builds and publishes the pre-release. To check packaging locally, stage the pieces as
 described at the top of `scripts/package-release.sh` and run it.
 
 Regenerate the test vectors (only after a deliberate format change):

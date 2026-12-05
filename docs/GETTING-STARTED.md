@@ -48,14 +48,14 @@ Prebuilt packages are attached to each [GitHub release](https://github.com/dsidx
 
 ```kotlin
 dependencies {
-    implementation(files("libs/duress-android-0.1.0-alpha.3.aar"))
+    implementation(files("libs/duress-android-0.1.0-alpha.4.aar"))
     implementation("net.java.dev.jna:jna:5.19.1@aar") // the Kotlin bindings call the native library through JNA
 }
 ```
 
 `minSdk` 24. Native libraries are included for `arm64-v8a`, `armeabi-v7a` and `x86_64`. Release builds that shrink
-code with R8 need keep rules for JNA: the AAR carries them from the release after `v0.1.0-alpha.3`; with
-`alpha.3`, copy them from [ANDROID.md §1](ANDROID.md#1-add-the-library) into your `proguard-rules.pro`. An existing
+code with R8 need keep rules for JNA: the AAR carries them from `v0.1.0-alpha.4`; with `alpha.3` or older, copy
+them from [ANDROID.md §1](ANDROID.md#1-add-the-library) into your `proguard-rules.pro`. An existing
 native wallet: follow [ANDROID.md](ANDROID.md) step by step.
 
 **iOS.** Unzip `duress-ios-<version>.zip` and add the folder as a local Swift package (Xcode → Add Package
@@ -66,7 +66,7 @@ Dependencies → Add Local…), then `import Duress`. iOS 15+, device (arm64) an
 ```yaml
 dependencies:
   duress:
-    path: ../duress-dart-0.1.0-alpha.3
+    path: ../duress-dart-0.1.0-alpha.4
 ```
 
 The package's build hook (Dart native assets, Dart 3.10+) bundles the right prebuilt library for Android, iOS,
