@@ -227,6 +227,30 @@ fun g() {
             ("log-leak", "more.dart", 10),
         ])
 
+    def test_names_judged_by_value(self):
+        app = good_app()
+        app["android/app/src/main/kotlin/w/Paths.kt"] = """\
+object ProfilePaths {
+    const val REAL_DIR = "r"
+    const val DECOY_DIR = "decoy"
+}
+class Ui(val context: Context) {
+    val hidden = booleanPreferencesKey("hidden")
+    val tokens = stringSetPreferencesKey("hidden_tokens")
+    val wallet = booleanPreferencesKey("hidden_wallet")
+    val label = context.getString(R.string.decoy_address)
+    val a = File(context.noBackupFilesDir, ProfilePaths.REAL_DIR)
+    val b = File(context.noBackupFilesDir, ProfilePaths.DECOY_DIR)
+    val c = File(context.noBackupFilesDir, decoyStorage().name("x"))
+}
+"""
+        f = scan(app)
+        self.assertEqual(sorted((x.rule, x.severity, x.line) for x in f if x.path.endswith("Paths.kt")), [
+            ("file-name", "error", 11),
+            ("file-name", "warning", 12),
+            ("storage-key", "error", 8),
+        ])
+
     def test_missing_suggestions_only_is_a_warning(self):
         app = good_app()
         app["lib/f.dart"] = "Widget f() => TextField(obscureText: true, enableIMEPersonalizedLearning: false);\n"

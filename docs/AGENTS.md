@@ -121,9 +121,11 @@ End with a short report for the human:
 ## Lessons from earlier integrations
 
 - The session never says which profile opened. The app learns it from a marker it stored in that slot's settings.
-- Only the real PIN opens `Admin`, so a decoy cannot change its own PIN. Decide what a decoy's "Change PIN" does.
+- Only the real PIN opens `Admin`, so a decoy cannot change its own PIN, and format v1 cannot allow it (SPEC
+  §10.5). Decide with the product owner what a decoy's "Change PIN" does; do not add a call that re-encrypts the
+  decoy's slot from a session, it would break the panic PIN.
 - The library keeps a lock file next to the vault (`<name>.lock`). Tests that list the folder must allow it.
 - Existing tests often assert the old layout (a decoy folder, a suffix). Rewrite them to assert the new promise
   (no file of the decoy's own, same vault size), do not delete them.
-- Static scanners flag unrelated "hidden" features (hidden balance, hidden tokens). Confirm, then mark them.
+- Static scanners may flag names that only an identifier carries (`decoyStorage()`). Check the value, then mark them.
 - Release builds with R8 break JNA without keep rules; debug builds hide this.

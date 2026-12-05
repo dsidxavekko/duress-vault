@@ -170,7 +170,7 @@ LIB_NOISE = re.compile(
     r"\w*Duress(?:Exception|Error)\w*|package:duress\S*|duress/v\d+/[\w-]+|duress_ffi\w*|uniffi\.duress\w*"
     r"|io\.duress\w*|import\s+Duress\b|DuressFFI\w*"
 )
-SINGLE_WORDS = {"duress", "decoy", "decoys", "panic", "fake", "hidden", "coerced", "coercion"}
+SINGLE_WORDS = {"duress", "decoy", "decoys", "panic", "fake", "coerced", "coercion"}
 PAIRS = [
     ({"real"}, {"pin", "pins", "wallet", "wallets", "profile", "vault", "account", "seed"}),
     ({"profile", "profiles"}, {"kind", "type", "count", "active", "current", "last", "selected", "number", "num",
@@ -178,6 +178,8 @@ PAIRS = [
     ({"pin", "pins"}, {"count", "number", "num", "total"}),
     ({"wipe", "wiped", "wiping"}, {"real", "wallet", "profile", "vault"}),
     ({"second", "secondary", "alternate"}, {"pin"}),
+    # "hidden" alone is common UI state (a hidden balance, hidden tokens); only a hidden wallet or profile reveals.
+    ({"hidden"}, {"wallet", "wallets", "profile", "profiles", "vault", "account", "accounts", "seed", "pin"}),
     ({"num", "number", "count"}, {"profiles", "pins"}),
 ]
 SEED_WORDS = {"seed", "mnemonic", "xprv", "tprv", "zprv", "yprv", "wif", "privkey"}
@@ -448,26 +450,32 @@ class Scanner:
             )
             if src.lang == "swift" and name in ("AppStorage", "SceneStorage") and not src.text[max(0, start - 1)] == "@":
                 storage = False
+            # Android string resources (`context.getString(R.string.x)`) are UI text, not stored settings.
+            if name == "getString" and re.match(r"\s*(?:android\.)?R\.string\.", args):
+                storage = False
             if storage:
-                w = revealing(args)
+                w, sev = self._revealing_name(src, a, b)
                 if w:
-                    self.add_at("storage-key", src, start, f"{full}(…) stores something that names a profile ('{w}')")
+                    self.add_at("storage-key", src, start, f"{full}(…) stores something that names a profile ('{w}')"
+                                + self._ident_note(sev), severity=sev)
                 elif PROFILE_INTERP.search(args):
                     self.add_at("per-profile-name", src, start, f"{full}(…) uses a settings key built from a profile")
                 continue
             if name in self.FILE_CALLS or (name == "URL" and "fileURLWithPath" in args):
                 if name in ("join", "resolve", "Path") and not re.search(r"['\"`]", args):
                     continue
-                w = revealing(args)
+                w, sev = self._revealing_name(src, a, b)
                 if w:
-                    self.add_at("file-name", src, start, f"{full}(…) uses a file name that names a profile ('{w}')")
+                    self.add_at("file-name", src, start, f"{full}(…) uses a file name that names a profile ('{w}')"
+                                + self._ident_note(sev), severity=sev)
                 elif PROFILE_INTERP.search(args):
                     self.add_at("per-profile-name", src, start, f"{full}(…) builds a file name from a profile")
                 continue
             if name in self.KEYSTORE_CALLS or (name == "Builder" and qual.endswith("KeyGenParameterSpec.")):
-                w = revealing(args)
+                w, sev = self._revealing_name(src, a, b)
                 if w:
-                    self.add_at("keystore-alias", src, start, f"{full}(…) uses a key alias that names a profile ('{w}')")
+                    self.add_at("keystore-alias", src, start, f"{full}(…) uses a key alias that names a profile ('{w}')"
+                                + self._ident_note(sev), severity=sev)
                 elif PROFILE_INTERP.search(args):
                     self.add_at("per-profile-name", src, start, f"{full}(…) uses a key alias built from a profile")
                 continue
@@ -500,6 +508,38 @@ class Scanner:
                 continue
             if name in self.TEXT_FIELDS and src.lang == "dart":
                 self._check_dart_field(src, name, start, args)
+
+    CONST_RE = re.compile(r"\b(?:const\s+val|val|const|final|let|static\s+(?:const|final)\s+\w*|var)\s+"
+                          r"([A-Za-z_]\w*)\s*(?::\s*[\w?]+\s*)?=\s*(['\"])((?:(?!\2)[^\\\n$]|\\.)*)\2")
+
+    def _constants(self) -> dict[str, list[str]]:
+        """String constants defined anywhere in the sources (`const val REAL_DIR = "r"`), by name."""
+        if not hasattr(self, "_const_cache"):
+            consts: dict[str, list[str]] = {}
+            for src in self.sources:
+                for m in self.CONST_RE.finditer(src.code):
+                    consts.setdefault(m.group(1), []).append(m.group(3))
+            self._const_cache = consts
+        return self._const_cache
+
+    def _revealing_name(self, src: Source, a: int, b: int) -> tuple[str | None, str | None]:
+        """A revealing word in a name argument: an error when it is in a string or in the value of a string constant
+        the argument uses (what lands on disk), a warning when it is only in identifiers whose value the scan cannot
+        see (`profilePaths.realDir()`)."""
+        literal = "".join(c if c != k else " " for c, k in zip(src.code[a:b], src.skel[a:b]))
+        idents = re.findall(r"[A-Za-z_]\w*", src.skel[a:b])
+        consts = self._constants()
+        values = " ".join(v for i in idents for v in consts.get(i, []))
+        w = revealing(literal + " " + values)
+        if w:
+            return w, None
+        unresolved = " ".join(i for i in idents if i not in consts)
+        w = revealing(unresolved)
+        return (w, "warning") if w else (None, None)
+
+    @staticmethod
+    def _ident_note(severity: str | None) -> str:
+        return "; only an identifier says so: check the value it holds" if severity == "warning" else ""
 
     def _tainted(self, src: Source) -> dict[str, str]:
         """Local names assigned from something seed-like in this file (one step of data flow)."""

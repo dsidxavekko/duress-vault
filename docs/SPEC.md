@@ -208,6 +208,19 @@ change. Slot kind `4` is reserved in case a wipe-only kind is needed in v2.
 | Panic opens the same decoy as the duress PIN | The attacker sees the same result |
 | Management only through `open_admin` | The session does not reveal the profile kind (R7) |
 
+### 10.5 A decoy cannot change its own PIN in v1
+
+A slot's key `SK` is derived from its PIN, and the same `SK` is stored in two places a decoy session cannot write:
+the real profile's directory and every panic slot that opens the decoy. A decoy that re-encrypted its own slot under
+a new PIN would leave both stale: the real PIN could no longer manage it, and a panic PIN would wipe the real profile
+and then fail to open the decoy (`Corrupt`), which breaks G3. So v1 changes a decoy's PIN only through `open_admin`
+(`change_pin(Profile(id))`), and an application must not offer "Change PIN" inside a decoy session that it cannot
+honour.
+
+A v2 format can fix this by giving each slot a random data key wrapped under the PIN-derived key: the directory and
+panic slots would hold the data key, which a PIN change leaves untouched, and a session would rewrap only its own
+slot.
+
 ## 11. Test vectors
 
 `test-vectors/v1/*.json` — ready vault files (`file`, hex) with their parameters (`device_secret`, `kdf`,

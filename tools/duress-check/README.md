@@ -9,7 +9,8 @@ The reference integration, `demo/flutter`, passes with `--strict`; CI checks tha
 
 The scan is one of the integration checker's three parts ([ROADMAP.md](../../docs/ROADMAP.md)); the other two run
 on a device, inside the app's integration tests: the end-to-end PIN scenario (`package:duress/pin_scenario.dart`)
-and the app-level timing check (`package:duress/timing_check.dart`). A static scan alone cannot prove an
+and the app-level timing check (`package:duress/timing_check.dart`); native Android apps use their Kotlin twins in
+the AAR (`io.duress.check`, see [ANDROID.md](../../docs/ANDROID.md#scripted-checks-in-instrumented-tests)). A static scan alone cannot prove an
 integration is safe: [give `duress-check` the device reports too](#one-report-for-all-three-parts) to get one
 verdict over all three.
 
@@ -97,6 +98,12 @@ identifiers (`package:duress`, `…DuressException`, the `duress/v1/device-secre
 | `file-name` | error | File, directory or database names that name a profile (`File(…)`, `getDatabasePath(…)`, `appendingPathComponent(…)`, `"decoy.db"`, …) |
 | `per-profile-name` | error | File names, settings keys or Keystore/Keychain names built from a profile id (reveals how many profiles exist); use `session.blobName(…)` |
 | `keystore-alias` | error | Android Keystore aliases or Keychain service/account/label/tag that name a profile |
+
+For `storage-key`, `file-name` and `keystore-alias` the name is judged by what lands on disk: string literals and
+the values of string constants defined in the scanned sources (`const val DIR = "decoy"`). A word that only an
+identifier carries, whose value the scan cannot see (`decoyStorage().name(…)`), is a warning. "hidden" counts only
+next to wallet, profile, vault, account, seed or PIN; a hidden balance is not a profile. `context.getString(R.string.…)`
+is a UI string, not a setting.
 | `log-leak` | error | Logs, crash reports and analytics (`print`, `debugPrint`, `debugPrintSynchronously`, `Log.d`, `Timber` (also `Timber.tag(…)`), `NSLog`, `logger.*`, `log?.call`, `logEvent`, Crashlytics, Sentry, …) that name a profile |
 | `clipboard-seed` | error | A seed phrase, mnemonic or private key copied to the clipboard: by name (`mnemonic`, `secret`, `words`, `keyBytes`, …, also inside string interpolation) or through a local variable assigned from one; values named as public (`address`, `xpub`, …) pass |
 | `device-secret` | error | `VaultConfig` without a device secret, or with `null`/`nil` |

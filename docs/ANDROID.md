@@ -191,11 +191,49 @@ PIN (nothing changes), then with the real PIN (moved; old files and keys gone), 
 - **JVM tests** for per-wallet stores: give the paths helper a fake decoy storage (a hash for names, a fixed key)
   instead of a vault session.
 - **Static scan:** `python3 tools/duress-check/duress_check.py <app root>` from this repository. It reports profile
-  names in files, keys and preferences. Expect some false positives in a wallet with unrelated "hidden" features
-  (a hidden balance, hidden tokens): confirm each one and mark it with an inline ignore rather than renaming working
-  code.
+  names in files, keys and preferences. A word that only an identifier carries (`decoyStorage()`, a constant
+  defined outside the scanned sources) is a warning: check the value and mark it with an inline ignore rather than
+  renaming working code. "hidden" alone (a hidden balance, hidden tokens) is not reported.
 - **On a device:** real, decoy and wrong PIN; restart; remove the decoy; `ls -R` of the app's data before and after.
-  The scripted PIN scenario and timing check (`package:duress`) are Dart-only for now.
+  Script the PIN scenario and the timing check with `io.duress.check` (below), as the Flutter demo does with
+  `package:duress`.
+
+## Scripted checks in instrumented tests
+
+The AAR carries the PIN scenario and the app-level timing check in plain Kotlin (`io.duress.check`, the twins of
+`package:duress/pin_scenario.dart` and `timing_check.dart`, same checks and report format). Drive the app's own UI
+from an instrumented test and print the report lines:
+
+```kotlin
+val runId = InstrumentationRegistry.getArguments().getString("duressCheckRunId")
+val scenario = runPinScenario(
+    realPin = REAL, duressPin = DURESS, panicPin = PANIC,
+    unlock = { pin -> enterPin(pin); describeScreen() },  // ScenarioScreen(wallet, layout without profile data, message)
+    lock = { lockWallet() },
+    persistentState = { prefsAndFileSizes() },           // required by duress_check.py --all
+)
+Log.i("DuressCheck", scenario.toReportLine(device = "android", runId = runId))
+val timing = measureUnlockTiming(
+    pins = linkedMapOf("real" to REAL, "duress" to DURESS, "panic" to PANIC, "wrong" to "999999"),
+    reset = { restoreTestVault(); showLockScreen() },
+    unlock = { pin -> enterPinAndWaitForResult(pin) },
+)
+Log.i("DuressCheck", timing.toReportLine(device = "android", runId = runId))
+assertTrue(scenario.format(), scenario.passed)
+assertTrue(timing.format(), timing.passed)
+```
+
+```bash
+RUN_ID=$(date +%s)-$RANDOM
+adb logcat -c
+./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.duressCheckRunId=$RUN_ID
+adb logcat -d -s DuressCheck > device.log
+python3 tools/duress-check/duress_check.py --all --run-id $RUN_ID --device-report device.log .
+```
+
+`layout` must hold no profile data (view classes and ids, not texts), `wallet` exactly the profile data. Both checks
+run on a test vault: the scenario performs a panic, and the timing check needs `reset` to restore the vault before
+every sample.
 
 ## Known gaps
 
@@ -208,6 +246,6 @@ What this integration does not cover yet, and why:
 - **Background features of the real wallet** (widget, alerts, scheduled reminders) keep data outside the vault. A
   forensic examination of the phone sees that a wallet exists; what the vault hides is whether there is a second
   one and which PIN opens which.
-- **A decoy cannot change its own PIN** (step 4). A library change (`Session.changePin(old, new)`) would fix this.
-- The scripted PIN scenario and the app-level timing check exist for Flutter only; a native Android app checks these
-  by hand or with its own instrumented tests.
+- **A decoy cannot change its own PIN** (step 4). This is a limit of format v1, not a missing call: the decoy's key is
+  also held by the real profile's directory and by panic PINs, which a decoy session cannot update (SPEC §10.5).
+  Fixing it needs a format change (v2).

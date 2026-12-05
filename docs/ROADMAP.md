@@ -41,7 +41,8 @@ In priority order. 1 and 2 remove most of the risk; 3 and 4 make agent-driven in
    - [x] End-to-end scenario on a device: real, duress, panic and wrong PINs; after a panic the real PIN is rejected;
      the app looks the same for every profile — `package:duress/pin_scenario.dart` (15 checks, including the
      app's files and settings outside the vault; the app supplies `unlock`/`lock` callbacks). Flutter first; the
-     widget-tree signature and state snapshot helpers move into `duress_flutter` with the plugin.
+     widget-tree signature and state snapshot helpers move into `duress_flutter` with the plugin. Native Android: the
+     same checks in Kotlin in the AAR (`io.duress.check`).
    - [x] App-level timing test (the library's statistical test, run through the app's own unlock path), so the app's
      own work does not undo the library's padding.
    - [x] One clear pass/fail report over all three — `duress_check.py --all --device-report <test output>`, which

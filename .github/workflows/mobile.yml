@@ -74,7 +74,7 @@ jobs:
           # kept in device.log for the next step. The action runs each script line on its own, so the retry loop lives
           # in a script file.
           script: |
-            ./gradlew :duress:connectedDebugAndroidTest
+            ./gradlew :duress:testDebugUnitTest :duress:connectedDebugAndroidTest
             ../scripts/ci-android-demo.sh emulator-5554
       # The integration checker's verdict over all three parts, as a wallet would run it: the static scan of the demo
       # and the report lines the PIN scenario and the timing test printed on the emulator.
