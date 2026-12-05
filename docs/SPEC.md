@@ -124,7 +124,9 @@ vault file itself is replaced by rename on every write.
 Profile management (add/change/remove a decoy or panic PIN, change a PIN) is only available through a separate
 `open_admin(PIN)` call, which goes through the same path (steps 1–8) and succeeds only for `Primary`. For any other
 PIN it first behaves exactly like `unlock` (a decoy returns its attempt, panic wipes) and then returns
-`InvalidPin`.
+`InvalidPin`. A panic slot that decrypts but does not decode does not block management: it is listed without the
+decoy it opens and skipped when other profiles change (its wipe list is unusable anyway, step 6), and it can be
+removed.
 
 ## 6. Writing during a session (R8)
 

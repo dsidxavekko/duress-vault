@@ -75,7 +75,7 @@ opaque.
 | Method | Returns | Notes |
 | --- | --- | --- |
 | `profile()`, `save(profile)`, `blobName`, `blobKey` | | As on `Session`, for the real profile. |
-| `profiles()` | `List<ProfileInfo>` | Decoys and panic PINs: `id`, `kind` (`Decoy`/`Panic`), `opens` (the decoy a panic PIN opens). |
+| `profiles()` | `List<ProfileInfo>` | Decoys and panic PINs: `id`, `kind` (`Decoy`/`Panic`), `opens` (the decoy a panic PIN opens; empty for a damaged panic slot, which can still be removed). A damaged panic slot never blocks managing the other profiles. |
 | `addDecoy(pin, profile)` | id | `PinInUse` if the PIN opens another profile, `NoFreeSlot` when all four slots are used. |
 | `addPanic(pin, opens, alsoWipe)` | id | Panic PIN that wipes the real profile (plus the profiles in `alsoWipe`) and opens decoy `opens`. Cannot wipe the decoy it opens. |
 | `readDecoy(id)` | `Profile` | |

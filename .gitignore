@@ -3,5 +3,6 @@ bindings/
 __pycache__/
 .DS_Store
 
-# Private project status (not published)
+# Private project notes (not published)
 docs/STATUS.md
+docs/FORENSICS.md

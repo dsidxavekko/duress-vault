@@ -81,7 +81,8 @@ class ScenarioReport(val steps: List<ScenarioStep>) {
  * [duressPin], and a panic PIN [panicPin] that opens that decoy and wipes the real wallet. [wrongPin] must open
  * nothing. [lock] is called after every attempt that opened a wallet, never after a rejected one.
  * [persistentState], if given, is called on the lock screen after attempts 1, 2 and 5. [log] gets one line per
- * attempt: its number and outcome, never the PIN or its role.
+ * attempt: its number and outcome, never the PIN or its role. The outcome includes [ScenarioScreen.wallet], which is
+ * profile data: log it only from a test vault, never from a vault with real or production-like profiles.
  *
  * Throws [IllegalArgumentException] if a PIN is empty or two PINs are equal (the message names the parameters,
  * never the PINs).

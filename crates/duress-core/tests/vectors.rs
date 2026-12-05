@@ -103,3 +103,43 @@ fn malformed_panic_slot_wipes_in_one_write() {
     assert!(matches!(v.unlock(b"482915"), Err(Error::InvalidPin)));
     assert!(matches!(v.unlock(b"1379"), Err(Error::InvalidPin)));
 }
+
+/// A damaged panic slot (decrypts, does not decode) must not block managing the other profiles: it is listed
+/// without `opens`, skipped when re-pointing or cleaning wipe lists, and can itself be removed.
+#[cfg(feature = "insecure-test-rng")]
+#[test]
+fn damaged_panic_slot_does_not_block_admin() {
+    let kdf = KdfParams { m_cost_kib: 64, t_cost: 1, p_cost: 1 };
+    let st = Arc::new(MemoryStorage::default());
+    let v = Vault::new(st.clone(), VaultOptions { device_secret: None, min_unlock_duration: Duration::ZERO });
+    let mut a =
+        v.create(CreateOptions { kdf, max_attempts: 0 }, b"482915", Profile::new(b"real".to_vec(), vec![])).unwrap();
+    let da = a.add_decoy(b"1379", Profile::new(b"a".to_vec(), vec![])).unwrap();
+    let db = a.add_decoy(b"2468", Profile::new(b"b".to_vec(), vec![])).unwrap();
+    let damaged = a.add_panic(b"0000", da, &[db]).unwrap();
+    drop(a);
+    let file = st.snapshot().unwrap();
+    st.replace(Some(testing::tamper_slot(&file, None, b"0000", &[3, 0xff, 0xff, 0xff, 0xff])));
+
+    let secret = |pin: &[u8]| v.unlock(pin).map(|s| s.secret().to_vec());
+    let mut a = v.open_admin(b"482915").unwrap();
+    let list = a.profiles().unwrap();
+    assert_eq!(list.len(), 3);
+    let p = list.iter().find(|p| p.id == damaged).unwrap();
+    assert_eq!((p.kind, p.opens), (ProfileKind::Panic, None));
+    assert_eq!(list.iter().find(|p| p.id == da).unwrap().opens, None);
+
+    a.change_pin(PinTarget::Profile(db), b"8642").unwrap();
+    assert_eq!(secret(b"8642").unwrap(), b"b");
+    assert!(matches!(secret(b"2468"), Err(Error::InvalidPin)));
+
+    a.remove(db).unwrap(); // in the damaged slot's wipe list
+    a.remove(da).unwrap(); // opened by the damaged slot
+    a.remove(damaged).unwrap();
+    assert!(a.profiles().unwrap().is_empty());
+    drop(a);
+    for pin in [&b"8642"[..], b"1379", b"0000"] {
+        assert!(matches!(secret(pin), Err(Error::InvalidPin)));
+    }
+    assert_eq!(secret(b"482915").unwrap(), b"real");
+}

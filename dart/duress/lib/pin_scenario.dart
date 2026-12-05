@@ -169,7 +169,9 @@ class ScenarioReport {
 /// app shows the result and describes it; `lock()` goes from an open wallet back to the lock screen. `lock()` is
 /// called after every attempt whose screen [ScenarioScreen.isOpen] (also when the open was unexpected), and never
 /// after a rejected one. `persistentState()`, if given, is called on the lock screen after attempts 1, 2 and 5.
-/// `log`, if given, gets one line per attempt: its number and outcome, never the PIN or its role.
+/// `log`, if given, gets one line per attempt: its number and outcome, never the PIN or its role. The outcome
+/// includes [ScenarioScreen.wallet], which is profile data: log it only from a test vault, never from a vault with
+/// real or production-like profiles.
 ///
 /// The attempts and their checks (the state checks only when `persistentState` is given):
 ///

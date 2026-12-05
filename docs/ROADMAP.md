@@ -24,7 +24,7 @@ change, and an external audit of the library before it protects real funds.
       `v0.1.0-alpha.4` with the audit fixes, R8 rules in the AAR and the checks in Kotlin).
 - [x] CI that stays green despite scarce macOS runners: required iOS checks on Intel, the iOS demo daily on Apple
       Silicon, the Android demo on every push.
-- [ ] Talk to wallet teams: Bull Bitcoin and Cake Wallet (both Flutter) and Zodl contacted on 2026-12-02, then
+- [ ] Talk to wallet teams: three teams (two of them Flutter wallets) contacted on 2026-12-02, then
       other wallets. Ask whether they would integrate the library directly or prefer a ready-made plugin (below);
       their answer sets the order of the next milestones.
 - [ ] Grant applications (HRF, OpenSats, ZCG, MAGIC) with an external audit as a separate milestone.
@@ -51,8 +51,8 @@ In priority order. 1 and 2 remove most of the risk; 3 and 4 make agent-driven in
      "done" until it passes. The demo runs it in CI on the Android emulator and the iOS simulator.
 2. **Platform adapters** — so wallets stop hand-writing the security-sensitive glue.
    - `duress_flutter`: Flutter plugin with the device secret (Android Keystore/StrongBox, iOS Secure Enclave) built
-     in, a neutral file location, backup exclusion, and vault calls off the UI isolate. First, because Cake is a
-     Flutter wallet.
+     in, a neutral file location, backup exclusion, and vault calls off the UI isolate. First, because two of the
+     wallets contacted are Flutter wallets.
    - Then thin Android (Kotlin) and iOS (Swift) adapters with the same responsibilities.
 3. **UI components** — the parts where most existing wallets leaked.
    - PIN entry with an explicit OK button and keyboard learning disabled.

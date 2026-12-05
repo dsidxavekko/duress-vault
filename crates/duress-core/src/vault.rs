@@ -85,7 +85,8 @@ pub enum ProfileKind {
 pub struct ProfileInfo {
     pub id: ProfileId,
     pub kind: ProfileKind,
-    /// For a panic PIN: the decoy it opens.
+    /// For a panic PIN: the decoy it opens. `None` for a decoy, and for a panic PIN whose slot cannot be read
+    /// (damaged; entering that PIN still wipes every other profile, `docs/SPEC.md` §5 step 6).
     pub opens: Option<ProfileId>,
 }
 
@@ -419,9 +420,12 @@ impl Admin {
             .map(|e| {
                 let (kind, opens) = match e.kind {
                     SlotKind::Decoy => (ProfileKind::Decoy, None),
-                    _ => match file.read_slot(e.index as usize, &e.key)? {
-                        SlotContent::Panic { decoy_index, .. } => (ProfileKind::Panic, Some(ProfileId(decoy_index))),
-                        _ => return Err(Error::Corrupt),
+                    _ => match file.read_slot(e.index as usize, &e.key) {
+                        Ok(SlotContent::Panic { decoy_index, .. }) => {
+                            (ProfileKind::Panic, Some(ProfileId(decoy_index)))
+                        }
+                        // A damaged panic slot is still listed, so that it can be removed.
+                        _ => (ProfileKind::Panic, None),
                     },
                 };
                 Ok(ProfileInfo { id: ProfileId(e.index), kind, opens })
@@ -502,8 +506,10 @@ impl Admin {
             let pos = dir.iter().position(|e| e.index == id.0).ok_or(Error::UnknownProfile)?;
             for e in dir.iter().filter(|e| e.kind == SlotKind::Panic && e.index != id.0) {
                 let i = e.index as usize;
-                let SlotContent::Panic { decoy_index, decoy_key, mut wipe } = file.read_slot(i, &e.key)? else {
-                    return Err(Error::Corrupt);
+                // A damaged panic slot is skipped: its wipe list is unusable anyway (entering its PIN wipes every
+                // other slot, SPEC §5 step 6), so it must not block managing the other profiles.
+                let Ok(SlotContent::Panic { decoy_index, decoy_key, mut wipe }) = file.read_slot(i, &e.key) else {
+                    continue;
                 };
                 if decoy_index == id.0 {
                     return Err(Error::InUse);
@@ -544,10 +550,10 @@ impl Admin {
                 let old_key = dir[pos].key.clone();
                 let content = file.read_slot(id.0 as usize, &old_key)?;
                 if content.kind() == SlotKind::Decoy {
-                    // Panic PINs carry the decoy's key; re-point them.
+                    // Panic PINs carry the decoy's key; re-point them. A damaged panic slot is skipped (see `remove`).
                     for e in dir.iter().filter(|e| e.kind == SlotKind::Panic) {
                         let i = e.index as usize;
-                        if let SlotContent::Panic { decoy_index, wipe, .. } = file.read_slot(i, &e.key)? {
+                        if let Ok(SlotContent::Panic { decoy_index, wipe, .. }) = file.read_slot(i, &e.key) {
                             if decoy_index == id.0 {
                                 let c = SlotContent::Panic { decoy_index, decoy_key: key.clone(), wipe };
                                 file.write_slot(i, &e.key, &c)?;

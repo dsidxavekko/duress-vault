@@ -18,8 +18,9 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # A tag runs no CI of its own: release only a commit that already passed CI and Mobile (push it to main first).
-  # CI and Mobile skip commits that change only documentation, so walk back to the newest commit they ran on and
+  # A tag runs no CI of its own: release only a commit that already passed CI, Mobile and the short fuzz run (push
+  # it to main first). The Apple Silicon iOS workflow is left out: its runners are often unavailable. These workflows
+  # skip commits that change only documentation, so walk back to the newest commit they ran on and
   # require every commit after it to be documentation only.
   gate:
     name: CI passed on this commit
@@ -33,7 +34,7 @@ jobs:
           fetch-depth: 100
       - env:
           GH_TOKEN: ${{ github.token }}
-        run: scripts/release-gate.sh "$GITHUB_SHA" ci.yml mobile.yml
+        run: scripts/release-gate.sh "$GITHUB_SHA" ci.yml mobile.yml fuzz.yml
 
   android:
     name: Build Android and Linux
