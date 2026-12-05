@@ -21,7 +21,8 @@ change, and an external audit of the library before it protects real funds.
       [INTEGRATION.md](INTEGRATION.md).
 - [x] Release workflow with prebuilt packages, checksums and build provenance (`v0.1.0-alpha.1`, `v0.1.0-alpha.2`
       with the iOS simulator on Intel Macs, `v0.1.0-alpha.3` with the integration checker,
-      `v0.1.0-alpha.4` with the audit fixes, R8 rules in the AAR and the checks in Kotlin).
+      `v0.1.0-alpha.4` with the audit fixes, R8 rules in the AAR and the checks in Kotlin, `v0.1.0-alpha.5` with
+      fixes from a second internal review).
 - [x] CI that stays green despite scarce macOS runners: required iOS checks on Intel, the iOS demo daily on Apple
       Silicon, the Android demo on every push.
 - [ ] Talk to wallet teams: three teams (two of them Flutter wallets) contacted on 2026-12-02, then
