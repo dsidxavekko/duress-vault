@@ -132,8 +132,14 @@ Every file, DataStore and Keystore key that belongs to one wallet is a possible 
   `session.blobKey()` (for example HMAC-SHA256 of the blob key and the logical name, then AES-GCM). Put them next to
   the vault. Without the decoy's PIN nobody can tell which files are its, or read them. Removing the decoy deletes
   every 32-hex name.
-- **DataStore of a decoy:** the file name is `session.blobName("datastore/<name>")`; DataStore contents are not
+- **Small per-wallet preferences go into the slot's `settings`, not a DataStore per decoy.** A decoy's DataStore
+  file appears the first time the decoy saves anything (a reminder date, "this screen was opened"), so two copies of
+  the app's data, before and after, show that a second wallet was used. If a decoy must have a DataStore of its own
+  (more than fits in `settings`), name it `session.blobName("datastore/<name>")`; DataStore contents are not
   encrypted, so keep anything sensitive out of them.
+- **Write nothing on unlock alone.** In the first integration, Home started a "backup reminder" clock for whichever
+  wallet opened, so the decoy's very first unlock created its settings file; the PIN scenario caught it. Guard such
+  writes to the real wallet, or keep them in `settings`.
 - **The real wallet's files that the locked app reads** (widget balance, alert state, scheduled-transfer reminders,
   the address shown before unlock) cannot be keyed by the vault. Keep their existing names and Keystore keys, and
   turn those features off inside decoys (Gallium already did). This is a conscious trade-off, see

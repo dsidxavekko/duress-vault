@@ -74,9 +74,15 @@ decoys.
 | --- | --- |
 | Vault file | One neutral name (e.g. `files/s/c7`), created on first launch even without decoys — then its presence means nothing. In a directory of its own that is excluded from OS backups (§4) |
 | Wallet settings (currency, language, network, account list) | **Only** in the profile's `settings`. No `isDuressEnabled`, number of PINs or "last opened profile" in SharedPreferences / UserDefaults |
+| Small per-profile state (reminders, tutorial progress, alert switches, which features were used) | In the profile's `settings` as well, not in a preference file or database per profile. A decoy's own file appears the first time the decoy saves anything, so two copies of the app's data, taken before and after, show that a second wallet was used. `settings` is re-encrypted with every write of the vault and never changes the file's size. Mind the limit: `secret` and `settings` together hold at most 3,948 bytes (SPEC §3.1) |
 | SDK databases (BDK SQLite, Zcash cache, Monero wallet files) | Name via `session.blob_name("bdk.sqlite")`, encrypt contents with `session.blob_key()`. The same number and roughly the same size of files for every profile; write them in random order (R10, R12) |
 | Keystore / Keychain keys | Do not create a per-profile key whose name reveals the profile. One neutral key for the device secret |
 | Logs, crash reports, analytics | Never record the profile kind, the unlock outcome or the number of profiles |
+
+**Unlocking alone writes nothing outside the vault.** Opening a profile must not create or change any file of the
+app's own: no "first opened" date, no "last seen" time, no cache warmed up on the way to the home screen. Writes
+that follow a person's action come later, and go into `settings` where they can (above). The PIN scenario checks this
+("app state does not depend on the open profile").
 
 ## 3. UI behaviour (R14)
 
@@ -143,7 +149,12 @@ sets from the same IP — which links the decoy to the real wallet. Sync only th
 - Auto-wipe after N failed attempts (`max_attempts`) is disabled by default; enable it only after confirming a
   backup exists.
 
-## 7. Limitations worth telling the user
+## 7. Limitations and advice worth telling the user
+
+- **Turn the phone off before a checkpoint, a border, or anywhere it may be taken.** A phone that has not been
+  unlocked since it was switched on keeps every app's data encrypted by its screen lock: the hardest state for any
+  data extraction, and it costs nothing. Once the phone has been unlocked, its data is in a weaker state whatever the
+  app does. Say this in the help text of the duress mode, next to how the decoy works.
 
 - No protection against a forensic lab (A4) or malware on the device (A5).
 - No help if the attacker knows the xpub or the expected balance (A3) — then only panic helps.

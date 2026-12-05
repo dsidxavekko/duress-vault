@@ -189,6 +189,9 @@ session.setSettings(newSettingsJson)          // or session.save(Profile(secret,
 
 The write goes only into the open profile's slot. Never write profile-dependent state anywhere else
 (SharedPreferences, UserDefaults, file names): no `isDuressEnabled`, no "last opened profile", no PIN count.
+Small per-profile state — reminders, tutorial progress, which features were used — belongs in `settings` too, not in
+a preference file per profile: a decoy's own file appears the first time it is used (INTEGRATION.md §2). And do not
+write anything merely because a profile was opened.
 
 ### 4.5 SDK databases and other files
 
@@ -293,10 +296,12 @@ gets no such lock.
 
 - [ ] Device secret from hardware-backed storage, neutral key alias (INTEGRATION.md §1).
 - [ ] Vault created on first launch for every user; neutral file name; excluded from OS backups (§4).
-- [ ] No profile-dependent state outside the vault and its blob files (§2).
+- [ ] No profile-dependent state outside the vault and its blob files; small per-profile state in `settings`;
+      nothing written on unlock alone (§2).
 - [ ] Same UI, same screens, same timing for every profile; manual PIN confirmation; keyboard learning off (§3).
 - [ ] Panic and auto-wipe only after a backup warning (§6).
 - [ ] Network sync only for the open profile (§5).
+- [ ] Help text of the duress mode says: turn the phone off before a checkpoint or a border (§7).
 - [ ] Tested on real phones with all four outcomes, including "after a panic, the real PIN is rejected".
 
 Questions, or something that does not fit your wallet: open an issue. Security problems: [SECURITY.md](../SECURITY.md).

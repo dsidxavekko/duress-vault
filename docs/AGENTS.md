@@ -84,8 +84,9 @@ path in storage that is excluded from OS backups; created with the first wallet,
 **Phase 4 — the PIN class.** One implementation of the existing interface on top of `unlock`/`openAdmin`
 (ANDROID.md §4 has the mapping table). Instrumented tests for the four outcomes, restarts and attempt counting.
 
-**Phase 5 — per-profile data.** Move every per-wallet file of a decoy to `blobName`/`blobKey`; remove per-profile
-Keystore aliases and preference names; list what the real wallet must keep readable while locked, and turn those
+**Phase 5 — per-profile data.** Put small per-wallet preferences into the slot's `settings`; move every larger
+per-wallet file of a decoy to `blobName`/`blobKey`; make sure unlocking alone writes nothing outside the vault; remove
+per-profile Keystore aliases and preference names; list what the real wallet must keep readable while locked, and turn those
 features off in decoys. Tests: stores keep wallets apart; removing a decoy leaves no file behind.
 
 **Phase 6 — biometrics.** Real wallet only, off while a decoy exists, re-checked when enabled.

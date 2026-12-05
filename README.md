@@ -33,7 +33,8 @@ Zcash or anything else) can plug in, so the protection is done once, carefully, 
 What it does **not** protect against: a forensic lab that takes your phone apart, spyware already on the phone, or
 an attacker who already knows exactly how much money you have. Without the optional device secret (a key kept in the
 phone's secure hardware), someone who can replace the vault file can also reset or max out its wrong-PIN counter;
-wallets should set the device secret.
+wallets should set the device secret. One habit helps against data extraction more than any app can: turn the
+phone off before a checkpoint or a border, so that its data stays locked until you unlock it again.
 
 ## For wallet teams
 
