@@ -940,6 +940,10 @@ TIMING_MIN_SAMPLES = 30  # per outcome; fewer is a warning
 TIMING_OUTCOMES = {"real", "duress", "panic", "wrong"}
 
 
+def _not_measured(missing: list[str]) -> str:
+    return f"outcomes not measured: {', '.join(missing)} (measure real, duress, panic and wrong PINs)"
+
+
 NO_STATE = ("no persistentState given: the app's settings and files outside the vault were not compared between "
             "profiles and before/after the panic")
 
@@ -959,6 +963,7 @@ class Part:
     warnings: list[str] | None = None
     run_id: str = ""
     no_state: bool | None = None  # a PIN scenario run without persistentState
+    missing_outcomes: list[str] | None = None  # timing outcomes of TIMING_OUTCOMES the report did not measure
 
 
 def _num(x) -> bool:
@@ -993,12 +998,15 @@ def _scenario_part(r: dict, where: str) -> Part:
 
 def _timing_part(r: dict, where: str) -> Part:
     outcomes, pairs, threshold = r.get("outcomes"), r.get("pairs"), r.get("threshold")
+    # Every key used below must be a string: an unhashable value (a list) would raise TypeError in `in outcomes`.
     if not (isinstance(outcomes, dict) and len(outcomes) >= 2 and all(
-            isinstance(o, dict) and isinstance(o.get("n"), int) and _num(o.get("median_ms"))
+            isinstance(o, dict) and isinstance(o.get("n"), int) and not isinstance(o.get("n"), bool)
+            and _num(o.get("median_ms"))
             for o in outcomes.values())):
         raise ReportError(f"{where}: unlock-timing report needs \"outcomes\" with at least 2 {{n, median_ms}}")
     if not (isinstance(pairs, list) and pairs and all(
-            isinstance(p, dict) and p.get("a") in outcomes and p.get("b") in outcomes and _num(p.get("t"))
+            isinstance(p, dict) and isinstance(p.get("a"), str) and isinstance(p.get("b"), str)
+            and p["a"] in outcomes and p["b"] in outcomes and _num(p.get("t"))
             for p in pairs)):
         raise ReportError(f"{where}: unlock-timing report needs \"pairs\" of {{a, b, t}} between its outcomes")
     if not _num(threshold) or threshold <= 0:
@@ -1017,14 +1025,15 @@ def _timing_part(r: dict, where: str) -> Part:
                         "only large differences")
     missing = sorted(TIMING_OUTCOMES - set(outcomes))
     if missing:
-        warnings.append(f"outcomes not measured: {', '.join(missing)} (measure real, duress, panic and wrong PINs)")
+        warnings.append(_not_measured(missing))
     expected = {(a, b) for i, a in enumerate(outcomes) for b in list(outcomes)[i + 1:]}
     if {(p["a"], p["b"]) for p in pairs} != expected:
         failures.append("the report does not compare every pair of outcomes")
     medians = ", ".join(f"{k} {v['median_ms']:.0f}" for k, v in outcomes.items())
     summary = (f"largest |t| = {t:.2f} ({worst['a']} vs {worst['b']}) {'>=' if failures else '<'} "
                f"{TIMING_THRESHOLD}; n = {n} per outcome; median ms: {medians}")
-    return Part("unlock-timing", "fail" if failures else "pass", summary, failures=failures, warnings=warnings)
+    return Part("unlock-timing", "fail" if failures else "pass", summary, failures=failures, warnings=warnings,
+                missing_outcomes=missing or None)
 
 
 def parse_report_line(payload: str, where: str) -> Part:
@@ -1043,12 +1052,13 @@ def parse_report_line(payload: str, where: str) -> Part:
     if r.get("result") not in ("pass", "fail"):
         raise ReportError(f"{where}: \"result\" must be \"pass\" or \"fail\"")
     check = r.get("check")
-    if check == "pin-scenario":
-        part = _scenario_part(r, where)
-    elif check == "unlock-timing":
-        part = _timing_part(r, where)
-    else:
+    if check not in ("pin-scenario", "unlock-timing"):
         raise ReportError(f"{where}: unknown check {check!r}")
+    try:
+        part = (_scenario_part if check == "pin-scenario" else _timing_part)(r, where)
+    except (TypeError, KeyError, AttributeError) as e:
+        # A shape the validation above did not foresee: still a usage error with the line, never a traceback.
+        raise ReportError(f"{where}: malformed {check} report ({e})") from None
     if r["result"] == "fail" and part.result == "pass":
         part.result, part.failures = "fail", ["the report says fail"]
     part.source = where
@@ -1085,7 +1095,8 @@ def combine(static: Part, device: list[Part], require_all: bool, strict: bool,
     """All parts, one per run, with a `missing` entry for each device part never run; and whether the whole fails.
 
     With `require_all`, a PIN scenario without persistentState fails: the profile-revealing state outside the vault
-    is the one thing the other checks cannot see. With `run_id`, a report from any other run fails, so an old log
+    is the one thing the other checks cannot see; so does a timing report that did not measure every outcome (real,
+    duress, panic and wrong): the pairs that matter are duress and panic against real. With `run_id`, a report from any other run fails, so an old log
     cannot stand in for this run."""
     for p in device:
         if run_id is not None and p.run_id != run_id:
@@ -1098,6 +1109,10 @@ def combine(static: Part, device: list[Part], require_all: bool, strict: bool,
             p.result = "fail"
             p.warnings = [w for w in p.warnings or [] if w != NO_STATE]
             p.failures = (p.failures or []) + [NO_STATE + " (required with --all)"]
+        if require_all and p.missing_outcomes:
+            p.result = "fail"
+            p.warnings = [w for w in p.warnings or [] if w != _not_measured(p.missing_outcomes)]
+            p.failures = (p.failures or []) + [_not_measured(p.missing_outcomes) + " (required with --all)"]
     parts = [static] + device
     for check in ("pin-scenario", "unlock-timing"):
         if not any(p.check == check for p in device):
@@ -1194,6 +1209,9 @@ def main(argv: list[str] | None = None) -> int:
     if unknown:
         print(f"duress-check: unknown rule(s): {', '.join(unknown)} (see --list-rules)", file=sys.stderr)
         return 2
+    if a.run_id is not None and not a.run_id.strip():
+        print("duress-check: --run-id is empty (is the variable holding it set?)", file=sys.stderr)
+        return 2
     if not os.path.isdir(a.path):
         print(f"duress-check: {a.path} is not a directory", file=sys.stderr)
         return 2
@@ -1220,7 +1238,7 @@ def main(argv: list[str] | None = None) -> int:
         }
         if combined:
             out["all_required"] = a.all
-            out["parts"] = [{k: v for k, v in asdict(p).items() if v not in (None, "", []) and k != "no_state"}
+            out["parts"] = [{k: v for k, v in asdict(p).items() if v not in (None, "", []) and k not in ("no_state", "missing_outcomes")}
                             for p in parts]
         json.dump(out, sys.stdout, indent=2)
         print()

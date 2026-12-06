@@ -7,8 +7,21 @@ commit=$1
 shift
 repo=${GITHUB_REPOSITORY:-$(gh repo view --json nameWithOwner --jq .nameWithOwner)}
 
+# Files a commit changes on the first-parent line. Against the first parent, not with a bare `git diff-tree`, which
+# lists nothing for a merge commit and would make any merge look docs-only.
+changed_files() {
+  if git rev-parse -q --verify "$1^1" >/dev/null; then
+    git diff --name-only "$1^1" "$1"
+  else
+    git diff-tree --no-commit-id --name-only -r --root "$1"
+  fi
+}
+
 docs_only() {
-  ! git diff-tree --no-commit-id --name-only -r --root "$1" | grep -qvE '\.md$|^docs/|^LICENSE-'
+  local files
+  files=$(changed_files "$1")
+  [ -z "$files" ] && return 0
+  ! grep -qvE '\.md$|^docs/|^LICENSE-' <<<"$files"
 }
 
 for wf in "$@"; do

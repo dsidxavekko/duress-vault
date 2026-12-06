@@ -76,9 +76,11 @@ The verdict is the checker's own, not the line's `result`:
   panic) are required with `--all` and only a warning without it.
 - **Run id:** with `--run-id`, every report line must carry that `run_id` (`package:duress` adds it from
   `--dart-define=DURESS_CHECK_RUN_ID`), so the log of an older run cannot be passed off as this one. The lines are
-  not signed: the check stops mistakes and stale logs, not someone who forges a log on purpose.
+  not signed: the check stops mistakes and stale logs, not someone who forges a log on purpose. An empty
+  `--run-id` is refused (exit 2), so an unset CI variable cannot switch the check off.
 - **Unlock timing:** every pair of outcomes must be compared and have `|t| < 4.5`, whatever threshold the report
-  used. Fewer than 30 samples per outcome, or a missing real, duress, panic or wrong outcome, is a warning.
+  used. Every outcome (`real`, `duress`, `panic`, `wrong`) is required with `--all` and only a warning without it:
+  the pairs that matter are duress and panic against real. Fewer than 30 samples per outcome is a warning.
 - **Several runs** (devices, platforms) are all listed; any failing run fails the whole.
 - With `--strict`, warnings of every part fail the check too; with `--json`, `result` is the verdict over all parts
   and `parts` lists each run (`check`, `result`, `summary`, `source`, `device`, `failures`, `warnings`).

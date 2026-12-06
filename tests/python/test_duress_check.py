@@ -735,12 +735,25 @@ class DeviceReports(unittest.TestCase):
         self.assertEqual(self.parts(scenario_line(), timing_line(t=-1e9))[0], 1)
 
     def test_warnings_fail_with_strict(self):
-        lines = (scenario_line(), timing_line(n=10, labels=("real", "duress", "wrong")))
+        lines = (scenario_line(), timing_line(n=10))
         code, out = self.run_all(*lines)
         self.assertEqual(code, 0, out)
         self.assertIn("WARNING: only 10 samples per outcome", out)
-        self.assertIn("WARNING: outcomes not measured: panic", out)
         self.assertEqual(self.run_all(*lines, args=("--all", "--strict"))[0], 1)
+
+    def test_all_requires_every_timing_outcome(self):
+        # Real against wrong alone says nothing: a wrong PIN is visible anyway. Duress and panic are what matter.
+        lines = (scenario_line(), timing_line(labels=("real", "wrong")))
+        code, out = self.run_all(*lines)
+        self.assertEqual(code, 1, out)
+        self.assertIn("FAIL: outcomes not measured: duress, panic (measure real, duress, panic and wrong PINs) "
+                      "(required with --all)", out)
+        self.assertNotIn("WARNING: outcomes not measured", out)
+        self.assertNotIn("all passed", out)
+        code, out = self.run_all(*lines, args=())
+        self.assertEqual(code, 0, out)
+        self.assertIn("WARNING: outcomes not measured: duress, panic", out)
+        self.assertEqual(self.run_all(scenario_line(), timing_line())[0], 0)
 
     def test_all_requires_persistent_state(self):
         code, out = self.run_all(scenario_line(state=False), timing_line())
@@ -764,6 +777,11 @@ class DeviceReports(unittest.TestCase):
         code, out = self.run_all(scenario_line(), timing_line(), args=("--all", "--run-id", "43-1"))
         self.assertEqual(code, 1)
         self.assertIn("report has no run_id", out)
+        # An unset CI variable must not switch the binding off.
+        for empty in ("", "  "):
+            with self.subTest(run_id=empty), redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(self.run_all(scenario_line(), timing_line(), args=("--all", "--run-id", empty))[0], 2)
+                self.assertIn("--run-id is empty", err.getvalue())
 
     def test_unreadable_reports_are_usage_errors(self):
         bad = [
@@ -773,6 +791,12 @@ class DeviceReports(unittest.TestCase):
             dc.REPORT_PREFIX + '{"format": 1, "check": "pin-scenario", "result": "ok", "steps": []}',
             dc.REPORT_PREFIX + '{"format": 1, "check": "unlock-timing", "result": "pass", "threshold": 4.5, '
                                '"outcomes": {"real": {"n": 30, "median_ms": 1}}, "pairs": []}',
+            # Shapes that used to crash with a TypeError traceback.
+            timing_line().replace('"a": "real"', '"a": ["real"]', 1),
+            timing_line().replace('"b": "duress"', '"b": {"x": 1}', 1),
+            timing_line().replace('"n": 30', '"n": true', 1),
+            dc.REPORT_PREFIX + '{"format": 1, "check": "unlock-timing", "result": "pass", "threshold": 4.5, '
+                               '"outcomes": [], "pairs": []}',
         ]
         for line in bad:
             with self.subTest(line=line), redirect_stderr(io.StringIO()) as err:
