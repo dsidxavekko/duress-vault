@@ -172,6 +172,12 @@ Usually only two things:
 - The decoy screen of an existing app may need one new message (for example after a migration, step 9).
 - Do not add anything that differs between profiles before the wallet screen is shown (no "loading decoy…").
 
+Keyboards: a PIN pad drawn by the app needs nothing. A system-keyboard field for a PIN, password or seed must turn
+off personalised learning. In XML layouts that is `android:imeOptions="flagNoPersonalizedLearning"`; Jetpack Compose
+never sets the flag, whatever the `KeyboardOptions`, so wrap such fields in the `InterceptPlatformTextInput`
+interceptor from [INTEGRATION.md §3](INTEGRATION.md). The checker's `pin-keyboard` rule reports both. Gallium's
+cloud-backup password fields were the first fields it caught.
+
 ## 8. Signing
 
 Read the seed through the vault for every signature, as the app did before. The extra ~750 ms is the price of

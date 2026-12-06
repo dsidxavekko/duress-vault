@@ -133,3 +133,5 @@ End with a short report for the human:
   (no file of the decoy's own, same vault size), do not delete them.
 - Static scanners may flag names that only an identifier carries (`decoyStorage()`). Check the value, then mark them.
 - Release builds with R8 break JNA without keep rules; debug builds hide this.
+- Jetpack Compose never sets `IME_FLAG_NO_PERSONALIZED_LEARNING`, even for password fields. Wrap PIN, password and
+  seed fields in the interceptor from INTEGRATION.md §3; `pin-keyboard` fails the scan until you do.

@@ -41,8 +41,8 @@ In priority order. 1 and 2 remove most of the risk; 3 and 4 make agent-driven in
    prompt" would be unsafe.
    - [x] Static scan of the app for traces outside the vault: profile flags in SharedPreferences/UserDefaults, file
      or key names mentioning duress/decoy/hidden, per-profile Keystore/Keychain aliases, vault file not excluded from
-     OS backups, PIN fields with keyboard learning on — `tools/duress-check` (first version; see its README for
-     what it does not cover yet).
+     OS backups, PIN fields with keyboard learning on (Flutter, Android layouts, Jetpack Compose, SwiftUI) —
+     `tools/duress-check` (see its README for what it does not cover yet).
    - [x] End-to-end scenario on a device: real, duress, panic and wrong PINs; after a panic the real PIN is rejected;
      the app looks the same for every profile — `package:duress/pin_scenario.dart` (15 checks, including the
      app's files and settings outside the vault; the app supplies `unlock`/`lock` callbacks). Flutter first; the
