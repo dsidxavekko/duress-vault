@@ -24,7 +24,7 @@ Details: `docs/SPEC.md`.
 | Path | Contents |
 | --- | --- |
 | `crates/duress-core` | Rust core: format, KDF, unlocking, panic, profile management, BIP-85 |
-| `crates/duress-ffi` | UniFFI bindings (Kotlin, Swift, Python, Dart), UniFFI 0.31.2; zeroes every heap block before freeing it (`wipe_alloc`) |
+| `crates/duress-ffi` | UniFFI bindings (Kotlin, Swift, Python, Dart), UniFFI 0.31.2; zeroes every heap block before freeing it (`wipe_alloc`, default feature `wipe-alloc`) |
 | `crates/duress-dart-gen` | Dart bindings generator using uniffi-dart (pinned to a `main` commit after tag `v0.2.1+v0.31.2` with buffer-ownership fixes) |
 | `android/` | Android library (Gradle) with Kotlin bindings, instrumented tests and benchmarks; `scripts/build-android.sh` builds the `.so` files and generates Kotlin |
 | `ios/` | Swift package with an XCFramework (iPhone + simulator) and tests; `scripts/build-ios.sh` builds the libraries and generates Swift |

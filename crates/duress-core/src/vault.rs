@@ -147,6 +147,11 @@ impl Shared {
 
     /// One unlock attempt (SPEC §5, steps 1–7).
     fn attempt(&self, pin: &[u8]) -> Result<Opened> {
+        // A bad argument is not an attempt: reject it before the file is touched, so it neither counts toward
+        // `max_attempts` nor writes.
+        if pin.is_empty() {
+            return Err(Error::InvalidArgument("PIN must not be empty"));
+        }
         let _g = self.guard()?;
         let mut file = self.load()?;
 
@@ -196,12 +201,12 @@ impl Shared {
                 Opened { index: index as u8, key, profile, dir: Some(dir) }
             }
             SlotContent::Decoy { profile } => {
-                file.header.failed_attempts -= 1;
+                file.header.failed_attempts = file.header.failed_attempts.saturating_sub(1);
                 file.write_plaintext(index, &key, &pt);
                 Opened { index: index as u8, key, profile, dir: None }
             }
             SlotContent::Panic { decoy_index, decoy_key, wipe } => {
-                file.header.failed_attempts -= 1;
+                file.header.failed_attempts = file.header.failed_attempts.saturating_sub(1);
                 let d = decoy_index as usize;
                 for &w in &wipe {
                     let w = w as usize;

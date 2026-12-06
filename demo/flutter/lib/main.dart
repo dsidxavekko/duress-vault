@@ -27,6 +27,14 @@ class WalletView {
 
 Uint8List _bytes(String s) => Uint8List.fromList(utf8.encode(s));
 
+/// Overwrites byte arrays once the vault has its own copies (docs/INTEGRATION.md §2). The `String`s the text fields
+/// hold cannot be wiped; a wallet should keep a PIN as bytes from the keypad on.
+void _wipe(List<Uint8List> arrays) {
+  for (final a in arrays) {
+    a.fillRange(0, a.length, 0);
+  }
+}
+
 Profile _profile(String name, String balance) => Profile(
   secret: _bytes('demo-secret:$name'),
   settings: _bytes(jsonEncode({'name': name, 'balance': balance})),
@@ -50,8 +58,12 @@ Future<String> vaultPath() async {
 
 /// Deletes the demo vault (used by the integration test and the "reset demo" action).
 Future<void> resetDemo() async {
-  final f = File(await vaultPath());
-  if (f.existsSync()) f.deleteSync();
+  final path = await vaultPath();
+  // The vault, its lock file and a temporary file left by an interrupted write.
+  for (final name in [path, '$path.lock', '$path.tmp']) {
+    final f = File(name);
+    if (f.existsSync()) f.deleteSync();
+  }
 }
 
 const _device = MethodChannel('duress/device');
@@ -70,20 +82,34 @@ Future<Uint8List> deviceSecret() async {
 
 Future<void> _setup(String path, Uint8List secret, Map<String, String> v) =>
     Isolate.run(() {
-      final vault = Vault.withFile(
-        path: path,
-        config: VaultConfig(deviceSecret: secret),
-      );
-      final admin = vault.create(
-        config: CreateConfig(kdf: KdfConfig()),
-        primaryPin: _bytes(v['realPin']!),
-        profile: _profile(v['realName']!, v['realBalance']!),
-      );
-      final decoy = admin.addDecoy(
-        pin: _bytes(v['decoyPin']!),
-        profile: _profile(v['decoyName']!, v['decoyBalance']!),
-      );
-      admin.addPanic(pin: _bytes(v['panicPin']!), opens: decoy, alsoWipe: []);
+      final realPin = _bytes(v['realPin']!);
+      final decoyPin = _bytes(v['decoyPin']!);
+      final panicPin = _bytes(v['panicPin']!);
+      final real = _profile(v['realName']!, v['realBalance']!);
+      final fake = _profile(v['decoyName']!, v['decoyBalance']!);
+      try {
+        final vault = Vault.withFile(
+          path: path,
+          config: VaultConfig(deviceSecret: secret),
+        );
+        final admin = vault.create(
+          config: CreateConfig(kdf: KdfConfig()),
+          primaryPin: realPin,
+          profile: real,
+        );
+        final decoy = admin.addDecoy(pin: decoyPin, profile: fake);
+        admin.addPanic(pin: panicPin, opens: decoy, alsoWipe: []);
+      } finally {
+        _wipe([
+          realPin,
+          decoyPin,
+          panicPin,
+          real.secret,
+          real.settings,
+          fake.secret,
+          fake.settings,
+        ]);
+      }
     });
 
 class UnlockOutcome {
@@ -95,19 +121,26 @@ class UnlockOutcome {
 /// Opens whichever profile the PIN belongs to. Never says which kind of profile was opened.
 Future<UnlockOutcome> _unlock(String path, Uint8List secret, String pin) =>
     Isolate.run(() {
+      final pinBytes = _bytes(pin);
       try {
         final p = Vault.withFile(
           path: path,
           config: VaultConfig(deviceSecret: secret),
-        ).unlock(pin: _bytes(pin)).profile();
-        final s = jsonDecode(utf8.decode(p.settings)) as Map<String, dynamic>;
-        return UnlockOutcome(
-          WalletView(s['name'] as String, s['balance'] as String),
-        );
+        ).unlock(pin: pinBytes).profile();
+        try {
+          final s = jsonDecode(utf8.decode(p.settings)) as Map<String, dynamic>;
+          return UnlockOutcome(
+            WalletView(s['name'] as String, s['balance'] as String),
+          );
+        } finally {
+          _wipe([p.secret, p.settings]);
+        }
       } on InvalidPinDuressException {
         return const UnlockOutcome(null);
       } on CorruptDuressException {
         return const UnlockOutcome(null, unreadable: true);
+      } finally {
+        _wipe([pinBytes]);
       }
     });
 

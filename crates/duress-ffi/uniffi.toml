@@ -2,3 +2,9 @@
 # Must equal the `name:` in dart/duress/pubspec.yaml: the generated code locates the native library
 # through the Native Assets id `package:<package_name>/uniffi:duress_ffi`.
 package_name = "duress"
+
+[bindings.kotlin]
+# Free native objects through JNA's cleaner on every API level. UniFFI's default also tries java.lang.ref.Cleaner
+# (guarded at run time, but Android Lint reports API 33 calls as NewApi errors with minSdk 24), and its Android
+# cleaner needs androidx.annotation. JNA is already a dependency, and the same code serves the JVM bindings.
+disable_java_cleaner = true

@@ -1,6 +1,7 @@
 //! UniFFI bindings for `duress-core`.
 //!
-//! Every heap block on the Rust side is zeroed before it is freed ([`wipe_alloc`]), which covers the copies UniFFI
+//! With the default `wipe-alloc` feature every heap block on the Rust side is zeroed before it is freed
+//! ([`wipe_alloc`]), which covers the copies UniFFI
 //! makes of PINs, `secret`, `settings` and keys. The byte arrays the foreign side receives are its own copies and
 //! are **not** zeroed by the library: wipe them in the app when done (`docs/INTEGRATION.md`).
 
@@ -14,6 +15,8 @@ uniffi::setup_scaffolding!();
 
 pub mod wipe_alloc;
 
+// Behind the default `wipe-alloc` feature: a binary can have only one global allocator (see Cargo.toml).
+#[cfg(feature = "wipe-alloc")]
 #[global_allocator]
 static ALLOC: wipe_alloc::WipeOnFree<std::alloc::System> = wipe_alloc::WipeOnFree(std::alloc::System);
 

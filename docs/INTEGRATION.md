@@ -92,9 +92,18 @@ that follow a person's action come later, and go into `settings` where they can 
 ("app state does not depend on the open profile").
 
 **Wipe the bytes the library hands back.** On the Rust side every heap block is zeroed before it is freed, which
-covers the library's own copies of PINs, `secret`, `settings` and keys (`duress-ffi`'s
-`wipe_alloc`). The arrays your code receives or passes in are copies the platform owns, and only the app can clear
-them. Hold them as briefly as possible and overwrite them when done:
+covers the library's own copies of PINs, `secret`, `settings` and keys (`duress-ffi`'s `wipe_alloc`); the Dart
+bindings also zero the scratch copies they make of arguments on the way to Rust. The arrays your code receives or
+passes in are copies the platform owns, and only the app can clear them. Hold them as briefly as possible and
+overwrite them when done:
+
+> [!NOTE]
+> The zeroing allocator becomes the Rust allocator of the whole app. That is harmless when `duress-ffi` is a shared
+> library (Android, Dart/Flutter) or the only Rust static library in an iOS app. A binary can have only one global
+> allocator, so if your iOS app also links a Rust static library that defines its own (`#[global_allocator]`, for
+> example mimalloc), linking fails with duplicate `__rust_alloc` symbols. Build `duress-ffi` from source with
+> `--no-default-features` (feature `wipe-alloc` off) and make the allocator you keep zero blocks on free, or the
+> library's own copies are no longer wiped.
 
 | Platform | Type | How to wipe | What it cannot reach |
 | --- | --- | --- | --- |

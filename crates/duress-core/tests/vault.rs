@@ -159,6 +159,21 @@ fn primary_unlock_resets_attempt_counter() {
 }
 
 #[test]
+fn empty_pin_is_rejected_without_counting_or_writing() {
+    let (v, st, _) = setup();
+    v.open_admin(PRIMARY).unwrap().set_max_attempts(2).unwrap();
+    let writes = st.stores.load(Ordering::SeqCst);
+    for _ in 0..3 {
+        assert!(matches!(v.unlock(b""), Err(Error::InvalidArgument(_))));
+        assert!(matches!(v.open_admin(b""), Err(Error::InvalidArgument(_))));
+    }
+    assert_eq!(st.stores.load(Ordering::SeqCst), writes, "an empty PIN must not write");
+    // The counter is untouched: one wrong PIN stays below the limit of two.
+    assert!(matches!(v.unlock(b"1111"), Err(Error::InvalidPin)));
+    assert_eq!(secret(&v, PRIMARY).unwrap(), "real");
+}
+
+#[test]
 fn device_secret_binds_the_file() {
     let st = Arc::new(MemoryStorage::new());
     let with = |s: Option<[u8; 32]>| Vault::new(st.clone(), VaultOptions { device_secret: s, ..opts() });

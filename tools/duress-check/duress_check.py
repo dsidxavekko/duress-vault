@@ -236,9 +236,11 @@ def _blank(buf: list[str], a: int, b: int) -> None:
             buf[k] = " "
 
 
-def _skip_group(text: str, i: int, open_c: str, close_c: str) -> int:
+def _skip_group(text: str, i: int, open_c: str, close_c: str, end: int | None = None) -> int:
+    """Index just past the group that opens at `i`; `end` (default: the end of `text`) when it does not close
+    before `end`."""
     depth = 0
-    n = len(text)
+    n = len(text) if end is None else min(end, len(text))
     while i < n:
         if text[i] == open_c:
             depth += 1
@@ -248,6 +250,11 @@ def _skip_group(text: str, i: int, open_c: str, close_c: str) -> int:
                 return i + 1
         i += 1
     return n
+
+
+# How far past its `(` a call's arguments are followed. A widget tree can be one long call; this bounds the work on
+# unbalanced input.
+CALL_SCAN_LIMIT = 20000
 
 
 class Source:
@@ -284,6 +291,21 @@ class Source:
                         j += 1
                 _blank(code, i, j)
                 _blank(skel, i, j)
+                i = j
+                continue
+            if c == "#" and lang == "swift":
+                # Raw string: #"…"#, ##"…"##, #"""…"""# (no escapes, so the quote-and-backslash rules do not apply).
+                j = i
+                while j < n and text[j] == "#":
+                    j += 1
+                if j < n and text[j] == '"':
+                    q = '"""' if text.startswith('"""', j) else '"'
+                    closing = q + "#" * (j - i)
+                    end = text.find(closing, j + len(q))
+                    end = n if end < 0 else end
+                    _blank(skel, j + len(q), end)
+                    i = min(n, end + len(closing))
+                    continue
                 i = j
                 continue
             if c in "\"'`":
@@ -324,7 +346,7 @@ class Source:
         for m in re.finditer(r"([A-Za-z_]\w*)\s*\(", self.skel):
             name = m.group(1)
             open_i = m.end() - 1
-            close_i = _skip_group(self.skel[: open_i + 4000], open_i, "(", ")")
+            close_i = _skip_group(self.skel, open_i, "(", ")", open_i + CALL_SCAN_LIMIT)
             before = self.skel[max(0, m.start() - 120): m.start()]
             q = re.search(r"((?:[A-Za-z_]\w*\s*[?!]?\s*\.\s*)*)$", before)
             yield name, (q.group(1) if q else "").replace(" ", ""), m.start(), open_i + 1, close_i - 1
@@ -426,7 +448,7 @@ class Scanner:
                                r"Analytics|analytics|Crashlytics|crashlytics|Sentry|Firebase\w*|os|logging)[?!]?\.$")
     # `Timber.tag("x").w(…)`, `Log.withTag(…).i(…)`: the receiver chain goes through a call the qualifier stops at.
     LOG_TAGGED = re.compile(r"\b(?:Timber|Log|Logger|logger|_logger|log)\s*\.\s*(?:tag|withTag|named)\s*\([^()]*\)\s*\.\s*$")
-    TEXT_FIELDS = {"TextField", "TextFormField", "CupertinoTextField"}
+    TEXT_FIELDS = {"TextField", "TextFormField", "CupertinoTextField", "EditableText"}
 
     def scan_sources(self) -> None:
         for src in self.sources:
@@ -582,21 +604,39 @@ class Scanner:
         elif missing:
             self.add_at("pin-keyboard", src, start, f"{name} for a PIN/seed does not turn off: {', '.join(missing)}",
                         severity="warning")
-        m = re.search(r"onChanged\s*:", args)
-        if m and re.search(r"\.length\s*(?:==|>=)\s*\w+", args[m.end():m.end() + 600]):
+        m = re.search(r"onChanged\s*:\s*", args)
+        if not m:
+            return
+        handler = args[m.end():m.end() + 600]
+        # A tear-off (`onChanged: _onPinChanged`): look at the body of the function it names in the same file.
+        t = re.match(r"([A-Za-z_]\w*)\s*(?:[,)]|$)", handler)
+        if t:
+            d = re.search(r"(?<![\w.])" + re.escape(t.group(1)) + r"\s*\([^()]*\)\s*(?:async\s*)?(?:\{|=>)", src.code)
+            if d:
+                handler = src.code[d.end():d.end() + 600]
+        if re.search(r"\.length\s*(?:==|>=)\s*\w+", handler):
             self.add_at("pin-auto-submit", src, start, f"{name}.onChanged compares the input length")
 
     def _scan_keychain(self, src: Source) -> None:
         if src.lang not in ("swift", "objc"):
             return
-        for m in re.finditer(r"kSecAttr(?:Service|Account|Label|ApplicationTag|ApplicationLabel|Generic)\b"
-                             r"[^:\n,]*:\s*([^,\]\n]+)", src.code):
-            value = m.group(1)
+        attr = r"kSecAttr(?:Service|Account|Label|ApplicationTag|ApplicationLabel|Generic)\b"
+        forms = (
+            # Swift and Objective-C dictionary literals: `kSecAttrService as String: value`, `(id)kSecAttrAccount: value`
+            re.compile(attr + r"[^:\n,]*:\s*([^,\]\n]+)"),
+            # Objective-C: CFDictionarySetValue(dict, kSecAttrService, value)
+            re.compile(r"CFDictionarySetValue\s*\(\s*[^,]+,\s*" + attr + r"\s*,\s*([^\n;]+?)\)\s*;"),
+            # Objective-C: [dict setObject:value forKey:(__bridge id)kSecAttrService]
+            re.compile(r"setObject\s*:\s*([^\n;]+?)\s+forKey\s*:\s*(?:\([^)]*\)\s*)?" + attr),
+        )
+        found = sorted((m.start(), m.group(1)) for f in forms for m in f.finditer(src.code))
+        for start, value in found:
+            value = value.strip()
             w = revealing(value)
             if w:
-                self.add_at("keystore-alias", src, m.start(), f"Keychain item name names a profile ('{w}')")
+                self.add_at("keystore-alias", src, start, f"Keychain item name names a profile ('{w}')")
             elif PROFILE_INTERP.search(value) or re.search(r"\w*[pP]rofile\w*", value):
-                self.add_at("per-profile-name", src, m.start(), "Keychain item name is built from a profile")
+                self.add_at("per-profile-name", src, start, "Keychain item name is built from a profile")
 
     FILE_LITERAL = re.compile(r"['\"]([\w./ -]*\.(?:db|sqlite|sqlite3|realm|isar|hive|json|dat|bin|keys|wallet|"
                               r"txt|log|plist|xml|cache|wal|lock))['\"]")
@@ -694,7 +734,9 @@ class Scanner:
                          f"{', '.join(gaps)}{extra}", snip)
         # FLAG_SECURE
         if self.app_manifests():
-            evidence = re.compile(r"FLAG_SECURE|setRecentsScreenshotEnabled\s*\(\s*false")
+            # `clearFlags(…FLAG_SECURE)` turns it off: not evidence.
+            evidence = re.compile(r"^(?![^\n]*clearFlags)[^\n]*(?:FLAG_SECURE|setRecentsScreenshotEnabled\s*\(\s*false)",
+                                  re.M)
             if not any(evidence.search(s.code) for s in self.sources if s.lang in ("kt", "java", "dart", "js")) \
                     and not self._dep(("flutter_windowmanager", "flutter_windowmanager_plus", "screen_protector",
                                        "secure_application", "no_screenshot", "flutter_prevent_screenshot",
@@ -743,7 +785,17 @@ class Scanner:
         if not apps:
             return
         backup = re.compile(r"isExcludedFromBackup|NSURLIsExcludedFromBackupKey|[eE]xclude[ds]?FromBackup")
-        if not any(backup.search(s.code) for s in self.sources):
+        # A line that turns the exclusion off is not evidence: `isExcludedFromBackup = false`, `@NO forKey:…`.
+        off = re.compile(r"=\s*false\b|:\s*false\b|@NO\b|@\(NO\)|\bNO\s*forKey")
+
+        def excludes(code: str) -> bool:
+            for m in backup.finditer(code):
+                a, b = code.rfind("\n", 0, m.start()) + 1, code.find("\n", m.end())
+                if not off.search(code[a:b if b >= 0 else len(code)]):
+                    return True
+            return False
+
+        if not any(excludes(s.code) for s in self.sources):
             self.add("ios-backup", apps[0], None,
                      "Nothing in the code excludes files from iCloud/iTunes backup (isExcludedFromBackup)")
         snap = re.compile(r"UIVisualEffectView|UIBlurEffect|ignoreSnapshotOnNextApplicationLaunch|"

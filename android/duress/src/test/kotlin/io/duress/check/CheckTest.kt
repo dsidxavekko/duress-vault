@@ -113,6 +113,24 @@ class TimingCheckTest {
     }
 
     @Test
+    fun nonFiniteSamplesAreRefused() {
+        // NaN would make every comparison false: a report with it could pass, or fail to encode.
+        val report = TimingReport(
+            mapOf("a" to listOf(1.0, 2.0, 3.0), "b" to listOf(1.0, 2.0, 3.0), "c" to listOf(1.0, Double.NaN, 3.0)),
+        )
+        try {
+            report.passed
+            fail("NaN must be refused")
+        } catch (_: IllegalArgumentException) {
+        }
+        try {
+            welchT(listOf(1.0, Double.POSITIVE_INFINITY), listOf(1.0, 2.0))
+            fail("infinity must be refused")
+        } catch (_: IllegalArgumentException) {
+        }
+    }
+
+    @Test
     fun equalTimesPassAndARevealingOutcomeFails() {
         val pins = linkedMapOf("real" to "1", "duress" to "2", "panic" to "3", "wrong" to "4")
         var now = 0L

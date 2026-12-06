@@ -31,6 +31,8 @@ import kotlin.random.Random
 fun welchT(a: List<Double>, b: List<Double>): Double {
     require(a.size >= 2) { "a needs at least 2 values" }
     require(b.size >= 2) { "b needs at least 2 values" }
+    requireFinite(a, "a")
+    requireFinite(b, "b")
     val (ma, va) = meanVar(a)
     val (mb, vb) = meanVar(b)
     val se = sqrt(va / a.size + vb / b.size)
@@ -51,6 +53,8 @@ const val TIMING_CROP_KEEP = 0.9
 fun croppedWelchT(a: List<Double>, b: List<Double>): Double {
     require(a.size >= 2) { "a needs at least 2 values" }
     require(b.size >= 2) { "b needs at least 2 values" }
+    requireFinite(a, "a")
+    requireFinite(b, "b")
     val pooled = (a + b).sorted()
     val limit = pooled[min(floor(pooled.size * TIMING_CROP_KEEP).toInt(), pooled.size - 1)]
     val ca = a.filter { it <= limit }
@@ -64,6 +68,11 @@ fun median(xs: List<Double>): Double {
     val sorted = xs.sorted()
     return sorted[sorted.size / 2]
 }
+
+/** A NaN or infinite duration would turn t into NaN, which every comparison treats as false: the report could then
+ * pass, or fail to encode. Refuse it instead. */
+private fun requireFinite(xs: List<Double>, name: String) =
+    require(xs.all { it.isFinite() }) { "$name values must be finite" }
 
 const val DEFAULT_TIMING_THRESHOLD = 4.5
 

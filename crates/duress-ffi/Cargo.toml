@@ -17,7 +17,12 @@ path = "src/bin/uniffi-bindgen.rs"
 required-features = ["cli"]
 
 [features]
+default = ["wipe-alloc"]
 cli = ["uniffi/cli"]
+# Installs `wipe_alloc::WipeOnFree` as the global allocator. A binary can have only one, so an iOS app that links
+# this static library together with another Rust static library that defines its own must build without it
+# (`--no-default-features`) and zero memory in the allocator it keeps (docs/INTEGRATION.md §2).
+wipe-alloc = []
 
 [dependencies]
 duress-core = { path = "../duress-core" }

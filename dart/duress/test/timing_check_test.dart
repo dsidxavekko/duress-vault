@@ -176,6 +176,23 @@ void main() {
       expect(() => welchT([1], [1, 2]), throwsArgumentError);
       expect(() => welchT([1, 2], []), throwsArgumentError);
     });
+
+    test('throws for values that are not finite', () {
+      // NaN would make every comparison false: a report with it could pass, or fail to encode.
+      expect(() => welchT([1, double.nan], [1, 2]), throwsArgumentError);
+      expect(
+        () => croppedWelchT([1, 2], [1, double.infinity]),
+        throwsArgumentError,
+      );
+      expect(
+        () => TimingReport({
+          'a': [1, 2, 3],
+          'b': [1, 2, 3],
+          'c': [1, double.nan, 3],
+        }).passed,
+        throwsArgumentError,
+      );
+    });
   });
 
   group('median', () {

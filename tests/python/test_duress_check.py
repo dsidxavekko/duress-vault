@@ -251,6 +251,32 @@ class Ui(val context: Context) {
             ("storage-key", "error", 8),
         ])
 
+    def test_tear_offs_editable_text_and_long_calls(self):
+        app = good_app()
+        filler = "".join(f"    Text('row {i}'),\n" for i in range(400))  # pushes the last argument past 4000 chars
+        app["lib/fields.dart"] = f"""\
+void _onPinChanged(String v) {{
+  if (v.length == 6) submit(v);
+}}
+
+Widget a() => TextField(obscureText: true, enableSuggestions: false, autocorrect: false,
+    enableIMEPersonalizedLearning: false, onChanged: _onPinChanged);
+Widget b(TextEditingController c, FocusNode f) => EditableText(controller: c, focusNode: f, obscureText: true,
+    style: s, cursorColor: k, backgroundCursorColor: k);
+Widget c() => TextField(
+  obscureText: true,
+  decoration: InputDecoration(helper: Column(children: [
+{filler}  ])),
+  enableSuggestions: false,
+  autocorrect: false,
+  enableIMEPersonalizedLearning: false,
+);
+"""
+        self.assertEqual(rules(scan(app)), [
+            ("pin-auto-submit", "fields.dart", 5),
+            ("pin-keyboard", "fields.dart", 7),
+        ])
+
     def test_missing_suggestions_only_is_a_warning(self):
         app = good_app()
         app["lib/f.dart"] = "Widget f() => TextField(obscureText: true, enableIMEPersonalizedLearning: false);\n"
@@ -386,6 +412,13 @@ fun leaks(ctx: Context, profileId: Int) {
         app["pubspec.yaml"] += "  screen_protector: ^1.4.0\n"
         self.assertEqual(rules(scan(app)), [])
 
+    def test_clearing_flag_secure_is_not_evidence(self):
+        app = good_app()
+        app["android/app/src/main/kotlin/w/MainActivity.kt"] = GOOD_KOTLIN.replace(
+            "window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)",
+            "window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)")
+        self.assertEqual(rules(scan(app)), [("android-recents", "AndroidManifest.xml", None)])
+
     def test_layout_pin_field(self):
         app = good_app()
         app["android/app/src/main/res/layout/lock.xml"] = """\
@@ -424,6 +457,31 @@ func leaks(profileId: UInt32, seedPhrase: String) {
             ("per-profile-name", "Leaks.swift", 4),
             ("storage-key", "Leaks.swift", 2),
         ])
+
+    def test_objc_keychain_and_swift_raw_strings(self):
+        app = good_app()
+        app["ios/Runner/Keys.m"] = """\
+void keys(NSMutableDictionary *q, CFMutableDictionaryRef r) {
+  CFDictionarySetValue(r, kSecAttrService, CFSTR("decoy-wallet"));
+  [q setObject:@"hidden-wallet" forKey:(__bridge id)kSecAttrAccount];
+  [q setObject:@"c7" forKey:(__bridge id)kSecAttrLabel];
+}
+"""
+        app["ios/Runner/Raw.swift"] = """\
+let pattern = #"a "quoted" (part"#
+let path = dir.appendingPathComponent("decoy.sqlite")
+"""
+        self.assertEqual(rules(scan(app)), [
+            ("file-name", "Raw.swift", 2),
+            ("keystore-alias", "Keys.m", 2),
+            ("keystore-alias", "Keys.m", 3),
+        ])
+
+    def test_backup_exclusion_turned_off_is_not_evidence(self):
+        app = good_app()
+        app["ios/Runner/SceneDelegate.swift"] = GOOD_SWIFT.replace("isExcludedFromBackup = true",
+                                                                   "isExcludedFromBackup = false")
+        self.assertEqual(rules(scan(app)), [("ios-backup", "Runner.xcodeproj", None)])
 
     def test_missing_backup_exclusion_and_blur(self):
         app = good_app()

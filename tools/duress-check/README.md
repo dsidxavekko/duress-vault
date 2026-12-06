@@ -97,7 +97,7 @@ identifiers (`package:duress`, `…DuressException`, the `duress/v1/device-secre
 | `storage-key` | error | SharedPreferences / UserDefaults / DataStore / secure storage / Hive / AsyncStorage keys or values that name a profile |
 | `file-name` | error | File, directory or database names that name a profile (`File(…)`, `getDatabasePath(…)`, `appendingPathComponent(…)`, `"decoy.db"`, …) |
 | `per-profile-name` | error | File names, settings keys or Keystore/Keychain names built from a profile id (reveals how many profiles exist); use `session.blobName(…)` |
-| `keystore-alias` | error | Android Keystore aliases or Keychain service/account/label/tag that name a profile |
+| `keystore-alias` | error | Android Keystore aliases or Keychain service/account/label/tag that name a profile (Swift and Objective-C dictionary literals, `CFDictionarySetValue`, `setObject:forKey:`) |
 
 For `storage-key`, `file-name` and `keystore-alias` the name is judged by what lands on disk: string literals and
 the values of string constants defined in the scanned sources (`const val DIR = "decoy"`). A word that only an
@@ -107,11 +107,11 @@ is a UI string, not a setting.
 | `log-leak` | error | Logs, crash reports and analytics (`print`, `debugPrint`, `debugPrintSynchronously`, `Log.d`, `Timber` (also `Timber.tag(…)`), `NSLog`, `logger.*`, `log?.call`, `logEvent`, Crashlytics, Sentry, …) that name a profile |
 | `clipboard-seed` | error | A seed phrase, mnemonic or private key copied to the clipboard: by name (`mnemonic`, `secret`, `words`, `keyBytes`, …, also inside string interpolation) or through a local variable assigned from one; values named as public (`address`, `xpub`, …) pass |
 | `device-secret` | error | `VaultConfig` without a device secret, or with `null`/`nil` |
-| `pin-keyboard` | error | Flutter `TextField`s for PINs or seeds (obscured, or named pin/password/seed/mnemonic) without `enableIMEPersonalizedLearning: false`; Android password `EditText`s without `flagNoPersonalizedLearning`. Only `enableSuggestions`/`autocorrect` missing is a warning |
-| `pin-auto-submit` | warning | `onCompleted:` handlers and `onChanged` that compare the input length: a PIN checked at a fixed length reveals which PIN is which |
+| `pin-keyboard` | error | Flutter `TextField`s (also `TextFormField`, `CupertinoTextField`, `EditableText`) for PINs or seeds (obscured, or named pin/password/seed/mnemonic) without `enableIMEPersonalizedLearning: false`; Android password `EditText`s without `flagNoPersonalizedLearning`. Only `enableSuggestions`/`autocorrect` missing is a warning |
+| `pin-auto-submit` | warning | `onCompleted:` handlers and `onChanged` that compare the input length (inline, or in the function a tear-off such as `onChanged: _onPinChanged` names in the same file): a PIN checked at a fixed length reveals which PIN is which |
 | `android-backup` | error | The app manifest leaves backup on without rules that exclude the vault from cloud backup, device-to-device transfer and Android ≤ 11 backup. `allowBackup="false"` without `<device-transfer>` rules is a warning (Android 12+ still transfers) |
-| `ios-backup` | error | Nothing in the code sets `isExcludedFromBackup`. Set it on the vault's directory, not the file: the library replaces the file by rename on every write |
-| `android-recents` | warning | No `FLAG_SECURE` / `setRecentsScreenshotEnabled(false)` or a known plugin for it |
+| `ios-backup` | error | Nothing in the code sets `isExcludedFromBackup` (a line that sets it to `false` or `@NO` does not count). Set it on the vault's directory, not the file: the library replaces the file by rename on every write |
+| `android-recents` | warning | No `FLAG_SECURE` (outside `clearFlags`) / `setRecentsScreenshotEnabled(false)` or a known plugin for it |
 | `ios-snapshot` | warning | No blur or cover for the app-switcher snapshot (`UIVisualEffectView`, `AppLifecycleState.inactive`, a known plugin, …) |
 
 The backup and screenshot rules only check that the protection exists somewhere in the app, not that it covers the

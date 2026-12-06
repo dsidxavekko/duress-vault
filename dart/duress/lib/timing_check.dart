@@ -67,18 +67,27 @@ export 'check_report.dart' show reportLinePrefix;
 /// Welch's t statistic for two samples (sample variance with n-1). When the standard error is 0 (both samples
 /// constant), returns 0 if the means are equal and ±infinity if they differ: two constant, different samples are
 /// completely separated.
-/// Throws ArgumentError if either list has fewer than 2 values.
+/// Throws ArgumentError if either list has fewer than 2 values or a value that is not finite.
 double welchT(List<double> a, List<double> b) {
   if (a.length < 2)
     throw ArgumentError.value(a, 'a', 'needs at least 2 values');
   if (b.length < 2)
     throw ArgumentError.value(b, 'b', 'needs at least 2 values');
+  _requireFinite(a, 'a');
+  _requireFinite(b, 'b');
   final (ma, va) = _meanVar(a);
   final (mb, vb) = _meanVar(b);
   final se = sqrt(va / a.length + vb / b.length);
   if (se == 0)
     return ma == mb ? 0 : (ma > mb ? double.infinity : double.negativeInfinity);
   return (ma - mb) / se;
+}
+
+/// A NaN or infinite duration would turn t into NaN, which every comparison treats as false: the report could then
+/// pass, or fail to encode. Refuse it instead.
+void _requireFinite(List<double> xs, String name) {
+  if (!xs.every((x) => x.isFinite))
+    throw ArgumentError.value(xs, name, 'values must be finite');
 }
 
 /// Mean and sample variance (divided by n-1).
@@ -96,12 +105,14 @@ const double timingCropKeep = 0.9;
 /// Welch's t after dropping, from both samples, the values above the [timingCropKeep] percentile of the two pooled
 /// together (`sorted[min(floor(n * keep), n - 1)]`, as in timing.rs). Falls back to [welchT] on the whole samples
 /// when fewer than 2 values of either would remain: then one sample lies almost entirely above the other.
-/// Throws ArgumentError if either list has fewer than 2 values.
+/// Throws ArgumentError if either list has fewer than 2 values or a value that is not finite.
 double croppedWelchT(List<double> a, List<double> b) {
   if (a.length < 2)
     throw ArgumentError.value(a, 'a', 'needs at least 2 values');
   if (b.length < 2)
     throw ArgumentError.value(b, 'b', 'needs at least 2 values');
+  _requireFinite(a, 'a');
+  _requireFinite(b, 'b');
   final pooled = [...a, ...b]..sort();
   final limit =
       pooled[min((pooled.length * timingCropKeep).floor(), pooled.length - 1)];
