@@ -107,7 +107,7 @@ is a UI string, not a setting.
 | `log-leak` | error | Logs, crash reports and analytics (`print`, `debugPrint`, `debugPrintSynchronously`, `Log.d`, `Timber` (also `Timber.tag(…)`), `NSLog`, `logger.*`, `log?.call`, `logEvent`, Crashlytics, Sentry, …) that name a profile |
 | `clipboard-seed` | error | A seed phrase, mnemonic or private key copied to the clipboard: by name (`mnemonic`, `secret`, `words`, `keyBytes`, …, also inside string interpolation) or through a local variable assigned from one; values named as public (`address`, `xpub`, …) pass |
 | `device-secret` | error | `VaultConfig` without a device secret, or with `null`/`nil` |
-| `pin-keyboard` | error | Flutter `TextField`s (also `TextFormField`, `CupertinoTextField`, `EditableText`) for PINs or seeds (obscured, or named pin/password/seed/mnemonic) without `enableIMEPersonalizedLearning: false`; Android password `EditText`s without `flagNoPersonalizedLearning`. Only `enableSuggestions`/`autocorrect` missing is a warning |
+| `pin-keyboard` | error | Flutter `TextField`s (also `TextFormField`, `CupertinoTextField`, `EditableText`) for PINs or seeds (obscured, or named pin/password/seed/mnemonic) without `enableIMEPersonalizedLearning: false`; Android password `EditText`s without `flagNoPersonalizedLearning`; Jetpack Compose fields (`TextField`, `OutlinedTextField`, `BasicTextField`, the `SecureTextField`s) for PINs or seeds when no `InterceptPlatformTextInput` in the app sets `IME_FLAG_NO_PERSONALIZED_LEARNING`. Only `enableSuggestions`/`autocorrect`/`autoCorrectEnabled` missing is a warning. SwiftUI `TextField`s for PINs or seeds are warnings: use `SecureField` for a PIN, `.autocorrectionDisabled()` on a seed field, and reject custom keyboards (`shouldAllowExtensionPointIdentifier`) |
 | `pin-auto-submit` | warning | `onCompleted:` handlers and `onChanged` that compare the input length (inline, or in the function a tear-off such as `onChanged: _onPinChanged` names in the same file): a PIN checked at a fixed length reveals which PIN is which |
 | `android-backup` | error | The app manifest leaves backup on without rules that exclude the vault from cloud backup, device-to-device transfer and Android ≤ 11 backup. `allowBackup="false"` without `<device-transfer>` rules is a warning (Android 12+ still transfers) |
 | `ios-backup` | error | Nothing in the code sets `isExcludedFromBackup` (a line that sets it to `false` or `@NO` does not count). Set it on the vault's directory, not the file: the library replaces the file by rename on every write |
@@ -131,7 +131,8 @@ reported.
 
 ## Not covered yet
 
-- Jetpack Compose text fields, SwiftUI `TextField`s, React Native `TextInput` keyboard options.
+- UIKit `UITextField`s and React Native `TextInput` keyboard options. For Compose, an interceptor anywhere in the app
+  counts for every field (the scan does not follow which fields it wraps).
 - Notifications, network sync of several profiles, biometrics and PIN length policy (`docs/INTEGRATION.md` §3, §5).
 - Whether the files excluded from backup are actually the vault and SDK databases.
 - Data flow beyond one step inside a file: a file name or log message built in another function or file, a value

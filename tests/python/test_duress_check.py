@@ -433,6 +433,51 @@ fun leaks(ctx: Context, profileId: Int) {
 """
         self.assertEqual(rules(scan(app)), [("pin-keyboard", "lock.xml", 4)])
 
+    COMPOSE_LOCK = """\
+@Composable
+fun Lock(pin: String, onPin: (String) -> Unit, seed: String, onSeed: (String) -> Unit, st: TextFieldState) {
+    OutlinedTextField(value = pin, onValueChange = onPin, visualTransformation = PasswordVisualTransformation(),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword))
+    TextField(value = seed, onValueChange = onSeed, label = { Text("Recovery seed") })
+    SecureTextField(state = st)
+    TextField(value = name, onValueChange = onName, label = { Text("Wallet name") })
+    TextField(value = seed, onValueChange = onSeed, keyboardOptions = KeyboardOptions(autoCorrectEnabled = false))
+}
+"""
+    NO_LEARNING = """\
+@Composable
+fun NoLearning(content: @Composable () -> Unit) = InterceptPlatformTextInput(
+    interceptor = { request, next ->
+        next.startInputMethod(object : PlatformTextInputMethodRequest {
+            override fun createInputConnection(outAttributes: EditorInfo): InputConnection =
+                request.createInputConnection(outAttributes).also {
+                    outAttributes.imeOptions = outAttributes.imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+                }
+        })
+    },
+    content = content,
+)
+"""
+
+    def test_compose_pin_fields(self):
+        # Compose has no KeyboardOptions switch for personalised learning, so every PIN/seed field needs the
+        # interceptor; password keyboard types already turn autocorrect off.
+        app = good_app()
+        app["android/app/src/main/kotlin/w/Lock.kt"] = self.COMPOSE_LOCK
+        f = scan(app)
+        self.assertEqual([(x.rule, x.severity, x.line) for x in f],
+                         [("pin-keyboard", "error", n) for n in (3, 5, 6, 8)])
+        self.assertIn("autoCorrectEnabled = false", f[1].message)
+        self.assertNotIn("autoCorrect", f[0].message)
+
+    def test_compose_interceptor_turns_learning_off(self):
+        app = good_app()
+        app["android/app/src/main/kotlin/w/Lock.kt"] = self.COMPOSE_LOCK
+        app["android/app/src/main/kotlin/w/NoLearning.kt"] = self.NO_LEARNING
+        f = scan(app)
+        self.assertEqual([(x.rule, x.severity, x.line) for x in f], [("pin-keyboard", "warning", 5)])
+        self.assertIn("autoCorrectEnabled = false", f[0].message)
+
 
 class IosLeaks(unittest.TestCase):
     def test_swift_leaks(self):
@@ -476,6 +521,44 @@ let path = dir.appendingPathComponent("decoy.sqlite")
             ("keystore-alias", "Keys.m", 2),
             ("keystore-alias", "Keys.m", 3),
         ])
+
+    SWIFTUI_LOCK = """\
+struct LockView: View {
+  @State var pin = ""
+  @State var seedPhrase = ""
+  var body: some View {
+    VStack {
+      TextField("PIN", text: $pin)
+      SecureField("PIN", text: $pin)
+      TextField("Seed phrase", text: $seedPhrase)
+        .autocorrectionDisabled()
+      TextField("Seed phrase", text: $seedPhrase)
+      TextField("Name", text: $name)
+    }
+  }
+}
+"""
+
+    def test_swiftui_pin_fields(self):
+        app = good_app()
+        app["ios/Runner/LockView.swift"] = self.SWIFTUI_LOCK
+        f = scan(app)
+        self.assertEqual([(x.rule, x.severity, x.line) for x in f],
+                         [("pin-keyboard", "warning", n) for n in (6, 8, 10)])
+        self.assertIn("SecureField", f[0].message)
+        self.assertNotIn("autocorrection", f[1].message)
+        self.assertIn("autocorrectionDisabled", f[2].message)
+        self.assertTrue(all("custom keyboards" in x.message for x in f))
+
+    def test_swiftui_custom_keyboards_rejected(self):
+        app = good_app()
+        app["ios/Runner/LockView.swift"] = self.SWIFTUI_LOCK
+        app["ios/Runner/AppDelegate.swift"] = (
+            "func application(_ a: UIApplication, shouldAllowExtensionPointIdentifier id: "
+            "UIApplication.ExtensionPointIdentifier) -> Bool { id != .keyboard }\n")
+        f = scan(app)
+        self.assertEqual([x.line for x in f], [6, 10])
+        self.assertFalse(any("custom keyboards" in x.message for x in f))
 
     def test_backup_exclusion_turned_off_is_not_evidence(self):
         app = good_app()

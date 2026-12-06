@@ -86,7 +86,10 @@ RULES = {
         "error",
         "PIN or seed field lets the keyboard learn what is typed",
         "Flutter: enableIMEPersonalizedLearning: false, enableSuggestions: false, autocorrect: false. Android: "
-        "imeOptions flagNoPersonalizedLearning (IME_FLAG_NO_PERSONALIZED_LEARNING).",
+        "imeOptions flagNoPersonalizedLearning (IME_FLAG_NO_PERSONALIZED_LEARNING); Jetpack Compose has no "
+        "KeyboardOptions switch for it: add it to EditorInfo.imeOptions in an InterceptPlatformTextInput "
+        "interceptor. SwiftUI: SecureField for PINs, .autocorrectionDisabled() on seed fields, and reject custom "
+        "keyboards in application(_:shouldAllowExtensionPointIdentifier:).",
         "§3",
     ),
     "pin-auto-submit": (
@@ -530,6 +533,10 @@ class Scanner:
                 continue
             if name in self.TEXT_FIELDS and src.lang == "dart":
                 self._check_dart_field(src, name, start, args)
+            elif name in self.COMPOSE_FIELDS and src.lang == "kt":
+                self._check_compose_field(src, name, start, args)
+            elif name == "TextField" and src.lang == "swift":
+                self._check_swiftui_field(src, start, args, b)
 
     CONST_RE = re.compile(r"\b(?:const\s+val|val|const|final|let|static\s+(?:const|final)\s+\w*|var)\s+"
                           r"([A-Za-z_]\w*)\s*(?::\s*[\w?]+\s*)?=\s*(['\"])((?:(?!\2)[^\\\n$]|\\.)*)\2")
@@ -616,6 +623,57 @@ class Scanner:
                 handler = src.code[d.end():d.end() + 600]
         if re.search(r"\.length\s*(?:==|>=)\s*\w+", handler):
             self.add_at("pin-auto-submit", src, start, f"{name}.onChanged compares the input length")
+
+    COMPOSE_FIELDS = {"TextField", "OutlinedTextField", "BasicTextField", "SecureTextField",
+                      "OutlinedSecureTextField", "BasicSecureTextField"}
+    COMPOSE_PASSWORD = re.compile(r"PasswordVisualTransformation|KeyboardType\s*\.\s*\w*Password\b")
+
+    def _compose_no_learning(self) -> bool:
+        """Compose has no KeyboardOptions switch for IME_FLAG_NO_PERSONALIZED_LEARNING: the only way is to add it
+        to EditorInfo in an InterceptPlatformTextInput interceptor. As in the layout check, any such code counts."""
+        if not hasattr(self, "_compose_flag"):
+            self._compose_flag = any("InterceptPlatformTextInput" in s.code and "IME_FLAG_NO_PERSONALIZED_LEARNING"
+                                     in s.code for s in self.sources if s.lang in ("kt", "java"))
+        return self._compose_flag
+
+    def _check_compose_field(self, src: Source, name: str, start: int, args: str) -> None:
+        secure = name.endswith("SecureTextField")
+        password = secure or bool(self.COMPOSE_PASSWORD.search(args))
+        if not password and not set(words(args)) & PIN_WORDS:
+            return
+        missing = []
+        if not self._compose_no_learning():
+            missing.append("IME_FLAG_NO_PERSONALIZED_LEARNING (set it in an InterceptPlatformTextInput interceptor)")
+        # Password keyboard types (and the secure fields' defaults) already turn autocorrect off.
+        if not password and not re.search(r"(?<![\w.])autoCorrect(?:Enabled)?\s*=\s*false\b", args):
+            missing.append("autoCorrectEnabled = false")
+        if not missing:
+            return
+        severity = None if missing[0].startswith("IME_FLAG") else "warning"
+        self.add_at("pin-keyboard", src, start, f"{name} for a PIN/seed does not turn off: {', '.join(missing)}",
+                    severity=severity)
+
+    def _check_swiftui_field(self, src: Source, start: int, args: str, end: int) -> None:
+        # SecureField is the right control for a PIN: obscured, and iOS swaps custom keyboards for the system one
+        # in secure fields. A plain TextField is only a warning: Apple does not document whether its keyboard learns.
+        ws = set(words(args))
+        if not ws & PIN_WORDS:
+            return
+        chain = src.code[end + 1: end + 400]
+        chain = chain[: m.start()] if (m := re.search(r"\n\s*\n|(?<![\w.])(?:TextField|SecureField)\s*\(", chain)) \
+            else chain
+        problems = []
+        if ws & {"pin", "passcode", "password"}:
+            problems.append("use SecureField for a PIN")
+        elif not re.search(r"\.autocorrectionDisabled\(\s*(?:true)?\s*\)", chain):
+            problems.append("add .autocorrectionDisabled()")
+        if not any("shouldAllowExtensionPointIdentifier" in s.code
+                   for s in self.sources if s.lang in ("swift", "objc")):
+            problems.append("reject custom keyboards "
+                            "(application(_:shouldAllowExtensionPointIdentifier:) → .keyboard)")
+        if problems:
+            self.add_at("pin-keyboard", src, start, f"TextField for a PIN/seed: {'; '.join(problems)}",
+                        severity="warning")
 
     def _scan_keychain(self, src: Source) -> None:
         if src.lang not in ("swift", "objc"):

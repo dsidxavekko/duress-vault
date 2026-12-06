@@ -130,7 +130,32 @@ profile is open (A5, out of scope).
 - **The keyboard must not learn PINs or the seed phrase.** Turn off suggestions, autocorrect and personalised
   keyboard learning (Android `IME_FLAG_NO_PERSONALIZED_LEARNING`; Flutter `enableIMEPersonalizedLearning: false`,
   `enableSuggestions: false`, `autocorrect: false`), otherwise the keyboard may remember and suggest the decoy or the
-  real PIN.
+  real PIN. A PIN pad drawn by the app needs none of this.
+  - **Jetpack Compose** never sets `IME_FLAG_NO_PERSONALIZED_LEARNING`, whatever the `KeyboardOptions` (password
+    keyboard types and `SecureTextField` only turn autocorrect off). Add the flag yourself: wrap PIN and seed fields
+    in `InterceptPlatformTextInput` and set it on `EditorInfo.imeOptions` after the original request has filled it:
+
+    ```kotlin
+    @Composable
+    fun NoPersonalizedLearning(content: @Composable () -> Unit) = InterceptPlatformTextInput(
+        interceptor = { request, next ->
+            next.startInputMethod(object : PlatformTextInputMethodRequest {
+                override fun createInputConnection(outAttributes: EditorInfo): InputConnection =
+                    request.createInputConnection(outAttributes).also {
+                        outAttributes.imeOptions =
+                            outAttributes.imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+                    }
+            })
+        },
+        content = content,
+    )
+    ```
+
+  - **iOS** has no such flag. Use `SecureField` (UIKit: `isSecureTextEntry`) for PINs: the text is hidden and iOS
+    replaces a third-party keyboard with the system one in secure fields. A seed field that must stay readable gets
+    `.autocorrectionDisabled()` (UIKit: `autocorrectionType = .no`), and the app rejects custom keyboards, which could
+    record what is typed, in `application(_:shouldAllowExtensionPointIdentifier:)` (return `false` for `.keyboard`).
+    Apple does not document whether the system keyboard learns from such fields.
 - **PINs of at least 6 digits** for every profile (real, decoy, panic). An attempt costs ≥ 750 ms + Argon2id, so 6
   digits mean ≈ 200 hours of guessing through the app, while 4 digits mean only ≈ 2 hours (`docs/SPEC.md` §10.2).
 - **Manual PIN confirmation** (an "OK" button), no automatic check on the N-th digit — otherwise PIN length reveals
