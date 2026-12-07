@@ -17,8 +17,16 @@ Versions follow [Semantic Versioning](https://semver.org); the vault file format
   is merged upstream in uniffi-dart).
 - Fixes from the third and fourth internal reviews of the library, the checker and the release gate.
 
+### Fixed
+
+- Integration checker: a regular expression backtracked exponentially on long `a . b . c` chains, so a crafted
+  source file could hang the scan (found by CodeQL).
+- Build-time dependency `serde_json` updated to 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650; not used by the
+  library or the released packages).
+
 ### Added
 
+- OpenSSF Scorecard and CodeQL analysis in CI; Dependabot; CI validates the Gradle wrapper jar.
 - Integration checker: PIN and seed fields in Jetpack Compose and SwiftUI (keyboard learning, autocorrect).
 - Android benchmark for the latency of a hardware-backed HMAC (StrongBox / TEE).
 

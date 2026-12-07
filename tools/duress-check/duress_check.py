@@ -351,7 +351,8 @@ class Source:
             open_i = m.end() - 1
             close_i = _skip_group(self.skel, open_i, "(", ")", open_i + CALL_SCAN_LIMIT)
             before = self.skel[max(0, m.start() - 120): m.start()]
-            q = re.search(r"((?:[A-Za-z_]\w*\s*[?!]?\s*\.\s*)*)$", before)
+            # One way to match each space (no `\s*[?!]?\s*`): an ambiguous pattern backtracks exponentially.
+            q = re.search(r"((?:[A-Za-z_]\w*\s*(?:[?!]\s*)?\.\s*)*)$", before)
             yield name, (q.group(1) if q else "").replace(" ", ""), m.start(), open_i + 1, close_i - 1
 
 

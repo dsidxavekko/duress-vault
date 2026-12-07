@@ -8,6 +8,7 @@ import os
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 
@@ -135,6 +136,14 @@ def rules(findings):
 class CleanApp(unittest.TestCase):
     def test_clean_integration_passes(self):
         self.assertEqual(rules(scan(good_app())), [])
+
+    def test_long_qualifier_chain_scans_fast(self):
+        # Spaces around `.` in a long chain made the qualifier regex backtrack exponentially (hours on 120 chars).
+        files = good_app()
+        files["lib/chain.dart"] = "void f() { " + "a  ." * 40 + "a  ! b(); }\n"
+        start = time.monotonic()
+        scan(files)
+        self.assertLess(time.monotonic() - start, 5)
 
 
 class Words(unittest.TestCase):
