@@ -121,8 +121,15 @@ jobs:
           merge-multiple: true
       - run: scripts/package-release.sh "${GITHUB_REF_NAME#v}" staged dist
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        id: attest
         with:
           subject-path: dist/duress-*
+      # Ship the signed provenance with the release too, so it can be checked offline and found by tools that look
+      # at release assets (OpenSSF Scorecard). One Sigstore bundle per line.
+      - name: Add the provenance bundle to the release files
+        env:
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: jq -c . "$BUNDLE" > "dist/duress-vault-${GITHUB_REF_NAME#v}.intoto.jsonl"
       - name: Create the GitHub pre-release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -138,8 +145,9 @@ jobs:
           | \`duress-ios-$v.zip\` | Swift package (\`Duress\`) with \`DuressFFI.xcframework\` for iPhone and the simulator (Apple Silicon and Intel Macs); add it as a local package. iOS 15+. |
           | \`duress-dart-$v.zip\` | Dart/Flutter package \`duress\` with generated bindings and prebuilt libraries for Android, iOS, macOS (arm64) and Linux (x86_64); use it as a path dependency. \`native/SHA256SUMS\` lists the libraries inside it. |
           | \`SHA256SUMS\` | SHA-256 of the files above. |
+          | \`duress-vault-$v.intoto.jsonl\` | Signed build provenance (Sigstore bundle) for the three packages. |
 
-          Verify: \`shasum -a 256 -c SHA256SUMS\` and \`gh attestation verify <file> --repo ${GITHUB_REPOSITORY}\`.
+          Verify: \`shasum -a 256 -c SHA256SUMS\` and \`gh attestation verify <file> --repo ${GITHUB_REPOSITORY}\` (offline: add \`--bundle duress-vault-$v.intoto.jsonl\`).
 
           How to integrate: [docs/INTEGRATION.md](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}/docs/INTEGRATION.md).
           File format: [docs/SPEC.md](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}/docs/SPEC.md) (v0.1 draft).
