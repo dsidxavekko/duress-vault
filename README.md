@@ -8,6 +8,7 @@
 [![Mobile](https://github.com/dsidxavekko/duress-vault/actions/workflows/mobile.yml/badge.svg)](https://github.com/dsidxavekko/duress-vault/actions/workflows/mobile.yml)
 [![Fuzz](https://github.com/dsidxavekko/duress-vault/actions/workflows/fuzz.yml/badge.svg)](https://github.com/dsidxavekko/duress-vault/actions/workflows/fuzz.yml)
 [![Release](https://img.shields.io/github/v/release/dsidxavekko/duress-vault?include_prereleases&label=release)](https://github.com/dsidxavekko/duress-vault/releases)
+[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/17664/badge)](https://www.bestpractices.dev/projects/17664)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](#license)
 
 Rust core · Kotlin · Swift · Dart / Flutter · Python
