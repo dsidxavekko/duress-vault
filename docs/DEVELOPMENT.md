@@ -49,6 +49,11 @@ fixture); once it is merged, bump the pinned commit and remove the patch.
 
 ## Tests
 
+**Policy:** every change that adds functionality or fixes a bug adds tests to the automated suites below, in the
+same pull request; a bug fix comes with a test that fails without it. Pull requests must pass CI, which runs
+`cargo fmt --check`, `cargo clippy -- -D warnings` (warnings are errors) and all suites. Notable changes go in
+[CHANGELOG.md](../CHANGELOG.md).
+
 | Suite | What it checks | Count |
 | --- | --- | --- |
 | `crates/duress-core/tests/vault.rs` | Vault behaviour: PINs, panic, counter, tampering, timing, sizes | 26 |

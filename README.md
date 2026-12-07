@@ -202,6 +202,7 @@ The threat model in full: [SPEC.md, Appendix A](docs/SPEC.md#appendix-a-threat-m
 | Look up a call or an error | [API reference](docs/API.md) |
 | Review the cryptography and the file format | [Specification](docs/SPEC.md) · [test vectors](test-vectors/v1) |
 | Build, test or contribute | [Development](docs/DEVELOPMENT.md) |
+| See what changed in each release | [Changelog](CHANGELOG.md) |
 | Know what comes next | [Roadmap](docs/ROADMAP.md) |
 | Report a vulnerability | [Security policy](SECURITY.md) |
 
@@ -220,7 +221,8 @@ The threat model in full: [SPEC.md, Appendix A](docs/SPEC.md#appendix-a-threat-m
 
 Issues and pull requests are welcome, and so is feedback from wallet teams, especially on where decoy management
 should live in the UI ([open question](docs/GETTING-STARTED.md#5-things-that-are-easy-to-get-wrong)). Build and
-test instructions and the repository layout: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md). Security issues go through
+test instructions, the repository layout and the rules for changes (tests with every change, no warnings):
+[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md). Security issues go through
 [private reporting](SECURITY.md), never a public issue.
 
 ## License

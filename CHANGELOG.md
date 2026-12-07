@@ -1,0 +1,99 @@
+# Changelog
+
+Notable changes in each release of duress-vault. All releases so far are pre-releases: **not audited, do not
+protect real funds with them.** Vulnerabilities are reported privately (see [SECURITY.md](SECURITY.md)); a fixed
+vulnerability with a public identifier is listed under its release. None has been published so far.
+
+Versions follow [Semantic Versioning](https://semver.org); the vault file format has its own version in
+[docs/SPEC.md](docs/SPEC.md).
+
+## Unreleased
+
+### Security
+
+- The Rust side of the bindings zeroes every heap block before freeing it, which covers UniFFI's own copies of
+  PINs, secrets, settings and keys for every language (`duress-ffi`, global allocator).
+- Dart: argument scratch buffers are zeroed before they are freed (a patch over the generated code until the fix
+  is merged upstream in uniffi-dart).
+- Fixes from the third and fourth internal reviews of the library, the checker and the release gate.
+
+### Added
+
+- Integration checker: PIN and seed fields in Jetpack Compose and SwiftUI (keyboard learning, autocorrect).
+- Android benchmark for the latency of a hardware-backed HMAC (StrongBox / TEE).
+
+### Changed
+
+- README rewritten; every guide starts with who it is for and what it gives.
+
+## 0.1.0-alpha.5 — 2026-12-05
+
+### Fixed
+
+- A damaged panic slot no longer blocks profile management: it is listed with no PINs, skipped, and can be removed
+  (`profiles`, `remove`, `changeProfilePin`).
+
+### Changed
+
+- The release gate also requires the fuzz workflow to pass on the tagged commit.
+- Guidance: keep small per-profile state inside the profile's `settings`, write nothing on unlock alone, turn the
+  phone off before a checkpoint (INTEGRATION.md, GETTING-STARTED.md, ANDROID.md).
+
+## 0.1.0-alpha.4 — 2026-12-05
+
+### Security
+
+- A panic slot that decrypts but does not decode now wipes every other slot before returning `Corrupt` (before,
+  nothing was wiped). New test vector `05-malformed-panic`.
+- The vault and lock files are created with mode 0600.
+- BIP-85 derivation from a seed requires exactly 64 bytes.
+
+### Added
+
+- PIN scenario and timing check for Kotlin (`io.duress.check`, shipped in the AAR).
+- R8 consumer rules in the AAR; Android walk-through (`docs/ANDROID.md`) and instructions for coding agents
+  (`docs/AGENTS.md`).
+
+### Changed
+
+- The integration checker judges names by their value, resolves string constants and no longer flags "hidden" on
+  its own.
+- Timing tests in Rust and Dart crop stalled measurements before Welch's t, so stalls on shared CI runners do not
+  cause false failures.
+
+## 0.1.0-alpha.3 — 2026-12-02
+
+### Added
+
+- Integration checker for wallets, in three parts joined into one pass/fail report (`duress_check.py --all`):
+  a static scan of the app's source for leaks outside the vault, an end-to-end PIN scenario that drives the app's
+  own unlock, and an app-level unlock timing test.
+
+### Fixed
+
+- Dart: the generated bindings leaked native scratch memory (copies of PINs stayed on the native heap) and Rust
+  buffers; uniffi-dart is pinned to a version that fixes this upstream.
+- Welch's t returned 0 for two constant samples with different means, so completely separated outcomes passed; the
+  checker accepted NaN as a passing value.
+- The Python reference reader overflowed the attempt counter at 2³²−1 where Rust saturates; the SPEC now says
+  saturating.
+- Demo: errors while getting the device secret or creating the vault are shown with a retry.
+
+## 0.1.0-alpha.2 — 2026-12-01
+
+### Added
+
+- iOS simulator support on Intel Macs (the XCFramework now has both simulator architectures).
+- Statistical timing test: unlock time does not reveal which outcome happened.
+- Guides for wallet developers and a roadmap.
+
+## 0.1.0-alpha.1 — 2026-12-01
+
+First pre-release.
+
+- Rust core: one vault file with real, duress (decoy) and panic PINs, indistinguishable outcomes, fixed file size,
+  attempt counter with auto-wipe, cross-process file lock, BIP-85 decoy seeds.
+- Bindings for Kotlin (Android AAR), Swift (iOS package) and Dart/Flutter (with prebuilt libraries), plus Python.
+- File format specification (`docs/SPEC.md`, v0.1 draft), test vectors and an independent Python reader.
+- Fuzzing (cargo-fuzz), Flutter demo tested end to end on Android and iOS.
+- Release packages with SHA256SUMS and build provenance attestations.
