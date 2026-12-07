@@ -339,7 +339,8 @@ was skipped on that phone.
 ## Repository
 
 - Public repository: https://github.com/dsidxavekko/duress-vault (branch `main`). License: MIT OR Apache-2.0
-  (`LICENSE-MIT`, `LICENSE-APACHE`).
+  (`LICENSE-MIT`; the Apache-2.0 text is `LICENSE`, the name license tools and the OpenSSF badges look for;
+  release packages carry it as `LICENSE-APACHE`).
 - Generated bindings and built libraries are not committed: `bindings/`, `dart/duress/lib/src/` (`duress_ffi.dart`, `uniffi_runtime.dart`),
   `dart/duress/native/` (recreated by `scripts/gen-bindings.sh`, `scripts/build-android.sh`, `scripts/build-ios.sh`),
   `android/duress/src/main/kotlin/uniffi/`, `android/duress/src/main/jniLibs/` (`scripts/build-android.sh`),

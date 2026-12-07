@@ -229,4 +229,5 @@ test instructions, the repository layout and the rules for changes (tests with e
 
 ## License
 
-At your option, [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE).
+At your option, [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE). Unless you state otherwise, any contribution you
+submit for inclusion is dual licensed as above, without additional terms.

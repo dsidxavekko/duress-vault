@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Release gate: passes if every given workflow succeeded on <commit>, or on its newest ancestor the workflow ran on,
-# with only documentation changed since (the workflows skip docs-only pushes: **.md, docs/**, LICENSE-*).
+# with only documentation changed since (the workflows skip docs-only pushes: **.md, docs/**, LICENSE, LICENSE-*).
 # Usage: scripts/release-gate.sh <commit> <workflow file>...   (needs gh and GH_TOKEN; GITHUB_REPOSITORY or a remote)
 set -euo pipefail
 commit=$1
@@ -21,7 +21,7 @@ docs_only() {
   local files
   files=$(changed_files "$1")
   [ -z "$files" ] && return 0
-  ! grep -qvE '\.md$|^docs/|^LICENSE-' <<<"$files"
+  ! grep -qvE '\.md$|^docs/|^LICENSE$|^LICENSE-' <<<"$files"
 }
 
 for wf in "$@"; do
