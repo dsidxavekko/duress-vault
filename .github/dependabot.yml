@@ -1,5 +1,5 @@
-# Dependency updates: monthly, one grouped pull request per ecosystem, so updates stay reviewable. Security updates
-# for known vulnerabilities come as soon as an advisory is published.
+# Dependency updates: monthly, one grouped pull request per ecosystem, so updates stay reviewable. Breaking
+# (semver-major) Cargo releases are updated by hand.
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -17,3 +17,8 @@ updates:
     groups:
       cargo:
         update-types: [minor, patch]
+    # Breaking releases of the cryptographic crates change APIs and must be checked against the test vectors by
+    # hand, so they are not proposed automatically.
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
