@@ -1,0 +1,19 @@
+# Dependency updates: monthly, one grouped pull request per ecosystem, so updates stay reviewable. Security updates
+# for known vulnerabilities come as soon as an advisory is published.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      cargo:
+        update-types: [minor, patch]

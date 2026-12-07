@@ -19,7 +19,8 @@ Reports against the current `main` branch are welcome.
 ## How to report
 
 Use GitHub's private vulnerability reporting: open the repository's **Security** tab and choose **Report a
-vulnerability**. Only the maintainer sees the report.
+vulnerability**, or go straight to <https://github.com/dsidxavekko/duress-vault/security/advisories/new>. Only the
+maintainer sees the report.
 
 > [!CAUTION]
 > Please do not open a public issue, pull request or discussion for a vulnerability.
