@@ -59,7 +59,11 @@ Three more patches follow the same rule (each fails generation if the code it ex
   `fix_interpolation()` restores an explicit list of holes and keeps real literal dollars escaped.
 - **UTF-8 copies of `String` arguments** are zeroed after Rust has copied them, as the byte-array scratch buffers are.
 
-The first two are uniffi-dart bugs and were reported upstream as well.
+The first two are uniffi-dart bugs, proposed upstream with tests in
+[uniffi-dart#203](https://github.com/Uniffi-Dart/uniffi-dart/pull/203) (contract check) and
+[#202](https://github.com/Uniffi-Dart/uniffi-dart/pull/202) (interpolation; it also fixes three class-name messages of
+trait and callback interfaces, which these bindings do not use). Once they are merged, bump the pinned commit and
+remove the patches.
 
 `uniffi-dart` is a git dependency pinned to commit `9e212d1fcff90c05bb5abaa70120e32e97520410` (also recorded in
 `Cargo.lock`), so its contents cannot change under us. If the upstream repository disappears, the same commit is in
