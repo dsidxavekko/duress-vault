@@ -12,7 +12,13 @@ package io.duress.check
  * ```
  *
  * and `duress_check.py --all --device-report <log>` joins those lines from the saved test output (`adb logcat`, or
- * the Gradle test output) with the static scan. The lines never contain PINs.
+ * the Gradle test output) with the static scan.
+ *
+ * The lines contain no PIN values, but they are not free of profile metadata: they carry the outcome *roles*
+ * (real / duress / panic / wrong) in the check names and timing labels, the per-role timing statistics, and (on a
+ * failure) the wallet descriptions the app's callbacks returned. A line therefore says that a duress and a panic PIN
+ * exist and how each behaves. Produce them from test vaults only, never on a vault with real or production-like
+ * profiles, and treat the saved logs as test artifacts.
  */
 
 /** Marks a report line in the test output; `duress_check.py` finds it anywhere in a line (logcat prefixes are fine). */

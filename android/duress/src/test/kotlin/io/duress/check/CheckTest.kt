@@ -13,12 +13,19 @@ private class FakeApp(
     val wipedMessage: String = "Wrong PIN",
     val decoyLayout: String = "Home[Balance,List]",
     val decoyFlagInPrefs: Boolean = false,
+    val writesUnlockTime: Boolean = false, // not a bug: the same for every profile
 ) {
     val prefs = sortedMapOf("currency" to "EUR")
     var realAlive = true
     var open: String? = null
+    private var clock = 0
 
-    fun unlock(pin: String): ScenarioScreen = when {
+    fun unlock(pin: String): ScenarioScreen {
+        if (writesUnlockTime) prefs["unlocked_at"] = "${1765000000 + ++clock}"
+        return unlockScreen(pin)
+    }
+
+    private fun unlockScreen(pin: String): ScenarioScreen = when {
         pin == REAL && realAlive -> { open = "Main 1.2 BTC"; ScenarioScreen("Main 1.2 BTC", "Home[Balance,List]") }
         pin == REAL -> ScenarioScreen(null, "Lock[Pin]", wipedMessage)
         pin == DURESS || pin == PANIC -> {
@@ -30,9 +37,10 @@ private class FakeApp(
         else -> ScenarioScreen(null, "Lock[Pin]", "Wrong PIN")
     }
 
-    fun run(log: ((String) -> Unit)? = null) = runPinScenario(
+    fun run(log: ((String) -> Unit)? = null, ignoreStateKeys: List<String> = emptyList()) = runPinScenario(
         realPin = REAL, duressPin = DURESS, panicPin = PANIC,
         unlock = ::unlock, lock = { open = null }, persistentState = { HashMap(prefs) }, log = log,
+        ignoreStateKeys = ignoreStateKeys,
     )
 
     companion object {
@@ -80,6 +88,48 @@ class PinScenarioTest {
             setOf("app state does not depend on the open profile", "panic leaves no trace in app state"),
             failed(FakeApp(decoyFlagInPrefs = true).run()),
         )
+    }
+
+    private val stateChecks = setOf("app state does not depend on the open profile", "panic leaves no trace in app state")
+
+    @Test
+    fun changingTimestampFailsWithoutIgnoreAndPassesWithIt() {
+        val failing = FakeApp(writesUnlockTime = true).run()
+        assertEquals(stateChecks, failed(failing))
+        assertEquals(
+            "unlocked_at: \"1765000001\" → \"1765000005\"",
+            failing.steps.first { it.name == "panic leaves no trace in app state" }.detail,
+        )
+        for (globs in listOf(listOf("unlocked_at"), listOf("*_at"), listOf("*lock*"), listOf("u*_*t", "no:match"))) {
+            val r = FakeApp(writesUnlockTime = true).run(ignoreStateKeys = globs)
+            assertTrue("$globs\n${r.format()}", r.passed)
+            assertEquals(15, r.steps.size)
+        }
+        for (globs in listOf(listOf("unlocked"), listOf("*_a"), listOf("x*"), listOf("pref:unlocked_at"))) {
+            assertEquals(globs.toString(), stateChecks, failed(FakeApp(writesUnlockTime = true).run(ignoreStateKeys = globs)))
+        }
+    }
+
+    @Test
+    fun changeInAKeyThatIsNotIgnoredStillFails() {
+        val r = FakeApp(writesUnlockTime = true, decoyFlagInPrefs = true).run(ignoreStateKeys = listOf("*_at"))
+        assertEquals(stateChecks, failed(r))
+        for (s in r.steps.filter { it.name in stateChecks }) {
+            assertTrue(s.detail, s.detail.startsWith("lastProfile: "))
+            assertFalse(s.detail, s.detail.contains("unlocked_at"))
+        }
+    }
+
+    @Test
+    fun patternsThatIgnoreEveryKeyAreRejected() {
+        for (globs in listOf(listOf(""), listOf("*"), listOf("x", "**"))) {
+            try {
+                FakeApp().run(ignoreStateKeys = globs)
+                fail(globs.toString())
+            } catch (e: IllegalArgumentException) {
+                assertTrue(e.message!!.startsWith("ignoreStateKeys: "))
+            }
+        }
     }
 
     @Test

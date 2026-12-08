@@ -16,9 +16,18 @@ Versions follow [Semantic Versioning](https://semver.org); the vault file format
 - Dart: argument scratch buffers are zeroed before they are freed (a patch over the generated code until the fix
   is merged upstream in uniffi-dart).
 - Fixes from the third and fourth internal reviews of the library, the checker and the release gate.
+- Fixes from the fifth internal review: Dart bindings check that the native library matches them before the
+  first call (they never did); BIP-85 wipes its BIP-32 keys; Dart zeroes the UTF-8 copy of `String` arguments;
+  a decoy or panic unlock no longer lowers a saturated attempt counter (SPEC §5 step 6 wording updated).
+- Supply chain: weekly OSV dependency scan, `--locked` cargo builds, pinned `cargo-ndk`, no persisted checkout
+  credentials, release packing split from the write-scoped publish job, Gradle distribution checksums and
+  dependency verification for the Android library.
 
 ### Fixed
 
+- Dart bindings: diagnostic messages printed `\$name` instead of the value (uniffi-dart template escaping).
+- Report lines of the PIN scenario and timing check: the docs promised they "never contain PINs"; they contain no
+  PIN values but do name the PIN roles, so they are now documented as test-vault-only artifacts.
 - Integration checker: a regular expression backtracked exponentially on long `a . b . c` chains, so a crafted
   source file could hang the scan (found by CodeQL).
 - Build-time dependency `serde_json` updated to 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650; not used by the
@@ -26,6 +35,8 @@ Versions follow [Semantic Versioning](https://semver.org); the vault file format
 
 ### Added
 
+- PIN scenario (Dart and Kotlin): `ignoreStateKeys` leaves keys that change on their own, such as timestamps, out of
+  the app-state comparison.
 - OpenSSF Scorecard and CodeQL analysis in CI; Dependabot; CI validates the Gradle wrapper jar.
 - Integration checker: PIN and seed fields in Jetpack Compose and SwiftUI (keyboard learning, autocorrect).
 - Android benchmark for the latency of a hardware-backed HMAC (StrongBox / TEE).

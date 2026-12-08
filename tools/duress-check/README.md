@@ -45,7 +45,9 @@ and Xcode projects for iOS. Build output, `Pods`, `node_modules`, generated UniF
 ## One report for all three parts
 
 The device parts print their result as one line each, `duress-check-report: {JSON}`
-(`report.toReportLine()`, `package:duress/check_report.dart`); the lines never contain PINs. Save the test output
+(`report.toReportLine()`, `package:duress/check_report.dart`). The lines contain no PIN values, but they do name the
+PIN roles (real, duress, panic) and carry per-role timing, so run the checks only on test vaults and keep the logs as
+test artifacts. Save the test output
 and give it to `duress-check`:
 
 ```dart
@@ -73,7 +75,9 @@ The verdict is the checker's own, not the line's `result`:
 
 - **PIN scenario:** every check must pass, and every check of `runPinScenario` must be present. The two that need
   `persistentState` (the app's files and settings outside the vault, compared between profiles and before/after the
-  panic) are required with `--all` and only a warning without it.
+  panic) are required with `--all` and only a warning without it. Keys the app passed as `ignoreStateKeys`
+  (values that change on their own, such as timestamps) are left out of that comparison; a pattern that would
+  ignore every key is refused.
 - **Run id:** with `--run-id`, every report line must carry that `run_id` (`package:duress` adds it from
   `--dart-define=DURESS_CHECK_RUN_ID`), so the log of an older run cannot be passed off as this one. The lines are
   not signed: the check stops mistakes and stale logs, not someone who forges a log on purpose. An empty

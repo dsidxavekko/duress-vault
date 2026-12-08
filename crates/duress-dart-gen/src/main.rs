@@ -1,6 +1,8 @@
 //! `cargo run -p duress-dart-gen -- <path to libduress_ffi.{dylib,so}> <out dir>`
 //!
-//! Generates the Dart bindings with uniffi-dart, then zeroes the scratch copies the generated code makes of
+//! Generates the Dart bindings with uniffi-dart, then patches the output: restores the string interpolation that
+//! uniffi-dart's templates lose (see [`fix_interpolation`]), runs the UniFFI contract-version and API checksum checks
+//! before the first call into Rust (see [`INIT_PATCHES`]), and zeroes the scratch copies the generated code makes of
 //! arguments on their way to Rust (see [`wipe_scratch`]).
 
 use camino::{Utf8Path, Utf8PathBuf};
@@ -16,7 +18,90 @@ fn main() -> anyhow::Result<()> {
     std::fs::create_dir_all(&out)?;
     // Library mode: the interface comes from the proc-macro metadata embedded in the library.
     uniffi_dart::gen::generate_dart_bindings(&config, Some(&config), Some(&out), &lib, true)?;
+    for (file, holes) in INTERPOLATION_HOLES {
+        let path = out.join(file);
+        let src = std::fs::read_to_string(&path)?;
+        let fixed = fix_interpolation(&src, holes).map_err(|e| anyhow::anyhow!("{path}: {e}"))?;
+        std::fs::write(&path, fixed)?;
+    }
+    apply(&out, INIT_PATCHES, "the initialization patch")?;
     wipe_scratch(&out)
+}
+
+/// The string-interpolation holes uniffi-dart's templates put into Dart string literals, per generated file.
+///
+/// uniffi-dart writes its Dart templates with genco's `quote!`, where a Rust string literal such as
+/// `"bindings version $bindingsVersion"` becomes a *quoted string* token. genco's Dart backend escapes every `$` in
+/// quoted strings (so that arbitrary text stays literal), which turns each intended interpolation into the literal
+/// text `\$bindingsVersion`; genco interpolates only through its own `$[str](...)` syntax, which those templates do
+/// not use. [`fix_interpolation`] undoes the escape for exactly these holes.
+const INTERPOLATION_HOLES: &[(&str, &[&str])] = &[
+    // `_checkApiVersion`: the contract-version mismatch message.
+    ("duress_ffi.dart", &["bindingsVersion", "scaffoldingVersion"]),
+    // `checkCallStatus`, `RustBuffer.toString`, `uniffiRustCallAsync`.
+    ("uniffi_runtime.dart", &["{status.ref.code}", "capacity", "len", "data", "pollResult"]),
+];
+
+/// Turns each escaped `\$hole` / `\${expr}` in `src` back into an interpolation when the hole is listed in `holes`.
+///
+/// A `$` counts as escaped only after an odd number of backslashes (`\\$x` is a literal backslash followed by a real
+/// interpolation, and stays as it is). An escaped `$` that does not start a hole (followed by a digit, a space, a
+/// quote, ...) is a genuine literal dollar sign and stays escaped. An escaped `$` that does start a hole but is not
+/// listed is an error, as is a listed hole that does not occur: either means uniffi-dart's output changed and a
+/// person has to decide whether that text was meant to interpolate.
+fn fix_interpolation(src: &str, holes: &[&str]) -> anyhow::Result<String> {
+    let b = src.as_bytes();
+    let mut out = String::with_capacity(src.len());
+    let mut used = vec![false; holes.len()];
+    let (mut i, mut copied) = (0, 0);
+    while i < b.len() {
+        if b[i] != b'\\' {
+            i += 1;
+            continue;
+        }
+        let run = b[i..].iter().take_while(|&&c| c == b'\\').count();
+        let dollar = i + run;
+        if run % 2 == 0 || b.get(dollar) != Some(&b'$') {
+            i = dollar;
+            continue;
+        }
+        let rest = &src[dollar + 1..];
+        let hole = if rest.starts_with('{') {
+            let mut depth = 0;
+            let end = rest.char_indices().find_map(|(k, c)| {
+                match c {
+                    '{' => depth += 1,
+                    '}' => depth -= 1,
+                    _ => {}
+                }
+                (depth == 0).then_some(k + 1)
+            });
+            Some(&rest[..end.ok_or_else(|| anyhow::anyhow!("unterminated `\\${{` at byte {dollar}"))?])
+        } else if rest.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') {
+            let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(rest.len());
+            Some(&rest[..end])
+        } else {
+            None
+        };
+        if let Some(hole) = hole {
+            let k = holes.iter().position(|h| *h == hole).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "generated code changed: escaped `\\${hole}` at byte {dollar} is not a known interpolation \
+                     hole; check whether uniffi-dart meant to interpolate it and update INTERPOLATION_HOLES"
+                )
+            })?;
+            used[k] = true;
+            // Drop the backslash that escapes the `$`, keep any escaped backslashes before it.
+            out.push_str(&src[copied..dollar - 1]);
+            copied = dollar;
+        }
+        i = dollar + 1;
+    }
+    out.push_str(&src[copied..]);
+    if let Some(k) = used.iter().position(|u| !u) {
+        anyhow::bail!("generated code changed: interpolation hole `{}` not found", holes[k]);
+    }
+    Ok(out)
 }
 
 /// A patch: every occurrence of `from` becomes `to`, and there must be at least one. `from` is matched ignoring
@@ -42,22 +127,72 @@ const PATCHES: &[Patch] = &[
         from: "return toRustBuffer(buf);",
         to: "try {\n      return toRustBuffer(buf);\n    } finally {\n      buf.fillRange(0, buf.length, 0);\n    }",
     },
+    // The UTF-8 copy of a `String` argument (blob names, file paths) before `toRustBuffer` copies it again.
+    Patch {
+        file: "uniffi_runtime.dart",
+        from: "return toRustBuffer(Utf8Encoder().convert(value));",
+        to: "final bytes = Utf8Encoder().convert(value);\n    try {\n      return toRustBuffer(bytes);\n    } finally {\n      bytes.fillRange(0, bytes.length, 0);\n    }",
+    },
+    // The UTF-8 copies made when a `String` inside a record or sequence is sized and serialized.
+    Patch {
+        file: "uniffi_runtime.dart",
+        from: "return utf8.encoder.convert(value).length + 4;",
+        to: "final bytes = utf8.encoder.convert(value);\n    final length = bytes.length;\n    bytes.fillRange(0, length, 0);\n    return length + 4;",
+    },
+    Patch {
+        file: "uniffi_runtime.dart",
+        from: "buf.setAll(4, list); return list.length + 4;",
+        to: "buf.setAll(4, list);\n    final length = list.length;\n    list.fillRange(0, length, 0);\n    return length + 4;",
+    },
+];
+
+/// uniffi-dart generates `ensureInitialized()` (UniFFI contract version and per-function API checksums) but never
+/// calls it and leaves that to the app. The Kotlin bindings run the same checks on their own when the library is
+/// first bound, so a native library built from another revision fails with a clear error instead of being called
+/// through a mismatched ABI. These patches do the same in Dart: `ensureInitialized()` runs the checks once per
+/// isolate (a failure is not remembered, so every later call fails again), and the two functions every call into
+/// Rust goes through (`rustCall`, `rustCallWithLifter`: constructors, methods, functions, buffer management,
+/// callback registration) call it first. The checks call the native checksum functions directly, not through
+/// `rustCall`, so they do not recurse.
+const INIT_PATCHES: &[Patch] = &[
+    Patch {
+        file: "duress_ffi.dart",
+        from: "void ensureInitialized() { _checkApiVersion(); _checkApiChecksums(); }",
+        to: "bool _uniffiInitialized = false;\n\n/// Checks that the native library matches these bindings (UniFFI contract version and API checksums). Runs\n/// on its own before the first call into Rust; once the checks have passed, further calls do nothing.\nvoid ensureInitialized() {\n  if (_uniffiInitialized) return;\n  _checkApiVersion();\n  _checkApiChecksums();\n  _uniffiInitialized = true;\n}",
+    },
+    // A library cycle, which Dart allows: `duress_ffi.dart` already imports and re-exports the runtime.
+    Patch {
+        file: "uniffi_runtime.dart",
+        from: "import \"package:ffi/ffi.dart\";",
+        to: "import \"package:ffi/ffi.dart\";\n\nimport \"duress_ffi.dart\" show ensureInitialized;",
+    },
+    Patch {
+        file: "uniffi_runtime.dart",
+        from: "final status = calloc<RustCallStatus>(); try { final result = callback(status);",
+        to: "ensureInitialized();\n  final status = calloc<RustCallStatus>();\n  try {\n    final result = callback(status);",
+    },
+    Patch {
+        file: "uniffi_runtime.dart",
+        from: "final status = calloc<RustCallStatus>(); try { final rawResult = ffiCall(status);",
+        to: "ensureInitialized();\n  final status = calloc<RustCallStatus>();\n  try {\n    final rawResult = ffiCall(status);",
+    },
 ];
 
 /// Zeroes the scratch buffers the generated Dart code fills with arguments before handing them to Rust. On the
-/// Rust side the zeroing allocator wipes the copies (`duress-ffi`'s `wipe_alloc`), but these two belong to the Dart
+/// Rust side the zeroing allocator wipes the copies (`duress-ffi`'s `wipe_alloc`), but these belong to the Dart
 /// side: the native block from `calloc` would otherwise go back to the C heap intact, out of the app's reach. Fails
 /// if uniffi-dart no longer generates the expected code, so a generator update cannot drop the wiping silently.
 fn wipe_scratch(out: &Utf8Path) -> anyhow::Result<()> {
-    for p in PATCHES {
+    apply(out, PATCHES, "the wiping patch")
+}
+
+/// Applies `patches` in order. Each must match at least once, so a uniffi-dart update cannot drop one silently.
+fn apply(out: &Utf8Path, patches: &[Patch], what: &str) -> anyhow::Result<()> {
+    for p in patches {
         let path = out.join(p.file);
         let src = std::fs::read_to_string(&path)?;
         let found = find_ignoring_whitespace(&src, p.from);
-        anyhow::ensure!(
-            !found.is_empty(),
-            "{path}: generated code changed, cannot apply the wiping patch for {:?}",
-            p.from
-        );
+        anyhow::ensure!(!found.is_empty(), "{path}: generated code changed, cannot apply {what} for {:?}", p.from);
         let mut patched = String::with_capacity(src.len() + found.len() * p.to.len());
         let mut at = 0;
         for (a, b) in found {
@@ -105,7 +240,35 @@ fn find_ignoring_whitespace(text: &str, pattern: &str) -> Vec<(usize, usize)> {
 
 #[cfg(test)]
 mod tests {
-    use super::find_ignoring_whitespace as find;
+    use super::{find_ignoring_whitespace as find, fix_interpolation};
+
+    #[test]
+    fn restores_interpolation_holes() {
+        let holes = &["bindingsVersion", "scaffoldingVersion", "{status.ref.code}"];
+        let src = r#"throw X("bindings \$bindingsVersion, scaffolding \$scaffoldingVersion");
+            throw X("code: \${status.ref.code}");"#;
+        assert_eq!(
+            fix_interpolation(src, holes).unwrap(),
+            r#"throw X("bindings $bindingsVersion, scaffolding $scaffoldingVersion");
+            throw X("code: ${status.ref.code}");"#
+        );
+        // A literal backslash before a hole keeps its escape.
+        assert_eq!(fix_interpolation(r#""\\\$len""#, &["len"]).unwrap(), r#""\\$len""#);
+    }
+
+    #[test]
+    fn keeps_literal_dollars_escaped() {
+        // Escaped `$` that starts no hole: genuine literal dollar signs.
+        let literal = r#"a("cost: \$5"); b("\$"); c("\$ x"); d("\$\"");"#;
+        assert_eq!(fix_interpolation(literal, &[]).unwrap(), literal);
+        // `\\$x` is an escaped backslash followed by a real interpolation: left alone.
+        assert_eq!(fix_interpolation(r#""\\$x""#, &[]).unwrap(), r#""\\$x""#);
+        // Unlisted names are not unescaped: the generator stops for a person to decide.
+        assert!(fix_interpolation(r#""\$price""#, &[]).is_err());
+        assert!(fix_interpolation(r#""\${a.b}""#, &["a"]).is_err());
+        // A listed hole that no longer occurs means the template changed.
+        assert!(fix_interpolation(r#""\$len""#, &["len", "capacity"]).is_err());
+    }
 
     #[test]
     fn matches_formatted_and_unformatted_code() {

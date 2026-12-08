@@ -1,0 +1,44 @@
+# Known-vulnerability scan of the locked dependencies (Cargo.lock, fuzz/Cargo.lock, the committed pubspec.lock
+# files) against the OSV database, with the reviewed exemptions in osv-scanner.toml. Runs weekly, so a newly
+# published advisory is caught without a code change, and on every change to a lockfile. The job fails on any
+# advisory that is not exempted; results from main and the weekly run also go to the code scanning alerts.
+name: OSV-Scanner
+
+on:
+  push:
+    branches: [main]
+    paths: &lockfiles
+      - "**/Cargo.lock"
+      - "**/pubspec.lock"
+      - "osv-scanner.toml"
+      - ".github/workflows/osv-scanner.yml"
+  pull_request:
+    paths: *lockfiles
+  schedule:
+    - cron: "29 4 * * 4"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  scan:
+    name: Scan lockfiles
+    # The reusable workflow checks out with persist-credentials: false and pins its own actions by SHA.
+    uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1
+    permissions:
+      actions: read
+      contents: read
+      security-events: write # upload the SARIF report to code scanning
+    with:
+      # Recursive over the checkout (git-ignored files are skipped); the root config applies to every lockfile.
+      scan-args: |-
+        --config=osv-scanner.toml
+        --recursive
+        ./
+      # Pull requests (Dependabot's included) get a read-only token: report there by failing the job only.
+      upload-sarif: ${{ github.event_name != 'pull_request' }}

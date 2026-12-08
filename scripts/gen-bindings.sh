@@ -7,7 +7,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 PROFILE="${PROFILE:-debug}"
 LANGUAGES="${LANGUAGES:-python kotlin swift dart}"
-if [ "$PROFILE" = release ]; then cargo build -p duress-ffi --release; else cargo build -p duress-ffi; fi
+if [ "$PROFILE" = release ]; then cargo build -p duress-ffi --release --locked; else cargo build -p duress-ffi --locked; fi
 case "$(uname)" in
   Darwin) LIB="target/$PROFILE/libduress_ffi.dylib" ;;
   *) LIB="target/$PROFILE/libduress_ffi.so" ;;
@@ -15,12 +15,12 @@ esac
 for lang in $LANGUAGES; do
   case "$lang" in
     dart)
-      cargo run -q -p duress-dart-gen -- "$LIB" dart/duress/lib/src
+      cargo run -q --locked -p duress-dart-gen -- "$LIB" dart/duress/lib/src
       mkdir -p dart/duress/native
       cp "$LIB" dart/duress/native/
       ;;
     *)
-      cargo run -q -p duress-ffi --features cli --bin uniffi-bindgen -- \
+      cargo run -q --locked -p duress-ffi --features cli --bin uniffi-bindgen -- \
         generate --library "$LIB" --language "$lang" --out-dir "bindings/$lang" --no-format
       [ "$lang" = python ] && cp "$LIB" bindings/python/
       ;;

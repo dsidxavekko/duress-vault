@@ -48,6 +48,7 @@ class FakeApp {
     this.writesLastProfile = false,
     this.panicOpensNewWallet = false,
     this.decoyShowsRealWallet = false,
+    this.writesUnlockTime = false,
   });
 
   /// Bug (a) when false: panic opens the decoy but leaves the real profile.
@@ -67,6 +68,10 @@ class FakeApp {
 
   /// Bug (f): the duress profile shows the real wallet's data.
   final bool decoyShowsRealWallet;
+
+  /// Not a bug: the app stores when a wallet was last opened (the same for every profile).
+  final bool writesUnlockTime;
+  var _clock = 0;
 
   bool realExists = true;
   bool panicked = false;
@@ -103,6 +108,7 @@ class FakeApp {
     }
     open = wallet;
     if (writesLastProfile) settings['last_profile'] = profile;
+    if (writesUnlockTime) settings['unlocked_at'] = '${1765000000 + ++_clock}';
     final extra = decoyExtraWidget && profile == 'decoy' ? ',Banner' : '';
     return ScenarioScreen(wallet: wallet, layout: '$walletLayout$extra');
   }
@@ -122,17 +128,21 @@ class FakeApp {
     };
   }
 
-  Future<ScenarioReport> run({bool withState = true, List<String>? log}) =>
-      runPinScenario(
-        realPin: realPin,
-        duressPin: duressPin,
-        panicPin: panicPin,
-        wrongPin: wrongPin,
-        unlock: unlock,
-        lock: lock,
-        persistentState: withState ? state : null,
-        log: log?.add,
-      );
+  Future<ScenarioReport> run({
+    bool withState = true,
+    List<String>? log,
+    List<String> ignoreStateKeys = const [],
+  }) => runPinScenario(
+    realPin: realPin,
+    duressPin: duressPin,
+    panicPin: panicPin,
+    wrongPin: wrongPin,
+    unlock: unlock,
+    lock: lock,
+    persistentState: withState ? state : null,
+    ignoreStateKeys: ignoreStateKeys,
+    log: log?.add,
+  );
 }
 
 Set<String> failedNames(ScenarioReport r) => {
@@ -387,6 +397,73 @@ void main() {
         expect(detail, endsWith('e: "5" → "5x", +3 more'));
       },
     );
+  });
+
+  group('ignoreStateKeys', () {
+    test('a changing timestamp fails the state checks without it', () async {
+      final report = await FakeApp(writesUnlockTime: true).run();
+      expect(failedNames(report), stateChecks);
+      final detail = report.steps
+          .firstWhere((s) => s.name == 'panic leaves no trace in app state')
+          .detail;
+      expect(detail, 'pref:unlocked_at: "1765000001" → "1765000004"');
+    });
+
+    test('an ignored timestamp passes', () async {
+      for (final globs in [
+        ['pref:unlocked_at'],
+        ['pref:*_at'],
+        ['*_at'],
+        ['*unlocked*'],
+        ['pref:*ed_*t', 'no:match'],
+      ]) {
+        final report = await FakeApp(
+          writesUnlockTime: true,
+        ).run(ignoreStateKeys: globs);
+        expect(report.passed, isTrue, reason: '$globs\n${report.format()}');
+        expect(report.steps, hasLength(15));
+      }
+    });
+
+    test('a change in a key that is not ignored still fails', () async {
+      final report = await FakeApp(
+        writesUnlockTime: true,
+        writesLastProfile: true,
+      ).run(ignoreStateKeys: ['*_at']);
+      expect(failedNames(report), stateChecks);
+      for (final s in report.steps.where((s) => stateChecks.contains(s.name))) {
+        expect(s.detail, startsWith('pref:last_profile: '));
+        expect(s.detail, isNot(contains('unlocked_at')));
+      }
+    });
+
+    test('globs match the whole key', () async {
+      for (final globs in [
+        ['unlocked_at'],
+        ['pref:unlocked'],
+        ['*_a'],
+        ['pref:x*'],
+      ]) {
+        final report = await FakeApp(
+          writesUnlockTime: true,
+        ).run(ignoreStateKeys: globs);
+        expect(failedNames(report), stateChecks, reason: '$globs');
+      }
+    });
+
+    test('rejects a pattern that would ignore every key', () {
+      for (final globs in [
+        [''],
+        ['*'],
+        ['pref:*', '**'],
+      ]) {
+        expect(
+          FakeApp().run(ignoreStateKeys: globs),
+          throwsArgumentError,
+          reason: '$globs',
+        );
+      }
+    });
   });
 
   test('log and details never contain a PIN, even on failures', () async {

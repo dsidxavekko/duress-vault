@@ -117,7 +117,11 @@ class TimingReport(val millis: Map<String, List<Double>>, val threshold: Double 
             ).joinToString("\n")
     }
 
-    /** Medians, sample counts and every pair's t; never the raw durations. */
+    /**
+     * Medians, sample counts and every pair's t; never the raw durations. No PIN values either, but the JSON is keyed
+     * by the outcome labels of `pins` (real / duress / panic / wrong) and so states per-role timing: measure on test
+     * vaults only and keep the line as a test artifact.
+     */
     fun toJson(): Map<String, Any?> {
         fun pair(p: TimingPair) = linkedMapOf<String, Any?>("a" to p.a, "b" to p.b, "t" to reportT(p.t))
         return linkedMapOf(

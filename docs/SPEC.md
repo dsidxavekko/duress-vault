@@ -109,8 +109,9 @@ vault file itself is replaced by rename on every write.
    bytes and write the file. Return `InvalidPin`.
 6. Slot `i` matched:
    - `Primary` → `failed_attempts = 0`.
-   - `Decoy` → `failed_attempts −= 1` (only its own attempt is returned, R4).
-   - `Panic` → `failed_attempts −= 1`; overwrite every slot in `wipe` except the panic slot `i` itself and
+   - `Decoy` → `failed_attempts` returns to its value before step 2 (only its own attempt is returned, R4; a
+     saturated counter stays saturated).
+   - `Panic` → `failed_attempts` returns to its value before step 2, as for `Decoy`; overwrite every slot in `wipe` except the panic slot `i` itself and
      `decoy_index` with random bytes; open `decoy_index` with `decoy_SK`. If the decoy does not decrypt or is not of
      kind `Decoy` → write the file (the wipe is kept) and return `Corrupt`.
    - The plaintext is rejected by §3.1 → if its `kind` byte is `Panic` (3), its `wipe` list cannot be trusted:

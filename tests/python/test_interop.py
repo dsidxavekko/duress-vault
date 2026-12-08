@@ -75,6 +75,26 @@ class Interop(unittest.TestCase):
         self.assertEqual(ref.Vault(st.b, ds)._load()["failed"], 0xFFFFFFFF)
         self.assertEqual(bytes(rust.unlock(b"2580").profile().secret), b"real")
 
+    def test_saturated_counter_is_not_lowered_by_decoy_or_panic(self):
+        # A decoy or panic unlock returns only its own attempt: at u32::MAX that attempt added nothing, so the
+        # counter must stay saturated on both sides (SPEC §5 step 6).
+        for pin in (b"1111", b"9999"):
+            st = Mem()
+            ds = os.urandom(32)
+            rust = d.Vault.with_storage(st, d.VaultConfig(device_secret=ds, min_unlock_ms=0))
+            admin = rust.create(FAST, b"2580", d.Profile(secret=b"real", settings=b""))
+            decoy = admin.add_decoy(b"1111", d.Profile(secret=b"decoy", settings=b""))
+            admin.add_panic(b"9999", decoy, [])
+            py = ref.Vault(st.b, ds)
+            s = py._load()
+            s["failed"] = 0xFFFFFFFF
+            py._store(s)
+            py.unlock(pin)
+            self.assertEqual(py._load()["failed"], 0xFFFFFFFF)
+            st.b = py.file
+            rust.unlock(pin)
+            self.assertEqual(ref.Vault(st.b, ds)._load()["failed"], 0xFFFFFFFF)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

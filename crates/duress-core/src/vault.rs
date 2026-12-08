@@ -155,8 +155,11 @@ impl Shared {
         let _g = self.guard()?;
         let mut file = self.load()?;
 
-        // Step 2: count the attempt durably before doing any PIN work.
-        file.header.failed_attempts = file.header.failed_attempts.saturating_add(1);
+        // Step 2: count the attempt durably before doing any PIN work. The counter saturates at 2^32 - 1; a decoy
+        // or panic unlock below returns only this attempt by restoring `before`, so a saturated counter (where this
+        // attempt added nothing) is never lowered.
+        let before = file.header.failed_attempts;
+        file.header.failed_attempts = before.saturating_add(1);
         self.store(&file)?;
 
         // Steps 3–4: one KDF, then every slot in fixed order without early exit.
@@ -201,12 +204,12 @@ impl Shared {
                 Opened { index: index as u8, key, profile, dir: Some(dir) }
             }
             SlotContent::Decoy { profile } => {
-                file.header.failed_attempts = file.header.failed_attempts.saturating_sub(1);
+                file.header.failed_attempts = before;
                 file.write_plaintext(index, &key, &pt);
                 Opened { index: index as u8, key, profile, dir: None }
             }
             SlotContent::Panic { decoy_index, decoy_key, wipe } => {
-                file.header.failed_attempts = file.header.failed_attempts.saturating_sub(1);
+                file.header.failed_attempts = before;
                 let d = decoy_index as usize;
                 for &w in &wipe {
                     let w = w as usize;

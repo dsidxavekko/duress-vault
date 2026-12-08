@@ -230,6 +230,7 @@ val scenario = runPinScenario(
     unlock = { pin -> enterPin(pin); describeScreen() },  // ScenarioScreen(wallet, layout without profile data, message)
     lock = { lockWallet() },
     persistentState = { prefsAndFileSizes() },           // required by duress_check.py --all
+    ignoreStateKeys = listOf("pref:*_at"),               // values that change on their own; never the open profile
 )
 Log.i("DuressCheck", scenario.toReportLine(device = "android", runId = runId))
 val timing = measureUnlockTiming(
@@ -269,7 +270,9 @@ What the first run inside a real app (Gallium, Jetpack Compose) taught:
 - **Wrong-PIN counters.** If the message counts the tries left, compare it with the digits masked: the count depends
   on the order of the tries, not on which PIN was typed.
 - **Leave out files that the system writes on its own schedule** (`files/profileInstalled` from
-  androidx.profileinstaller) from `persistentState`; keep everything the app writes.
+  androidx.profileinstaller) from `persistentState`; keep everything the app writes. Timestamps the app writes
+  itself (`login_at`, a security log) stay in the snapshot and go in `ignoreStateKeys`, so the check still sees
+  every other key.
 - Use `am instrument` rather than `connectedAndroidTest` on a shared emulator: the Gradle task uninstalls the app for
   every user on the device afterwards.
 

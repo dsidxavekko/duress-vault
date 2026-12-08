@@ -8,10 +8,10 @@ if [ -z "${ANDROID_NDK_HOME:-}" ]; then
   ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$(ls "$ANDROID_HOME/ndk" | sort -V | tail -1)"
 fi
 export ANDROID_HOME ANDROID_NDK_HOME
-cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -P 24 -o android/duress/src/main/jniLibs build -p duress-ffi --release
-cargo build -p duress-ffi
+cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -P 24 -o android/duress/src/main/jniLibs build -p duress-ffi --release --locked
+cargo build -p duress-ffi --locked
 case "$(uname)" in Darwin) HOST_LIB=target/debug/libduress_ffi.dylib ;; *) HOST_LIB=target/debug/libduress_ffi.so ;; esac
-cargo run -q -p duress-ffi --features cli --bin uniffi-bindgen -- \
+cargo run -q --locked -p duress-ffi --features cli --bin uniffi-bindgen -- \
   generate --library "$HOST_LIB" --language kotlin --out-dir android/duress/src/main/kotlin --no-format
 # Stage the same libraries for the Dart package's build hook (Flutter apps).
 for abi in arm64-v8a armeabi-v7a x86_64; do

@@ -143,7 +143,8 @@ class Vault:
 
     def unlock(self, pin):
         st = self._load()
-        st["failed"] = min(st["failed"] + 1, 0xFFFFFFFF)  # saturating u32, as in the Rust core
+        before = st["failed"]
+        st["failed"] = min(before + 1, 0xFFFFFFFF)  # saturating u32, as in the Rust core
         self._store(st)  # step 2: persist the attempt before PIN work
 
         key = self._slot_key(st, pin)
@@ -169,11 +170,11 @@ class Vault:
             st["slots"][i] = xchacha_seal(key, os.urandom(NONCE_LEN), self._aad(st, i), pt)
             profile = fields["profile"]
         elif kind == DECOY:
-            st["failed"] -= 1
+            st["failed"] = before  # only this attempt is returned; a saturated counter stays
             st["slots"][i] = xchacha_seal(key, os.urandom(NONCE_LEN), self._aad(st, i), pt)
             profile = fields["profile"]
         else:
-            st["failed"] -= 1
+            st["failed"] = before  # only this attempt is returned; a saturated counter stays
             d, dkey = fields["decoy_index"], fields["decoy_key"]
             for w in fields["wipe"]:
                 if w not in (i, d):

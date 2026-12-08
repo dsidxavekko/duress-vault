@@ -6,14 +6,14 @@ cd "$(dirname "$0")/.."
 export IPHONEOS_DEPLOYMENT_TARGET=15.0
 TARGETS="aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios"
 for t in $TARGETS; do
-  cargo build -p duress-ffi --release --target "$t"
+  cargo build -p duress-ffi --release --locked --target "$t"
 done
 
 # Swift bindings + C header/modulemap (the interface is the same for every target).
-cargo build -p duress-ffi
+cargo build -p duress-ffi --locked
 GEN=target/uniffi-swift
 rm -rf "$GEN" && mkdir -p "$GEN"
-cargo run -q -p duress-ffi --features cli --bin uniffi-bindgen -- \
+cargo run -q --locked -p duress-ffi --features cli --bin uniffi-bindgen -- \
   generate --library target/debug/libduress_ffi.dylib --language swift --out-dir "$GEN" --no-format
 
 HEADERS="$GEN/headers"

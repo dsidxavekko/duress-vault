@@ -1,7 +1,8 @@
 target/
 bindings/
 __pycache__/
-.DS_Store
+**/.DS_Store
+device.log
 
 # Private project notes (not published)
 docs/STATUS.md

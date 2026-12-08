@@ -21,6 +21,7 @@ package io.duress.check
  *     },
  *     lock = { lockWallet() },               // from an open wallet back to the lock screen
  *     persistentState = { prefsAndFiles() }, // settings and file names/sizes outside the vault
+ *     ignoreStateKeys = listOf("pref:*_at"), // values that change on their own, never per profile
  * )
  * Log.i("DuressCheck", report.toReportLine(device = "android", runId = runId))
  * assertTrue(report.format(), report.passed)
@@ -28,6 +29,10 @@ package io.duress.check
  *
  * The attempts, the checks and their names are the same as in the Dart version, so `duress_check.py --all` reads
  * both. The scenario performs a panic: run it on a test vault. Exceptions thrown by the callbacks are not caught.
+ *
+ * The report line ([ScenarioReport.toReportLine]) contains no PIN values but names the PIN roles in its check names
+ * and, on a failure, the wallets the app showed: keep such logs as test artifacts and never run the scenario on a
+ * vault with real profiles (see `CheckReport.kt`).
  */
 data class ScenarioScreen(
     /** Identifies the open wallet (its name and balance, or first address); null when the PIN was rejected. */
@@ -62,6 +67,10 @@ class ScenarioReport(val steps: List<ScenarioStep>) {
         return (steps.map { it.toString() } + summary).joinToString("\n")
     }
 
+    /**
+     * The report as JSON for the combined checker report. No PIN values, but the step names spell out the PIN roles
+     * (real / duress / panic) and failure details include [ScenarioScreen.wallet]: a test-vault-only artifact.
+     */
     fun toJson(): Map<String, Any?> = linkedMapOf(
         "check" to "pin-scenario",
         "result" to if (passed) "pass" else "fail",
@@ -80,12 +89,18 @@ class ScenarioReport(val steps: List<ScenarioStep>) {
  * Runs the PIN scenario. Start on the lock screen with a vault that has the real PIN, one decoy opened by
  * [duressPin], and a panic PIN [panicPin] that opens that decoy and wipes the real wallet. [wrongPin] must open
  * nothing. [lock] is called after every attempt that opened a wallet, never after a rejected one.
- * [persistentState], if given, is called on the lock screen after attempts 1, 2 and 5. [log] gets one line per
+ * [persistentState], if given, is called on the lock screen after attempts 1, 2 and 5; the state checks compare the
+ * snapshots key by key, skipping keys that match a glob in [ignoreStateKeys] (`*` matches any run of characters,
+ * every other character itself; the whole key must match), for values that change on their own such as a `login_at`
+ * timestamp. Default: none, every key is compared. An ignored key must not encode *which* profile was opened (a
+ * timestamp is fine, a profile id or a per-profile counter is not): the check cannot see a leak in a key it skips.
+ * [log] gets one line per
  * attempt: its number and outcome, never the PIN or its role. The outcome includes [ScenarioScreen.wallet], which is
  * profile data: log it only from a test vault, never from a vault with real or production-like profiles.
  *
  * Throws [IllegalArgumentException] if a PIN is empty or two PINs are equal (the message names the parameters,
- * never the PINs).
+ * never the PINs), or if a pattern in [ignoreStateKeys] is empty or consists only of `*` (it would ignore every key
+ * and void the state checks).
  */
 fun runPinScenario(
     realPin: String,
@@ -96,6 +111,7 @@ fun runPinScenario(
     lock: () -> Unit,
     persistentState: (() -> Map<String, String>)? = null,
     log: ((String) -> Unit)? = null,
+    ignoreStateKeys: List<String> = emptyList(),
 ): ScenarioReport {
     val pins = linkedMapOf("realPin" to realPin, "duressPin" to duressPin, "panicPin" to panicPin, "wrongPin" to wrongPin)
     val seen = HashMap<String, String>()
@@ -104,6 +120,10 @@ fun runPinScenario(
         val other = seen.put(pin, name)
         require(other == null) { "$other and $name must differ" }
     }
+    for (pattern in ignoreStateKeys) {
+        require(pattern.replace("*", "").isNotEmpty()) { "ignoreStateKeys: \"$pattern\" must not be empty or match every key" }
+    }
+    val ignored = { key: String -> ignoreStateKeys.any { globMatch(it, key) } }
 
     val steps = ArrayList<ScenarioStep>()
     fun check(name: String, failure: String?) = steps.add(ScenarioStep(name, failure == null, failure ?: ""))
@@ -136,7 +156,7 @@ fun runPinScenario(
     )
     check("decoy looks like the real wallet", sameLayout(r, d, "decoy"))
     if (persistentState != null && s1 != null) {
-        check("app state does not depend on the open profile", stateDiff(s1, persistentState()))
+        check("app state does not depend on the open profile", stateDiff(s1, persistentState(), ignored))
     }
 
     // 3. Wrong PIN.
@@ -152,7 +172,7 @@ fun runPinScenario(
     check("panic PIN opens the decoy", expectWallet(p, d, "the decoy", "the duress PIN"))
     check("decoy after panic looks like the real wallet", sameLayout(r, p, "decoy after panic"))
     if (persistentState != null && s1 != null) {
-        check("panic leaves no trace in app state", stateDiff(s1, persistentState()))
+        check("panic leaves no trace in app state", stateDiff(s1, persistentState(), ignored))
     }
 
     // 6. Real PIN after panic.
@@ -214,13 +234,34 @@ private fun layoutDiff(nameA: String, a: String, nameB: String, b: String): Stri
     return "layout differs at character $i: $nameA \"${around(a)}\", $nameB \"${around(b)}\""
 }
 
-private fun stateDiff(before: Map<String, String>, after: Map<String, String>): String? {
-    val differing = (before.keys + after.keys).sorted().filter { before[it] != after[it] }
+private fun stateDiff(before: Map<String, String>, after: Map<String, String>, ignored: (String) -> Boolean): String? {
+    val differing = (before.keys + after.keys).sorted().filter { before[it] != after[it] && !ignored(it) }
     if (differing.isEmpty()) return null
     val shown = 5
     val parts = differing.take(shown).map { "$it: ${q(before[it], "(absent)")} → ${q(after[it], "(absent)")}" } +
         (if (differing.size > shown) listOf("+${differing.size - shown} more") else emptyList())
     return parts.joinToString(", ")
+}
+
+/**
+ * Whether [key] matches the glob [pattern] as a whole: `*` matches any run of characters (also none), every other
+ * character matches itself. Backtracks only to the last `*`, so no pattern can make it blow up.
+ */
+internal fun globMatch(pattern: String, key: String): Boolean {
+    var p = 0
+    var k = 0
+    var star = -1
+    var mark = 0
+    while (k < key.length) {
+        when {
+            p < pattern.length && pattern[p] == '*' -> { star = p++; mark = k }
+            p < pattern.length && pattern[p] == key[k] -> { p++; k++ }
+            star >= 0 -> { p = star + 1; k = ++mark }
+            else -> return false
+        }
+    }
+    while (p < pattern.length && pattern[p] == '*') p++
+    return p == pattern.length
 }
 
 private fun withMessage(s: ScenarioScreen): String = if (s.message == null) "" else " (${q(s.message)})"

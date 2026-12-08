@@ -93,7 +93,11 @@ that follow a person's action come later, and go into `settings` where they can 
 
 **Wipe the bytes the library hands back.** On the Rust side every heap block is zeroed before it is freed, which
 covers the library's own copies of PINs, `secret`, `settings` and keys (`duress-ffi`'s `wipe_alloc`); the Dart
-bindings also zero the scratch copies they make of arguments on the way to Rust. The arrays your code receives or
+bindings also zero the scratch copies they make of arguments on the way to Rust, including the UTF-8 copy of a
+`String` argument (the `String` itself is immutable and stays in the Dart heap, so pass PINs and secrets as
+`Uint8List`, never as `String`). The BIP-85 helper wipes the BIP-32 master and child keys it derives before it
+returns; key schedules inside the `bitcoin` crate and stack temporaries cannot be reached, and the seed you pass in is
+yours to wipe. The arrays your code receives or
 passes in are copies the platform owns, and only the app can clear them. Hold them as briefly as possible and
 overwrite them when done:
 
@@ -126,7 +130,12 @@ profile is open (A5, out of scope).
   wrong and panic PINs through the app's UI and checks that the decoy looks like the real wallet, that after a
   panic the real PIN is rejected exactly like a wrong one, and that the app's files and settings outside the vault
   do not depend on the open profile. The demo's `integration_test/duress_flow_test.dart` and `common.dart` show a
-  Flutter driver (widget-type signature, state snapshot of the data directory).
+  Flutter driver (widget-type signature, state snapshot of the data directory). If the app keeps values outside the
+  vault that change on their own, such as a `login_at` timestamp, pass their keys as `ignoreStateKeys` (simple
+  globs, e.g. `['pref:*_at']`) instead of dropping them from the snapshot by hand; an ignored key must never encode
+  which profile was opened. The report lines of the PIN scenario and the timing check contain no PIN values, but
+  they name the PIN roles (real, duress, panic) and carry per-role timing: run them only on test vaults and keep
+  the logs as test artifacts.
 - **The keyboard must not learn PINs or the seed phrase.** Turn off suggestions, autocorrect and personalised
   keyboard learning (Android `IME_FLAG_NO_PERSONALIZED_LEARNING`; Flutter `enableIMEPersonalizedLearning: false`,
   `enableSuggestions: false`, `autocorrect: false`), otherwise the keyboard may remember and suggest the decoy or the

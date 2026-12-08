@@ -205,7 +205,9 @@ class TimingReport {
   }
 
   /// The report as JSON for the combined checker report (see `package:duress/check_report.dart`): the median and
-  /// sample count per outcome and every pair's t, not the raw durations.
+  /// sample count per outcome and every pair's t, not the raw durations. It contains no PIN values, but it is keyed
+  /// by the outcome labels of `pins` (real / duress / panic / wrong) and so states per-role timing: measure on test
+  /// vaults only and keep the line as a test artifact.
   Map<String, Object?> toJson() {
     final w = worst;
     Map<String, Object?> pair(TimingPair p) => {

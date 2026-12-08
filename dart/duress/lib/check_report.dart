@@ -13,8 +13,11 @@
 /// `flutter test integration_test -d <device> 2>&1 | tee device.log`) together with the static scan. See
 /// tools/duress-check/README.md, "One report for all three parts".
 ///
-/// The lines never contain PINs: only check names, the wallet descriptions the app's callbacks returned (on a
-/// failure) and timing statistics.
+/// The lines contain no PIN values, but they are not free of profile metadata: they carry the outcome *roles*
+/// (real / duress / panic / wrong) in the check names and timing labels, the per-role timing statistics, and (on a
+/// failure) the wallet descriptions the app's callbacks returned. A line therefore says that a duress and a panic PIN
+/// exist and how each behaves. Produce them from test vaults only, never on a vault with real or production-like
+/// profiles, and treat the saved logs as test artifacts.
 library;
 
 import 'dart:convert';

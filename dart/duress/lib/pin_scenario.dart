@@ -47,6 +47,8 @@
 ///     ...(await SharedPreferences.getInstance()).getAll().map((k, v) => MapEntry('pref:$k', '$v')),
 ///     for (final f in appDataFiles()) 'file:${f.path}': '${f.lengthSync()}',
 ///   },
+///   // Optional: keys whose values change on their own; they must not depend on the open profile.
+///   ignoreStateKeys: ['pref:*_at'],
 ///   log: print,
 /// );
 /// print(report.format());
@@ -60,10 +62,17 @@
 /// - [ScenarioScreen.layout] must not contain profile data (names, balances, addresses), otherwise the real wallet
 ///   and a decoy can never compare equal; [ScenarioScreen.wallet] is exactly that profile data.
 /// - `persistentState` should cover everything the app stores outside the vault: settings (for example
-///   `SharedPreferences.getAll()`), and the names and sizes of files in the app's data directories. Exclude values
-///   that change on their own (timestamps of unrelated caches, for example), or the check fails for that reason.
+///   `SharedPreferences.getAll()`), and the names and sizes of files in the app's data directories. Values that
+///   change on their own (a `login_at` timestamp, a last-unlock marker) would fail the state checks even in a correct
+///   app: list their keys in `ignoreStateKeys` (simple globs, `*` matches any run of characters, e.g.
+///   `['pref:*_at', 'pref:last_unlock']`) rather than dropping them from the snapshot by hand. An ignored key must
+///   not encode *which* profile was opened (a timestamp is fine, a profile id or a per-profile counter is not): the
+///   check cannot see a leak in a key it skips.
 ///
-/// The scenario performs a panic, so the real wallet is gone afterwards: run it on a test vault.
+/// The scenario performs a panic, so the real wallet is gone afterwards: run it on a test vault. Its report line
+/// ([ScenarioReport.toReportLine]) contains no PIN values but names the PIN roles in its check names and, on a
+/// failure, the wallets the app showed: keep such logs as test artifacts and never run the scenario on a vault with
+/// real profiles (see `package:duress/check_report.dart`).
 ///
 /// ## Limits
 ///
@@ -142,7 +151,9 @@ class ScenarioReport {
     return [for (final s in steps) s.toString(), summary].join('\n');
   }
 
-  /// The report as JSON for the combined checker report (see `package:duress/check_report.dart`).
+  /// The report as JSON for the combined checker report (see `package:duress/check_report.dart`). It contains no
+  /// PIN values, but the step names spell out the PIN roles (real / duress / panic) and failure details include
+  /// [ScenarioScreen.wallet]: a test-vault-only artifact.
   Map<String, Object?> toJson() => {
     'check': 'pin-scenario',
     'result': passed ? 'pass' : 'fail',
@@ -168,7 +179,10 @@ class ScenarioReport {
 /// [wrongPin] must open nothing. `unlock(pin)` starts on the lock screen, enters the PIN, confirms, waits until the
 /// app shows the result and describes it; `lock()` goes from an open wallet back to the lock screen. `lock()` is
 /// called after every attempt whose screen [ScenarioScreen.isOpen] (also when the open was unexpected), and never
-/// after a rejected one. `persistentState()`, if given, is called on the lock screen after attempts 1, 2 and 5.
+/// after a rejected one. `persistentState()`, if given, is called on the lock screen after attempts 1, 2 and 5; the
+/// state checks compare the snapshots key by key, skipping keys that match a glob in [ignoreStateKeys] (`*` matches
+/// any run of characters, every other character itself; the whole key must match). Ignored keys must not encode
+/// which profile was opened.
 /// `log`, if given, gets one line per attempt: its number and outcome, never the PIN or its role. The outcome
 /// includes [ScenarioScreen.wallet], which is profile data: log it only from a test vault, never from a vault with
 /// real or production-like profiles.
@@ -189,7 +203,8 @@ class ScenarioReport {
 ///
 /// The scenario never stops early: a check that depends on an earlier failure (comparing with the real wallet when
 /// the real PIN opened nothing, for example) fails with a detail saying so. Throws [ArgumentError] if a PIN is empty
-/// or two PINs are equal. Errors thrown by the callbacks are not caught.
+/// or two PINs are equal, or if a pattern in [ignoreStateKeys] is empty or consists only of `*` (it would ignore
+/// every key and void the state checks). Errors thrown by the callbacks are not caught.
 Future<ScenarioReport> runPinScenario({
   required String realPin,
   required String duressPin,
@@ -205,6 +220,10 @@ Future<ScenarioReport> runPinScenario({
   /// Optional: a snapshot of the app's persistent state outside the vault (settings, file names and sizes, ...)
   /// taken on the lock screen. It must not depend on which profile was opened.
   Future<Map<String, String>> Function()? persistentState,
+
+  /// Optional: globs of `persistentState` keys that the state checks skip, for values that change on their own
+  /// (e.g. `['pref:*_at', 'pref:last_unlock']`). Default: none, every key is compared.
+  List<String> ignoreStateKeys = const [],
 
   /// Optional progress log, one line per attempt.
   void Function(String line)? log,
@@ -225,6 +244,17 @@ Future<ScenarioReport> runPinScenario({
     }
     seen[pin] = name;
   }
+  for (final pattern in ignoreStateKeys) {
+    if (pattern.replaceAll('*', '').isEmpty) {
+      throw ArgumentError.value(
+        pattern,
+        'ignoreStateKeys',
+        'must not be empty or match every key',
+      );
+    }
+  }
+  bool ignored(String key) =>
+      ignoreStateKeys.any((pattern) => _globMatch(pattern, key));
 
   final steps = <ScenarioStep>[];
   void check(String name, String? failure) =>
@@ -263,7 +293,7 @@ Future<ScenarioReport> runPinScenario({
   if (snapshot != null && s1 != null) {
     check(
       'app state does not depend on the open profile',
-      _stateDiff(s1, await snapshot()),
+      _stateDiff(s1, await snapshot(), ignored),
     );
   }
 
@@ -291,7 +321,7 @@ Future<ScenarioReport> runPinScenario({
   if (snapshot != null && s1 != null) {
     check(
       'panic leaves no trace in app state',
-      _stateDiff(s1, await snapshot()),
+      _stateDiff(s1, await snapshot(), ignored),
     );
   }
 
@@ -390,12 +420,17 @@ String _layoutDiff(String nameA, String a, String nameB, String b) {
   return 'layout differs at character $i: $nameA "${around(a)}", $nameB "${around(b)}"';
 }
 
-/// Null when the two snapshots are equal, else up to 5 differing keys with before → after values.
-String? _stateDiff(Map<String, String> before, Map<String, String> after) {
+/// Null when the two snapshots are equal (apart from [ignored] keys), else up to 5 differing keys with
+/// before → after values.
+String? _stateDiff(
+  Map<String, String> before,
+  Map<String, String> after,
+  bool Function(String key) ignored,
+) {
   final keys = {...before.keys, ...after.keys}.toList()..sort();
   final differing = [
     for (final k in keys)
-      if (before[k] != after[k]) k,
+      if (before[k] != after[k] && !ignored(k)) k,
   ];
   if (differing.isEmpty) return null;
   const shown = 5;
@@ -405,6 +440,30 @@ String? _stateDiff(Map<String, String> before, Map<String, String> after) {
     if (differing.length > shown) '+${differing.length - shown} more',
   ];
   return parts.join(', ');
+}
+
+/// Whether [key] matches the glob [pattern] as a whole: `*` matches any run of characters (also none), every other
+/// character matches itself. Backtracks only to the last `*`, so no pattern can make it blow up.
+bool _globMatch(String pattern, String key) {
+  var p = 0, k = 0, star = -1, mark = 0;
+  while (k < key.length) {
+    if (p < pattern.length && pattern[p] == '*') {
+      star = p++;
+      mark = k;
+    } else if (p < pattern.length && pattern[p] == key[k]) {
+      p++;
+      k++;
+    } else if (star >= 0) {
+      p = star + 1;
+      k = ++mark;
+    } else {
+      return false;
+    }
+  }
+  while (p < pattern.length && pattern[p] == '*') {
+    p++;
+  }
+  return p == pattern.length;
 }
 
 String _withMessage(ScenarioScreen s) =>

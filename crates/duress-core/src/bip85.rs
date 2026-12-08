@@ -2,11 +2,19 @@
 //!
 //! Coldcard trick PINs use BIP-39 application indexes 1001–1003 (24 words) and 2001–2003 (12 words);
 //! [`coldcard_decoy_index`] returns those so decoys match across devices.
+//!
+//! Key material: the `bitcoin` crate's `Xpriv` is `Copy` and has no `Zeroize`/`Drop`, so it cannot wipe itself.
+//! Every `Xpriv` this module creates (the master from a seed, the derived child) lives in one function and is wiped
+//! in place with [`wipe_xpriv`] before that function returns, on the error path too. What this cannot reach, all of
+//! it short-lived: the intermediate keys and HMAC-SHA512 states inside `bitcoin`'s `new_master`/`derive_priv`, and
+//! by-value stack temporaries the compiler makes when values move. Heap copies are covered by `duress-ffi`'s
+//! `wipe_alloc` in FFI builds; stack residue is the usual caveat (see `docs/INTEGRATION.md` §2). The 64-byte seed
+//! passed to [`derive_bip39_from_seed`] is borrowed, so wiping it is the caller's job.
 
 use bitcoin::bip32::{ChildNumber, Xpriv};
 use bitcoin::secp256k1::Secp256k1;
 use bitcoin::NetworkKind;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::error::{Error, Result};
 
@@ -22,9 +30,10 @@ pub fn derive_entropy(master: &Xpriv, path: &[u32]) -> Result<Zeroizing<[u8; 64]
     for &i in path {
         full.push(hardened(i)?);
     }
-    let child = master.derive_priv(&secp, &full).map_err(|_| Error::InvalidArgument("BIP-32 derivation failed"))?;
+    let mut child = master.derive_priv(&secp, &full).map_err(|_| Error::InvalidArgument("BIP-32 derivation failed"))?;
     let k = Zeroizing::new(child.private_key.secret_bytes());
-    Ok(Zeroizing::new(hmac_sha512(ENTROPY_KEY, k.as_ref())))
+    wipe_xpriv(&mut child);
+    Ok(hmac_sha512(ENTROPY_KEY, k.as_ref()))
 }
 
 /// BIP-85 BIP-39 application: an English mnemonic of `words` (12, 18 or 24) at `index`.
@@ -45,8 +54,10 @@ pub fn derive_bip39_from_seed(seed: &[u8], words: u32, index: u32) -> Result<Zer
     if seed.len() != 64 {
         return Err(Error::InvalidArgument("a BIP-39 seed is 64 bytes"));
     }
-    let master = Xpriv::new_master(NetworkKind::Main, seed).map_err(|_| Error::InvalidArgument("bad seed"))?;
-    derive_bip39(&master, words, index)
+    let mut master = Xpriv::new_master(NetworkKind::Main, seed).map_err(|_| Error::InvalidArgument("bad seed"))?;
+    let out = derive_bip39(&master, words, index);
+    wipe_xpriv(&mut master);
+    out
 }
 
 /// Coldcard-compatible decoy index: `n` is 1-based (1..=3).
@@ -65,9 +76,21 @@ fn hardened(i: u32) -> Result<ChildNumber> {
     ChildNumber::from_hardened_idx(i).map_err(|_| Error::InvalidArgument("index must be < 2^31"))
 }
 
-fn hmac_sha512(key: &[u8], data: &[u8]) -> [u8; 64] {
+/// Overwrites the secret parts of an `Xpriv` in place: the private key with secp256k1's volatile
+/// `non_secure_erase` (it becomes the constant key 1; a valid `SecretKey` cannot be all zeros) and the chain code
+/// with `zeroize`. Safe code only; the other fields (depth, fingerprint, child number) are public data.
+fn wipe_xpriv(x: &mut Xpriv) {
+    x.private_key.non_secure_erase();
+    AsMut::<[u8; 32]>::as_mut(&mut x.chain_code).zeroize();
+}
+
+fn hmac_sha512(key: &[u8], data: &[u8]) -> Zeroizing<[u8; 64]> {
     use hmac::{Hmac, Mac};
     let mut mac = <Hmac<sha2::Sha512> as Mac>::new_from_slice(key).expect("any key length");
     mac.update(data);
-    mac.finalize().into_bytes().into()
+    let mut out = Zeroizing::new([0u8; 64]);
+    let mut tag = mac.finalize().into_bytes();
+    out.copy_from_slice(&tag);
+    tag.as_mut_slice().zeroize();
+    out
 }

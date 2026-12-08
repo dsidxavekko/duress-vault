@@ -42,6 +42,8 @@ jobs:
         target: [decode_slot, parse_inner, vault_ops]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: nightly
@@ -54,11 +56,18 @@ jobs:
           path: fuzz/corpus/${{ matrix.target }}
           key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
           restore-keys: fuzz-corpus-${{ matrix.target }}-
+      # cargo fuzz has no --locked flag: fetch with --locked first, which fails if fuzz/Cargo.lock is out of date,
+      # and check afterwards that the run left the lockfile as committed.
+      - name: fuzz/Cargo.lock is up to date
+        working-directory: fuzz
+        run: cargo +nightly fetch --locked
       - name: Run
         working-directory: fuzz
         env:
           SECONDS_PER_TARGET: ${{ github.event_name == 'schedule' && '1200' || inputs.seconds || '60' }}
         run: cargo +nightly fuzz run ${{ matrix.target }} -- -max_total_time="$SECONDS_PER_TARGET" -max_len=8192
+      - name: fuzz/Cargo.lock unchanged
+        run: git diff --exit-code fuzz/Cargo.lock
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

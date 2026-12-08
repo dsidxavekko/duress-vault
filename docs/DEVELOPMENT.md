@@ -47,6 +47,51 @@ serializes into. The patch fails the build if uniffi-dart changes that code. The
 [#200](https://github.com/Uniffi-Dart/uniffi-dart/pull/200), with a regression test in their `input-scratch`
 fixture); once it is merged, bump the pinned commit and remove the patch.
 
+Three more patches follow the same rule (each fails generation if the code it expects is gone):
+
+- **Contract check before the first call.** The generated `ensureInitialized()` checks that the native library
+  matches the bindings (UniFFI contract version and per-function API checksums), but nothing called it, so a stale
+  `libduress_ffi` would have been used without any check. `rustCall` and `rustCallWithLifter`, which every native
+  call goes through, now call it first; it runs once per isolate (memoized only after both checks pass), as the
+  Kotlin bindings do on first load. Apps do not need to call it.
+- **String interpolation.** uniffi-dart's templates are written with genco, whose Dart backend escapes every `$`
+  in a quoted string, so four diagnostic messages printed `\$bindingsVersion` instead of the value.
+  `fix_interpolation()` restores an explicit list of holes and keeps real literal dollars escaped.
+- **UTF-8 copies of `String` arguments** are zeroed after Rust has copied them, as the byte-array scratch buffers are.
+
+The first two are uniffi-dart bugs and were reported upstream as well.
+
+`uniffi-dart` is a git dependency pinned to commit `9e212d1fcff90c05bb5abaa70120e32e97520410` (also recorded in
+`Cargo.lock`), so its contents cannot change under us. If the upstream repository disappears, the same commit is in
+the fork `dsidxavekko/uniffi-dart`: point the `git =` URL in `crates/duress-dart-gen/Cargo.toml` at the fork, keep
+the same `rev`, and run `cargo update -p uniffi-dart` so only the lockfile's source line changes. Only binding
+generation depends on it; `duress-core` and `duress-ffi` build without it.
+
+### Supply chain
+
+- `--locked` on every cargo build, test and lint, in CI and in `scripts/`; CI also fails if `Cargo.lock` changed.
+  Tools installed with `cargo install` are pinned by version (`cargo-ndk` 4.1.2, `cargo-fuzz` 0.13.2); Dependabot
+  cannot bump these, so update them by hand.
+- `osv-scanner.yml` scans `Cargo.lock`, `fuzz/Cargo.lock` and the committed `pubspec.lock` files against the OSV
+  database weekly and on every lockfile change, with the reviewed exemptions in `osv-scanner.toml`. It is not part
+  of the release gate, because most commits have no run of it; its findings go to code scanning.
+- Every `actions/checkout` sets `persist-credentials: false`. The release packs its files in a job with a
+  read-only token; only the `publish` job holds write permissions, and it runs no repository code.
+- Gradle: both wrappers pin the distribution's SHA-256 (`distributionSha256Sum`), and `android/` verifies every
+  dependency against `android/gradle/verification-metadata.xml`. After a Gradle, AGP or dependency upgrade, regenerate
+  it from an empty Gradle home, so that no artifact is missed because it was already cached:
+
+  ```bash
+  cd android && ./gradlew -g "$(mktemp -d)" --write-verification-metadata sha256 help :duress:lintDebug :duress:testDebugUnitTest :duress:assembleRelease :duress:connectedDebugAndroidTest
+  ```
+
+  (with an emulator running). Gradle records only the build tool `aapt2` for the host OS; add the `-linux` and
+  `-windows` jars of the new version by hand, with SHA-256 sums of the files from Google Maven checked against
+  their published `.sha1`. The demo app has no verification metadata: its build pulls Flutter's own Gradle files,
+  which change with every Flutter release, and the demo is not shipped.
+- `dart/duress/pubspec.lock` is not committed: `dart/duress` is a library package, and by Dart convention apps
+  resolve a library's dependencies with their own lockfile. The demo's `pubspec.lock` is committed.
+
 ## Tests
 
 **Policy:** every change that adds functionality or fixes a bug adds tests to the automated suites below, in the
@@ -57,6 +102,7 @@ same pull request; a bug fix comes with a test that fails without it. Pull reque
 | Suite | What it checks | Count |
 | --- | --- | --- |
 | `crates/duress-core/tests/vault.rs` | Vault behaviour: PINs, panic, counter, tampering, timing, sizes | 26 |
+| `crates/duress-core/tests/attempt_counter.rs` | The attempt counter set directly in the file: a decoy or panic unlock returns only its own attempt; a saturated counter (2³²−1) is never lowered by a wrong, decoy or panic PIN; the primary PIN resets it (fails without the fix) | 3 |
 | `crates/duress-core/tests/timing.rs` | Unlock time does not reveal the outcome: 60 timed unlocks per outcome on fresh vaults, Welch's t between every pair below 4.5 with padding; without padding the test must see the wrong-PIN difference (one file write instead of two). The slowest 10 % of each pair is cropped first, as in dudect, so stalls on shared CI runners do not hide a constant leak (checked on synthetic data). The two measurements are ignored by default; CI runs them | 3 |
 | `crates/duress-core/tests/locking.rs` | Cross-process lock: two vaults on one file count every attempt; another process is blocked; the lock file is neutral (both lock tests fail with the lock removed) | 3 |
 | `tests/python/test_duress_check.py` | Integration checker: a clean app passes; planted leaks in Dart, Kotlin (also Jetpack Compose fields), Swift (also SwiftUI fields), manifests and layouts are reported by the right rule at the right line; comments, strings and escapes; ignores; CLI and JSON; device reports joined with the scan (missing parts with and without `--all`, failing runs, reports that claim a pass they do not have, warnings with `--strict`, timing outcomes required with `--all`, empty `--run-id`, unreadable or malformed lines, NaN/Infinity); a long qualifier chain scans in linear time (no regex backtracking). Checked with mutants (each planted checker bug fails a test) | 50 |
@@ -65,11 +111,13 @@ same pull request; a bug fix comes with a test that fails without it. Pull reque
 | `crates/duress-core/tests/vectors.rs` | Test vectors; with `insecure-test-rng`, byte-for-byte regeneration | 1–2 |
 | `crates/duress-core/tests/bip85.rs` | Official BIP-85 test vectors, Coldcard indexes | 4 |
 | `tests/python/test_bindings.py` | Python bindings | 7 |
-| `tests/python/test_interop.py` | Files between the Python reference and Rust, both ways; the attempt counter saturates at 2³²−1 on both sides | 3 |
+| `tests/python/test_interop.py` | Files between the Python reference and Rust, both ways; the attempt counter saturates at 2³²−1 on both sides, and a decoy or panic unlock does not lower a saturated counter | 4 |
 | `reference/python/check_vectors.py` | Independent reader against the test vectors + RFC vectors for the primitives | 4 vectors |
 | `dart/duress/test/duress_test.dart` | Dart bindings, including storage implemented in Dart | 8 |
+| `dart/duress/test/bindings_patches_test.dart` | The `duress-dart-gen` patches in the generated code: the contract check runs before the first native call (also in a fresh isolate without the app calling it) and is memoized; diagnostic messages interpolate their values; `String` arguments round-trip and their UTF-8 copies are zeroed | 8 |
+| `android/duress/src/test/kotlin/io/duress/check/CheckTest.kt` | Kotlin PIN scenario and timing check on the JVM (`:duress:testDebugUnitTest`), the same cases as the Dart tests, `ignoreStateKeys` included | 13 |
 | `ios/Tests/DuressTests/DuressTests.swift` | iOS build on the simulator via Swift: PINs, panic, management, Secure Enclave, Argon2id timing (Keychain test skipped without a host app) | 7 |
-| `dart/duress/test/pin_scenario_test.dart` | PIN scenario against a fake app: a correct integration passes (15 checks, 13 without state); six planted bugs each fail exactly the expected checks; lock only after an open screen; no PIN in logs or details. Checked with mutants. Also the report line (JSON, no PINs) | 23 |
+| `dart/duress/test/pin_scenario_test.dart` | PIN scenario against a fake app: a correct integration passes (15 checks, 13 without state); six planted bugs each fail exactly the expected checks; lock only after an open screen; no PIN in logs or details. Checked with mutants. Also the report line (JSON, no PIN values); `ignoreStateKeys`: a changing timestamp fails both state checks without it and passes with it, globs must match the whole key, a key that is not ignored still fails, patterns that ignore every key are refused | 28 |
 | `dart/duress/test/timing_check_test.dart` | Timing harness with a fake clock: Welch's t against a hand-computed value, cropping of stalled samples before it (as in timing.rs; a leak hidden by stalls fails, equal samples with stalls pass), medians, a planted +8 ms leak fails, reset and PIN entry are not timed, shuffled and reproducible order, argument errors. Checked with mutants. Also the report line (medians, pairs, no raw samples); constant samples with different means fail | 35 |
 | `demo/flutter/integration_test/unlock_timing_test.dart` | App-level timing through the demo's UI: 30 attempts per outcome, every pair below 4.5 (Android and iOS) | 1 |
 | `demo/flutter/integration_test/duress_flow_test.dart` | End to end through the UI: setup (a 4-digit PIN refused), the PIN scenario (15 checks), no access without the device secret (Android and iOS); on iOS the vault directory is still excluded from backup after all the writes | 1 |
@@ -228,8 +276,8 @@ Test `kdfBenchmark` (`android/`): a full unlock with Argon2id t=3, p=1, median o
 | Device | Android | 16 MiB | 32 MiB | 64 MiB (default) | 128 MiB | Library tests | Demo (e2e) |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Google Pixel 10 Pro | 17 | 35 ms | 75 ms | 161 ms | 341 ms | 7/7 | ✓ |
-| Xiaomi Redmi Note 11 (Snapdragon 680) | 16 | 92 ms | 183 ms | 369 ms | 747 ms | 7/7 | ✓ |
-| Xiaomi Redmi Note 12 (Snapdragon 685) | 15 | 121 ms | 237 ms | 368 ms | 713 ms | 7/7 | skipped¹ |
+| Xiaomi Redmi Note 11 (Snapdragon 680, LineageOS 23.2) | 16 | 92 ms | 183 ms | 369 ms | 747 ms | 7/7 | ✓ |
+| Xiaomi Redmi Note 12 (Snapdragon 685, HyperOS 2.0.210.0) | 15 | 121 ms | 237 ms | 368 ms | 713 ms | 7/7 | skipped¹ |
 | Nothing Phone 2a Plus (MediaTek MT6886, no StrongBox) | 16 | 39 ms | 78 ms | 161 ms | 328 ms | 7/7 | ✓ |
 | Emulator (on a Mac, for comparison) | 16 | | | 68 ms | | 6/6 | ✓ |
 
