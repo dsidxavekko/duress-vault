@@ -74,7 +74,10 @@ generation depends on it; `duress-core` and `duress-ffi` build without it.
   cannot bump these, so update them by hand.
 - `osv-scanner.yml` scans `Cargo.lock`, `fuzz/Cargo.lock` and the committed `pubspec.lock` files against the OSV
   database weekly and on every lockfile change, with the reviewed exemptions in `osv-scanner.toml`. It is not part
-  of the release gate, because most commits have no run of it; its findings go to code scanning.
+  of the release gate, because most commits have no run of it; its findings go to code scanning. It also reads
+  `android/gradle/verification-metadata.xml`, so it reports advisories in the Gradle build tooling (AGP, lint, the
+  Kotlin Gradle plugin); those that are on the build classpath only, not in the AAR's runtime classpath, are
+  accepted in `osv-scanner.toml` with a review date and removed with the next AGP or Kotlin upgrade.
 - Every `actions/checkout` sets `persist-credentials: false`. The release packs its files in a job with a
   read-only token; only the `publish` job holds write permissions, and it runs no repository code.
 - Gradle: both wrappers pin the distribution's SHA-256 (`distributionSha256Sum`), and `android/` verifies every
