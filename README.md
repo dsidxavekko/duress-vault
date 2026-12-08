@@ -52,7 +52,8 @@ tested implementation that any wallet (Bitcoin, Monero, Zcash or any other) can 
 | --- | --- | --- | --- | --- | --- |
 | ![Setup](docs/demo/demo-1-setup.png) | ![Lock screen](docs/demo/demo-2-lock.png) | ![Duress PIN](docs/demo/demo-3-duress-pin.png) | ![Real PIN](docs/demo/demo-4-real-pin.png) | ![Panic PIN](docs/demo/demo-5-panic-pin.png) | ![Real PIN after panic](docs/demo/demo-6-real-pin-after-panic.png) |
 
-<sub>The [Flutter demo](demo/flutter/README.md): one lock screen, three PINs.</sub>
+<sub>The [Flutter demo](demo/flutter/README.md) on the iOS simulator: one lock screen, three PINs. After the panic
+PIN, the real PIN is just a wrong PIN.</sub>
 
 ## How it works
 
@@ -214,11 +215,12 @@ The threat model in full: [SPEC.md, Appendix A](docs/SPEC.md#appendix-a-threat-m
 
 | | |
 | --- | --- |
-| **Version** | [`v0.1.0-alpha.5`](https://github.com/dsidxavekko/duress-vault/releases) (pre-release) |
+| **Version** | [`v0.1.0-alpha.6`](https://github.com/dsidxavekko/duress-vault/releases) (pre-release) · [changelog](CHANGELOG.md) |
 | **Specification** | v0.1 draft · test vectors checked by an independent Python reader written from the spec alone |
 | **Testing** | Unit, model-based and property tests · continuous fuzzing · statistical timing test · CI on every commit |
 | **Devices** | Pixel 10 Pro, Redmi Note 11, Redmi Note 12, Nothing Phone 2a Plus; iOS on the simulator (no physical iPhone yet) |
 | **Reviews** | One external code review and five internal security reviews, all findings fixed · external audit planned |
+| **Project health** | OpenSSF Best Practices silver · OpenSSF Baseline level 1 · every change to `main` through a pull request |
 | **In wallets** | First integration into a native Android wallet; wallet partners wanted |
 
 ## Contributing

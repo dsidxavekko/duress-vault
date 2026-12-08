@@ -301,7 +301,7 @@ cd fuzz && cargo +nightly fuzz run vault_ops -- -max_total_time=600
 Release (only the maintainer; the tag version must start with the crate version in `Cargo.toml`):
 
 ```bash
-git tag -a v0.1.0-alpha.5 -m "duress-vault 0.1.0-alpha.5" && git push origin v0.1.0-alpha.5
+git tag -a v0.1.0-alpha.6 -m "duress-vault 0.1.0-alpha.6" && git push origin v0.1.0-alpha.6
 ```
 
 The `Release` workflow first checks that `CI`, `Mobile` and `Fuzz` passed on the tagged commit, or on its newest
@@ -426,8 +426,11 @@ was skipped on that phone.
   run); the demo skips it by name.
 - `flutter test` runs of the demo cannot share the project directory: two at once (e.g. Android and iOS in
   parallel) break each other's build (`build/test/listener_0.dart`). Run them one after another.
-- The demo sets `FLAG_SECURE`, so screenshots of it over adb are black; to retake `docs/demo` screenshots on
-  Android, remove the flag in a local build (iOS simulator screenshots are not affected).
+- The demo sets `FLAG_SECURE`, so screenshots of it over adb are black. The `docs/demo` screenshots come from the
+  iOS simulator (iPhone 17), which is not affected: add `debugShowCheckedModeBanner: false` to the demo's
+  `MaterialApp` in a local build, `xcrun simctl status_bar <udid> override --time 9:41 --batteryState charged
+  --batteryLevel 100`, `flutter run`, then `xcrun simctl io <udid> screenshot <file>` per screen and
+  `sips -Z 874 <file>` to scale it to 402 × 874.
 - No external audit.
 
 ## Development environment

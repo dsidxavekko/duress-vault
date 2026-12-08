@@ -13,7 +13,7 @@ vault files open unchanged. Changes that need action from an app are listed unde
 take. A future format change will come with a migration in the library: the whole file during a management session,
 otherwise one slot at a time as each PIN is used ([SPEC §10.3](docs/SPEC.md#103-format-migration-full-only-in-a-management-session-otherwise-per-slot)).
 
-## Unreleased
+## 0.1.0-alpha.6 — 2026-12-08
 
 ### Security
 
@@ -29,6 +29,9 @@ otherwise one slot at a time as each PIN is used ([SPEC §10.3](docs/SPEC.md#103
 - Supply chain: weekly OSV dependency scan, `--locked` cargo builds, pinned `cargo-ndk`, no persisted checkout
   credentials, release packing split from the write-scoped publish job, Gradle distribution checksums and
   dependency verification for the Android library.
+- Every release also ships its signed build-provenance bundle as a release file
+  (`duress-vault-<version>.intoto.jsonl`), so it can be checked offline with
+  `gh attestation verify --bundle`.
 
 ### Project
 
@@ -38,6 +41,10 @@ otherwise one slot at a time as each PIN is used ([SPEC §10.3](docs/SPEC.md#103
 - CI: line coverage of the Rust workspace must stay at 80 % or more (92.8 %; new Rust tests of the FFI layer);
   Dart formatting and `dart analyze --fatal-infos`; the OSV scan reads each lockfile's own `osv-scanner.toml`, as
   OpenSSF Scorecard does.
+- Every change to `main` goes through a pull request.
+- CI: the Android demo is retried only when the emulator connection fails, after adb has recovered; the timing
+  test's unpadded control run takes 200 samples, so it reliably sees the leak it must see.
+- OpenSSF Best Practices silver and OpenSSF Baseline level 1.
 
 ### Fixed
 
@@ -59,7 +66,9 @@ otherwise one slot at a time as each PIN is used ([SPEC §10.3](docs/SPEC.md#103
 
 ### Changed
 
-- README rewritten; every guide starts with who it is for and what it gives.
+- README rewritten; every guide starts with who it is for and what it gives. Demo screenshots retaken on the iOS
+  simulator.
+- The Apache-2.0 license text is now in `LICENSE` (packages still ship `LICENSE-MIT` and `LICENSE-APACHE`).
 
 ## 0.1.0-alpha.5 — 2026-12-05
 
