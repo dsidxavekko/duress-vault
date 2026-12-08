@@ -1,34 +1,72 @@
 #!/usr/bin/env bash
-# CI only (mobile.yml): run the Flutter demo end to end on the Android emulator, with one retry.
+# CI only (mobile.yml): run the Flutter demo end to end on the Android emulator, retrying only when the emulator
+# connection fails.
 #
-# On GitHub's emulators Flutter sometimes loses the app's VM service ("Failed to start Dart Development Service")
-# or adb drops the device ("device offline") before any test runs. Each attempt gets a hard 15-minute limit; before
-# the retry adb reconnects and waits for the emulator to finish booting again. A real test failure fails both
-# attempts. The output of the last attempt stays in demo/flutter/device.log for the integration checker.
+# On GitHub's emulators adb sometimes drops the device ("device offline", "device ... not found") while Flutter
+# installs or starts the app, so the test fails with "Failed to start Dart Development Service" before running. A
+# quick retry is not enough: on 2026-12-08 the device was still unstable 23 seconds later and both attempts failed.
+# So:
+#   - the app is built once before the first attempt, so Gradle, NDK and CMake downloads do not load the machine
+#     while the emulator is starting the app;
+#   - a failed attempt is retried only if its output shows a connection failure or it hung; a real test failure
+#     fails at once;
+#   - before a retry the adb server is restarted and the emulator must answer for 20 seconds in a row, with the
+#     package manager up, before the next attempt starts (at most three attempts).
+# Each attempt gets a hard 10-minute limit (a normal one takes 2–4 minutes). The output of the last attempt stays in
+# demo/flutter/device.log for the integration checker.
 set -uo pipefail
 
 DEVICE="${1:-emulator-5554}"
+ATTEMPTS=3
 cd "$(dirname "$0")/../demo/flutter" || exit 1
 
-wait_for_device() {
-  adb reconnect offline >/dev/null 2>&1 || true
-  timeout 180 adb -s "$DEVICE" wait-for-device || return 1
-  for _ in $(seq 1 90); do
-    [ "$(adb -s "$DEVICE" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ] && return 0
+# Output of a run that never got to the tests because the device or the VM service connection was lost.
+INFRA_PATTERN='Failed to start Dart Development Service|device offline|device .* not found|no devices/emulators found|Lost connection to device|Unable to connect to adb daemon|Error waiting for a debug connection'
+
+# True when the device answers shell commands and the package manager is up for 10 checks in a row (2 s apart).
+device_stable() {
+  local ok=0
+  for _ in $(seq 1 60); do
+    if [ "$(adb -s "$DEVICE" get-state 2>/dev/null)" = "device" ] &&
+      [ "$(adb -s "$DEVICE" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ] &&
+      adb -s "$DEVICE" shell pm path android >/dev/null 2>&1; then
+      ok=$((ok + 1))
+      [ "$ok" -ge 10 ] && return 0
+    else
+      ok=0
+    fi
     sleep 2
   done
   return 1
 }
 
-for attempt in 1 2; do
-  if [ "$attempt" -gt 1 ]; then
-    echo "::warning::demo e2e attempt $((attempt - 1)) failed, retrying"
-    wait_for_device || echo "::warning::emulator did not come back after reconnecting"
-  fi
-  timeout --kill-after=30 900 flutter test integration_test -d "$DEVICE" --dart-define=DURESS_CHECK_RUN_ID="${DURESS_CHECK_RUN_ID:-}" > device.log 2>&1
+recover_device() {
+  adb kill-server >/dev/null 2>&1 || true
+  adb start-server >/dev/null 2>&1 || true
+  adb reconnect offline >/dev/null 2>&1 || true
+  timeout 180 adb -s "$DEVICE" wait-for-device || return 1
+  device_stable || return 1
+  # A half-installed app from the failed attempt makes the next install slower and can fail it.
+  adb -s "$DEVICE" uninstall io.duress.duress_demo >/dev/null 2>&1 || true
+}
+
+device_stable || echo "::warning::emulator was not stable before the first attempt"
+flutter build apk --debug > build.log 2>&1 || { cat build.log; exit 1; }
+
+for attempt in $(seq 1 "$ATTEMPTS"); do
+  timeout --kill-after=30 600 flutter test integration_test -d "$DEVICE" \
+    --dart-define=DURESS_CHECK_RUN_ID="${DURESS_CHECK_RUN_ID:-}" > device.log 2>&1
   rc=$?
   cat device.log
-  [ "$rc" -eq 124 ] && echo "::warning::demo e2e hung for 15 minutes, stopped it"
   [ "$rc" -eq 0 ] && exit 0
+  if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
+    echo "::warning::demo e2e attempt $attempt hung for 10 minutes, stopped it"
+  elif ! grep -Eq "$INFRA_PATTERN" device.log; then
+    echo "::error::demo e2e failed (not an emulator connection problem), no retry"
+    exit 1
+  fi
+  [ "$attempt" -eq "$ATTEMPTS" ] && break
+  echo "::warning::demo e2e attempt $attempt lost the emulator, restarting adb and retrying"
+  recover_device || echo "::warning::emulator was not stable after restarting adb"
 done
 exit 1
