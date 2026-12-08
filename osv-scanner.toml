@@ -1,5 +1,9 @@
-# Advisories accepted after review (read by osv-scanner and OpenSSF Scorecard). Each one is reviewed again by the
-# date below.
+# Advisories accepted after review for the Rust lockfile next to this file (Cargo.lock). Each one is reviewed
+# again by the date below.
+#
+# osv-scanner (and OpenSSF Scorecard, which runs it without --config) reads the osv-scanner.toml in the directory of
+# each scanned file, so every lockfile's exemptions live next to it: the Android build tooling's are in
+# android/gradle/osv-scanner.toml.
 
 [[IgnoredVulns]]
 id = "RUSTSEC-2024-0436"
@@ -14,64 +18,3 @@ ignoreUntil = 2027-06-30
 reason = """`basic-toml` is unmaintained (no known vulnerability). It is used only at build time by askama_derive \
 inside uniffi_bindgen to read template configuration from this repository; it is not part of the library or any \
 released package. Remove when uniffi moves off it."""
-
-# Build tooling of the Android library, found through android/gradle/verification-metadata.xml (which lists every
-# artifact the Gradle build downloads). All of these are on the Gradle build classpath only (Android Gradle Plugin
-# 9.5.3, its lint and signing tools, the Kotlin Gradle plugin; `./gradlew buildEnvironment`); the AAR's runtime
-# classpath is kotlin-stdlib, annotations and JNA (`:duress:dependencies --configuration releaseRuntimeClasspath`).
-# The build reads only this repository's own sources. AGP 9.5.3 is the newest release, and the Kotlin Gradle plugin
-# fix is only in a beta, so they cannot be updated yet. Review again with every AGP or Kotlin upgrade.
-
-[[IgnoredVulns]]
-id = "GHSA-9pwp-9qqc-pr26"
-ignoreUntil = 2027-03-31
-reason = """org.bouncycastle:bcprov-jdk18on 1.80.2: Gradle build classpath of the Android library only (AGP / lint / Kotlin Gradle plugin), not in \
-the AAR or any released package. AGP 9.5.3 is the newest release. Remove when AGP or Kotlin ships a fixed version."""
-
-[[IgnoredVulns]]
-id = "GHSA-qp49-qgx5-5m26"
-ignoreUntil = 2027-03-31
-reason = """org.bouncycastle:bcprov-jdk18on 1.80.2: Gradle build classpath of the Android library only (AGP / lint / Kotlin Gradle plugin), not in \
-the AAR or any released package. AGP 9.5.3 is the newest release. Remove when AGP or Kotlin ships a fixed version."""
-
-[[IgnoredVulns]]
-id = "GHSA-wg6q-6289-32hp"
-ignoreUntil = 2027-03-31
-reason = """org.bouncycastle:bcpkix-jdk18on 1.80.2: Gradle build classpath of the Android library only (AGP / lint / Kotlin Gradle plugin), not in \
-the AAR or any released package. AGP 9.5.3 is the newest release. Remove when AGP or Kotlin ships a fixed version."""
-
-[[IgnoredVulns]]
-id = "GHSA-xxph-c9ww-hj94"
-ignoreUntil = 2027-03-31
-reason = """com.google.guava:guava 33.4.0-jre: Gradle build classpath of the Android library only (AGP / lint / Kotlin Gradle plugin), not in \
-the AAR or any released package. AGP 9.5.3 is the newest release. Remove when AGP or Kotlin ships a fixed version."""
-
-[[IgnoredVulns]]
-id = "GHSA-3677-xxcr-wjqv"
-ignoreUntil = 2027-03-31
-reason = """org.bitbucket.b_c:jose4j 0.9.5: Gradle build classpath of the Android library only (AGP / lint / Kotlin Gradle plugin), not in \
-the AAR or any released package. AGP 9.5.3 is the newest release. Remove when AGP or Kotlin ships a fixed version."""
-
-[[IgnoredVulns]]
-id = "GHSA-2363-cqg2-863c"
-ignoreUntil = 2027-03-31
-reason = """org.jdom:jdom2 2.0.6: Gradle build classpath of the Android library only (AGP / lint / Kotlin Gradle plugin), not in \
-the AAR or any released package. AGP 9.5.3 is the newest release. Remove when AGP or Kotlin ships a fixed version."""
-
-[[IgnoredVulns]]
-id = "GHSA-7r82-7xv7-xcpj"
-ignoreUntil = 2027-03-31
-reason = """org.apache.httpcomponents:httpclient 4.5.6: Gradle build classpath of the Android library only (AGP / lint / Kotlin Gradle plugin), not in \
-the AAR or any released package. AGP 9.5.3 is the newest release. Remove when AGP or Kotlin ships a fixed version."""
-
-[[IgnoredVulns]]
-id = "GHSA-j288-q9x7-2f5v"
-ignoreUntil = 2027-03-31
-reason = """org.apache.commons:commons-lang3 3.16.0: Gradle build classpath of the Android library only (AGP / lint / Kotlin Gradle plugin), not in \
-the AAR or any released package. AGP 9.5.3 is the newest release. Remove when AGP or Kotlin ships a fixed version."""
-
-[[IgnoredVulns]]
-id = "GHSA-r937-wjx7-w2jp"
-ignoreUntil = 2027-03-31
-reason = """org.jetbrains.kotlin:kotlin-gradle-plugin 2.2.10: Gradle build classpath of the Android library only (AGP / lint / Kotlin Gradle plugin), not in \
-the AAR or any released package. AGP 9.5.3 is the newest release. Remove when AGP or Kotlin ships a fixed version."""

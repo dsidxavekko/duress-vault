@@ -1,5 +1,6 @@
 # Known-vulnerability scan of the locked dependencies (Cargo.lock, fuzz/Cargo.lock, the committed pubspec.lock
-# files) against the OSV database, with the reviewed exemptions in osv-scanner.toml. Runs weekly, so a newly
+# files, android/gradle/verification-metadata.xml) against the OSV database, with the reviewed exemptions in the
+# osv-scanner.toml next to each lockfile. Runs weekly, so a newly
 # published advisory is caught without a code change, and on every change to a lockfile. The job fails on any
 # advisory that is not exempted; results from main and the weekly run also go to the code scanning alerts.
 name: OSV-Scanner
@@ -10,7 +11,8 @@ on:
     paths: &lockfiles
       - "**/Cargo.lock"
       - "**/pubspec.lock"
-      - "osv-scanner.toml"
+      - "android/gradle/verification-metadata.xml"
+      - "**/osv-scanner.toml"
       - ".github/workflows/osv-scanner.yml"
   pull_request:
     paths: *lockfiles
@@ -35,9 +37,9 @@ jobs:
       contents: read
       security-events: write # upload the SARIF report to code scanning
     with:
-      # Recursive over the checkout (git-ignored files are skipped); the root config applies to every lockfile.
+      # Recursive over the checkout (git-ignored files are skipped). No --config: each lockfile uses the
+      # osv-scanner.toml in its own directory, the same way OpenSSF Scorecard reads them.
       scan-args: |-
-        --config=osv-scanner.toml
         --recursive
         ./
       # Pull requests (Dependabot's included) get a read-only token: report there by failing the job only.
