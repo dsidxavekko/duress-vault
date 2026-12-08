@@ -19,8 +19,10 @@ How a decision is made:
 3. Changes to the vault format or to what the library promises (the threat model, the security
    guarantees in SECURITY.md, the integration guidance) are recorded in SPEC.md or the guides in the same pull request.
 
-When the project has more than one regular maintainer, this file will change to a documented consensus process,
-with required reviews on the main branch.
+Every change reaches `main` through a pull request: a repository ruleset rejects direct pushes, force-pushes and
+deletion of the branch, with no bypass for anyone, the maintainer included. While there is one maintainer, the
+maintainer merges their own pull requests once CI has passed. When the project has more than one regular
+maintainer, this file will change to a documented consensus process, with required reviews on the main branch.
 
 ## Roles
 
