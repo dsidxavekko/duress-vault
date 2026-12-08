@@ -47,7 +47,8 @@ Dates depend on funding (grant applications are in progress) and on feedback fro
 - [x] Release workflow with prebuilt packages, checksums and build provenance (`v0.1.0-alpha.1`, `v0.1.0-alpha.2`
       with the iOS simulator on Intel Macs, `v0.1.0-alpha.3` with the integration checker,
       `v0.1.0-alpha.4` with the audit fixes, R8 rules in the AAR and the checks in Kotlin, `v0.1.0-alpha.5` with
-      fixes from a second internal review).
+      fixes from a second internal review, `v0.1.0-alpha.6` with fixes from three more reviews and the provenance
+      bundle as a release file).
 - [x] CI that stays green despite scarce macOS runners: required iOS checks on Intel, the iOS demo daily on Apple
       Silicon, the Android demo on every push.
 - [x] Secrets wiped from memory on the Rust side of the bindings, including UniFFI's own copies; guidance for
