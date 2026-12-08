@@ -6,7 +6,7 @@
 > The format and its decisions are in [SPEC.md](SPEC.md); where the project is going is in [ROADMAP.md](ROADMAP.md).
 
 **Contents:** [How it works](#how-it-works-one-paragraph) · [Repository layout](#repository-layout) ·
-[Tests](#tests) · [How to run everything](#how-to-run-everything) · [Decisions](#decisions) ·
+[Coding standards](#coding-standards) · [Tests](#tests) · [Reproducible builds](#reproducible-builds) · [How to run everything](#how-to-run-everything) · [Decisions](#decisions) ·
 [Device measurements](#device-measurements) · [Bugs found and fixed](#bugs-found-and-fixed) ·
 [Known limitations](#known-limitations) · [Development environment](#development-environment)
 
@@ -74,14 +74,19 @@ generation depends on it; `duress-core` and `duress-ffi` build without it.
 ### Supply chain
 
 - `--locked` on every cargo build, test and lint, in CI and in `scripts/`; CI also fails if `Cargo.lock` changed.
-  Tools installed with `cargo install` are pinned by version (`cargo-ndk` 4.1.2, `cargo-fuzz` 0.13.2); Dependabot
+  Tools installed with `cargo install` are pinned by version (`cargo-ndk` 4.1.2, `cargo-fuzz` 0.13.2,
+  `cargo-llvm-cov` 0.9.4); Dependabot
   cannot bump these, so update them by hand.
-- `osv-scanner.yml` scans `Cargo.lock`, `fuzz/Cargo.lock` and the committed `pubspec.lock` files against the OSV
-  database weekly and on every lockfile change, with the reviewed exemptions in `osv-scanner.toml`. It is not part
-  of the release gate, because most commits have no run of it; its findings go to code scanning. It also reads
-  `android/gradle/verification-metadata.xml`, so it reports advisories in the Gradle build tooling (AGP, lint, the
-  Kotlin Gradle plugin); those that are on the build classpath only, not in the AAR's runtime classpath, are
-  accepted in `osv-scanner.toml` with a review date and removed with the next AGP or Kotlin upgrade.
+- `osv-scanner.yml` scans `Cargo.lock`, `fuzz/Cargo.lock`, the committed `pubspec.lock` files and
+  `android/gradle/verification-metadata.xml` against the OSV database weekly and on every change to one of them.
+  Reviewed exemptions live in the `osv-scanner.toml` next to each file (Rust: the root one; Android:
+  `android/gradle/osv-scanner.toml`): osv-scanner reads the config from each scanned file's own directory, and
+  OpenSSF Scorecard's Vulnerabilities check scans the same way, without `--config`, so an exemption in the wrong
+  directory still counts against the score. Check with `osv-scanner scan source -r ./` (no `--config`): it must
+  report no issues. It is not part of the release gate, because most commits have no run of it; its findings go to
+  code scanning. The Android advisories are in the Gradle build tooling (AGP, lint, the Kotlin Gradle plugin), on
+  the build classpath only, not in the AAR's runtime classpath; they carry a review date and are removed with the
+  next AGP or Kotlin upgrade.
 - Every `actions/checkout` sets `persist-credentials: false`. The release packs its files in a job with a
   read-only token; only the `publish` job holds write permissions, and it runs no repository code.
 - Gradle: both wrappers pin the distribution's SHA-256 (`distributionSha256Sum`), and `android/` verifies every
@@ -99,11 +104,28 @@ generation depends on it; `duress-core` and `duress-ffi` build without it.
 - `dart/duress/pubspec.lock` is not committed: `dart/duress` is a library package, and by Dart convention apps
   resolve a library's dependencies with their own lockfile. The demo's `pubspec.lock` is committed.
 
+## Coding standards
+
+Contributions follow the standard style of each language; CI enforces it where a free tool can, and a pull request
+that fails these checks is not merged.
+
+| Language | Where | Style guide | Enforced in CI |
+| --- | --- | --- | --- |
+| Rust (primary) | `crates/`, `fuzz/` | [Rust Style Guide](https://doc.rust-lang.org/style-guide/), [Rust API Guidelines](https://rust-lang.github.io/api-guidelines/) | `cargo fmt --check` (`rustfmt.toml`, width 120); `cargo clippy -- -D warnings`; `RUSTFLAGS=-D warnings` |
+| Dart | `dart/duress` (hand-written code; `lib/src` is generated) | [Effective Dart](https://dart.dev/effective-dart) | `dart format --set-exit-if-changed`; `dart analyze --fatal-infos` |
+| Kotlin | `android/duress/src` (hand-written code; the bindings are generated) | [Kotlin coding conventions](https://kotlinlang.org/docs/coding-conventions.html) | compiled and tested; style checked in review |
+| Python | `reference/python`, `tools/duress-check`, `tests/python` | [PEP 8](https://peps.python.org/pep-0008/); standard library only | tested; style checked in review |
+| Swift | `ios/Tests` | [Swift API Design Guidelines](https://www.swift.org/documentation/api-design-guidelines/) | compiled and tested |
+
+Generated code (UniFFI bindings in every language) is not edited by hand: change the generator or its patches.
+
 ## Tests
 
 **Policy:** every change that adds functionality or fixes a bug adds tests to the automated suites below, in the
 same pull request; a bug fix comes with a test that fails without it. Pull requests must pass CI, which runs
-`cargo fmt --check`, `cargo clippy -- -D warnings` (warnings are errors) and all suites. Notable changes go in
+the style checks above (warnings are errors) and all suites, and keeps line coverage of the Rust workspace by its
+own tests at 80 % or more (`cargo llvm-cov --fail-under-lines 80`; 92.8 % on 2026-12-08: `duress-core` 93–100 % per
+file, the FFI layer 95 %, the build-time Dart generator 74 %). Notable changes go in
 [CHANGELOG.md](../CHANGELOG.md).
 
 | Suite | What it checks | Count |
@@ -117,6 +139,7 @@ same pull request; a bug fix comes with a test that fails without it. Pull reque
 | `crates/duress-core/src/format.rs` | Slot and header parsing on random and corrupted data | 5 |
 | `crates/duress-core/tests/vectors.rs` | Test vectors; with `insecure-test-rng`, byte-for-byte regeneration | 1–2 |
 | `crates/duress-core/tests/bip85.rs` | Official BIP-85 test vectors, Coldcard indexes | 4 |
+| `crates/duress-ffi/tests/ffi.rs` | The FFI layer from Rust: every exported method, argument conversion (profile ids above one byte are unknown, not truncated; a device secret must be 32 bytes) and the mapping of every core and storage error | 7 |
 | `tests/python/test_bindings.py` | Python bindings | 7 |
 | `tests/python/test_interop.py` | Files between the Python reference and Rust, both ways; the attempt counter saturates at 2³²−1 on both sides, and a decoy or panic unlock does not lower a saturated counter | 4 |
 | `reference/python/check_vectors.py` | Independent reader against the test vectors + RFC vectors for the primitives | 4 vectors |
@@ -145,6 +168,28 @@ that fires only after adding two decoys and a panic PIN that wipes one of them, 
 second needed the seeded RNG and id-aware operations (`known` ids in `vault_ops.rs`); with OS randomness the
 fuzzer could not predict which slot a new profile lands in. First local runs: `decode_slot` 4.3 M, `parse_inner` 1.4 M,
 `vault_ops` 0.4 M executions without findings.
+
+## Reproducible builds
+
+The native libraries in the release packages build bit for bit the same from the same commit, independent of the
+checkout path: checked on 2026-12-08 by building `duress-ffi` in two separate checkouts with separate `target`
+directories (macOS host, Rust stable, NDK r30) — the Android `libduress_ffi.so` for arm64-v8a, armeabi-v7a and
+x86_64 and the static `libduress_ffi.a` (what the iOS XCFramework is made of) were identical. To repeat:
+
+```bash
+git worktree add --detach /tmp/a HEAD && git worktree add --detach /tmp/b HEAD
+for d in /tmp/a /tmp/b; do (cd $d && cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -P 24 -o out \
+  build -p duress-ffi --release --locked); done
+shasum -a 256 /tmp/a/out/*/libduress_ffi.so /tmp/b/out/*/libduress_ffi.so
+```
+
+Apple `.dylib` files (the iOS libraries in the Dart package) are identical when built twice in the same directory
+(checked: `aarch64-apple-ios`, clean `target` each time); built from two different directories they differ only in
+the `LC_UUID` load command and the ad-hoc signature over it, because Apple's linker mixes the object file paths into
+the UUID (`--remap-path-prefix` does not change that). Release builds run in GitHub Actions at a fixed path, so
+rebuild them from a checkout at `/Users/runner/work/duress-vault/duress-vault` or compare with the UUID masked. The
+zip and AAR containers are not byte-identical (archive timestamps); their contents are covered by `SHA256SUMS` and
+the build provenance attestation.
 
 ## How to run everything
 

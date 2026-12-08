@@ -20,7 +20,8 @@ Reports against the current `main` branch are welcome.
 
 Use GitHub's private vulnerability reporting: open the repository's **Security** tab and choose **Report a
 vulnerability**, or go straight to <https://github.com/dsidxavekko/duress-vault/security/advisories/new>. Only the
-maintainer sees the report.
+maintainer sees the report. If you cannot use GitHub, write to **duress-vault@proton.me** (encrypted
+end to end with other Proton users).
 
 > [!CAUTION]
 > Please do not open a public issue, pull request or discussion for a vulnerability.

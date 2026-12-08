@@ -7,6 +7,12 @@ vulnerability with a public identifier is listed under its release. None has bee
 Versions follow [Semantic Versioning](https://semver.org); the vault file format has its own version in
 [docs/SPEC.md](docs/SPEC.md).
 
+**Upgrading.** Only the latest release is supported ([SECURITY.md](SECURITY.md)); upgrade by replacing the package
+with the new one and checking its checksums and attestation. Every 0.1 pre-release uses vault format v1, so existing
+vault files open unchanged. Changes that need action from an app are listed under **Changed** with the steps to
+take. A future format change will come with a migration in the library: the whole file during a management session,
+otherwise one slot at a time as each PIN is used ([SPEC §10.3](docs/SPEC.md#103-format-migration-full-only-in-a-management-session-otherwise-per-slot)).
+
 ## Unreleased
 
 ### Security
@@ -19,9 +25,19 @@ Versions follow [Semantic Versioning](https://semver.org); the vault file format
 - Fixes from the fifth internal review: Dart bindings check that the native library matches them before the
   first call (they never did); BIP-85 wipes its BIP-32 keys; Dart zeroes the UTF-8 copy of `String` arguments;
   a decoy or panic unlock no longer lowers a saturated attempt counter (SPEC §5 step 6 wording updated).
+- `duress-core` forbids `unsafe` code (it had none).
 - Supply chain: weekly OSV dependency scan, `--locked` cargo builds, pinned `cargo-ndk`, no persisted checkout
   credentials, release packing split from the write-scoped publish job, Gradle distribution checksums and
   dependency verification for the Android library.
+
+### Project
+
+- Governance, roles and continuity ([GOVERNANCE.md](GOVERNANCE.md)), a [code of conduct](CODE_OF_CONDUCT.md),
+  an [architecture](docs/ARCHITECTURE.md) overview, an [assurance case](docs/ASSURANCE.md), a 12-month roadmap with
+  non-goals, coding standards per language and notes on reproducible builds (docs/DEVELOPMENT.md).
+- CI: line coverage of the Rust workspace must stay at 80 % or more (92.8 %; new Rust tests of the FFI layer);
+  Dart formatting and `dart analyze --fatal-infos`; the OSV scan reads each lockfile's own `osv-scanner.toml`, as
+  OpenSSF Scorecard does.
 
 ### Fixed
 

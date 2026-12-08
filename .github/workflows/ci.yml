@@ -69,6 +69,24 @@ jobs:
       # Welch's t-test across real, duress, panic and wrong PINs; prints medians and t values.
       - run: cargo test --locked -p duress-core --release --test timing -- --ignored --test-threads=1 --nocapture
 
+  coverage:
+    # Statement (line) coverage of the Rust workspace by its own tests; fails below 80 %. The bindings' tests in
+    # other languages are not counted here.
+    name: Rust test coverage
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+          components: llvm-tools
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # Pinned like the other tools installed with cargo install; Dependabot cannot bump it.
+      - run: cargo install cargo-llvm-cov --locked --version 0.9.4
+      - run: cargo llvm-cov --locked --workspace --features duress-core/insecure-test-rng --summary-only --fail-under-lines 80
+
   msrv:
     name: Minimum supported Rust
     runs-on: ubuntu-latest
@@ -133,6 +151,9 @@ jobs:
       - run: python3 tests/python/test_interop.py
       - name: Dart package tests
         working-directory: dart/duress
+        # Style: the Dart formatter and the analyzer (infos are errors); lib/src is generated and excluded.
         run: |
           dart pub get
+          dart format --output=none --set-exit-if-changed lib/*.dart test hook
+          dart analyze --fatal-infos
           dart test

@@ -22,6 +22,9 @@
 //! # Ok::<(), duress_core::Error>(())
 //! ```
 
+// The core is safe Rust only. Hand-written `unsafe` code is limited to the zeroing allocator in duress-ffi.
+#![forbid(unsafe_code)]
+
 #[cfg(feature = "bip85")]
 pub mod bip85;
 mod crypto;

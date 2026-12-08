@@ -1,0 +1,201 @@
+//! The FFI layer called from Rust: argument conversion, error mapping and every exported method. The bindings'
+//! own tests (Python, Kotlin, Dart) cover the same calls through the foreign side; this suite keeps the wrapper
+//! checked by `cargo test` alone.
+
+use std::sync::{Arc, Mutex};
+
+use duress_ffi::*;
+
+const FAST: fn() -> CreateConfig =
+    || CreateConfig { kdf: KdfConfig { m_cost_kib: 64, t_cost: 1, p_cost: 1 }, max_attempts: 0 };
+
+fn cfg() -> VaultConfig {
+    VaultConfig { device_secret: None, min_unlock_ms: 0 }
+}
+
+fn prof(s: &str) -> Profile {
+    Profile { secret: s.as_bytes().to_vec(), settings: b"{}".to_vec() }
+}
+
+#[derive(Default)]
+struct MemStorage {
+    data: Mutex<Option<Vec<u8>>>,
+    fail: Mutex<bool>,
+}
+
+impl VaultStorage for MemStorage {
+    fn load(&self) -> Result<Option<Vec<u8>>, StorageError> {
+        Ok(self.data.lock().unwrap().clone())
+    }
+
+    fn store(&self, bytes: Vec<u8>) -> Result<(), StorageError> {
+        if *self.fail.lock().unwrap() {
+            return Err(StorageError::Failed { msg: "disk full".into() });
+        }
+        *self.data.lock().unwrap() = Some(bytes);
+        Ok(())
+    }
+}
+
+/// A vault with a real profile (PIN 482915), a decoy (1379) and a panic PIN (0000) that opens the decoy.
+fn setup() -> (Arc<MemStorage>, Arc<Vault>, u32, u32) {
+    let st = Arc::new(MemStorage::default());
+    let v = Vault::with_storage(st.clone(), cfg()).unwrap();
+    assert!(!v.is_initialized().unwrap());
+    let admin = v.create(FAST(), b"482915".to_vec(), prof("real")).unwrap();
+    let decoy = admin.add_decoy(b"1379".to_vec(), prof("decoy")).unwrap();
+    let panic = admin.add_panic(b"0000".to_vec(), decoy, vec![]).unwrap();
+    assert!(v.is_initialized().unwrap());
+    (st, v, decoy, panic)
+}
+
+fn secret(v: &Vault, pin: &[u8]) -> Result<Vec<u8>, DuressError> {
+    v.unlock(pin.to_vec()).map(|s| s.profile().secret)
+}
+
+#[test]
+fn every_pin_opens_its_profile_and_panic_wipes_the_real_one() {
+    let (_, v, _, _) = setup();
+    assert_eq!(secret(&v, b"482915").unwrap(), b"real");
+    assert_eq!(secret(&v, b"1379").unwrap(), b"decoy");
+    assert!(matches!(secret(&v, b"9999"), Err(DuressError::InvalidPin)));
+    assert_eq!(secret(&v, b"0000").unwrap(), b"decoy");
+    assert!(matches!(secret(&v, b"482915"), Err(DuressError::InvalidPin)));
+}
+
+#[test]
+fn session_methods_round_trip() {
+    let (_, v, _, _) = setup();
+    let s = v.unlock(b"1379".to_vec()).unwrap();
+    assert_eq!(s.storage_key().len(), 32);
+    assert_eq!(s.blob_key().len(), 32);
+    let name = s.blob_name("wallet.db".into());
+    assert!(!name.is_empty() && !name.contains("wallet"));
+    s.set_settings(b"{\"fiat\":\"EUR\"}".to_vec()).unwrap();
+    assert_eq!(s.profile().settings, b"{\"fiat\":\"EUR\"}");
+    s.save(prof("decoy-2")).unwrap();
+    assert_eq!(secret(&v, b"1379").unwrap(), b"decoy-2");
+    let too_big = Profile { secret: vec![0; max_profile_data_len() as usize + 1], settings: vec![] };
+    assert!(matches!(s.save(too_big), Err(DuressError::ProfileTooLarge { .. })));
+}
+
+#[test]
+fn admin_manages_profiles() {
+    let (_, v, decoy, panic) = setup();
+    assert!(matches!(v.open_admin(b"1379".to_vec()), Err(DuressError::InvalidPin)));
+    let admin = v.open_admin(b"482915".to_vec()).unwrap();
+    assert_eq!(admin.profile().secret, b"real");
+    assert_eq!(admin.blob_key().len(), 32);
+    assert!(!admin.blob_name("wallet.db".into()).is_empty());
+
+    let infos = admin.profiles().unwrap();
+    assert_eq!(infos.len(), 2);
+    let d = infos.iter().find(|i| i.id == decoy).unwrap();
+    assert_eq!((d.kind, d.opens), (ProfileKind::Decoy, None));
+    let p = infos.iter().find(|i| i.id == panic).unwrap();
+    assert_eq!((p.kind, p.opens), (ProfileKind::Panic, Some(decoy)));
+
+    assert_eq!(admin.read_decoy(decoy).unwrap().secret, b"decoy");
+    admin.update_decoy(decoy, prof("decoy-b")).unwrap();
+    assert_eq!(secret(&v, b"1379").unwrap(), b"decoy-b");
+    assert!(matches!(admin.read_decoy(panic), Err(DuressError::InvalidArgument { .. })));
+    assert!(matches!(admin.read_decoy(7), Err(DuressError::UnknownProfile)));
+    // Profile ids are one byte: anything larger is unknown, not truncated.
+    assert!(matches!(admin.read_decoy(256 + decoy), Err(DuressError::UnknownProfile)));
+    assert!(matches!(admin.add_panic(b"5555".to_vec(), decoy, vec![300]), Err(DuressError::UnknownProfile)));
+    assert!(matches!(admin.add_decoy(b"1379".to_vec(), prof("x")), Err(DuressError::PinInUse)));
+
+    admin.change_profile_pin(decoy, b"2468".to_vec()).unwrap();
+    assert_eq!(secret(&v, b"2468").unwrap(), b"decoy-b");
+    admin.change_primary_pin(b"135790".to_vec()).unwrap();
+    assert_eq!(secret(&v, b"135790").unwrap(), b"real");
+    admin.save(prof("real-2")).unwrap();
+    assert_eq!(secret(&v, b"135790").unwrap(), b"real-2");
+    admin.set_max_attempts(5).unwrap();
+
+    admin.remove(panic).unwrap();
+    admin.remove(decoy).unwrap();
+    assert!(admin.profiles().unwrap().is_empty());
+    assert!(matches!(secret(&v, b"2468"), Err(DuressError::InvalidPin)));
+}
+
+#[test]
+fn vault_slots_run_out() {
+    let (_, v, _, _) = setup();
+    let admin = v.open_admin(b"482915".to_vec()).unwrap();
+    admin.add_decoy(b"1111".to_vec(), prof("d2")).unwrap();
+    assert!(matches!(admin.add_decoy(b"2222".to_vec(), prof("d3")), Err(DuressError::NoFreeSlot)));
+}
+
+#[test]
+fn errors_from_storage_and_arguments_are_mapped() {
+    let (st, v, _, _) = setup();
+    *st.fail.lock().unwrap() = true;
+    match v.unlock(b"482915".to_vec()) {
+        Err(DuressError::Io { msg }) => assert!(msg.contains("disk full"), "{msg}"),
+        other => panic!("expected Io, got {:?}", other.err()),
+    }
+    *st.fail.lock().unwrap() = false;
+
+    // A second create on an existing vault.
+    assert!(matches!(v.create(FAST(), b"111111".to_vec(), prof("x")), Err(DuressError::AlreadyInitialized)));
+
+    // Damaged file.
+    let mut bytes = st.data.lock().unwrap().clone().unwrap();
+    let last = bytes.len() - 1;
+    bytes[last] ^= 1;
+    *st.data.lock().unwrap() = Some(bytes);
+    assert!(matches!(v.unlock(b"482915".to_vec()), Err(DuressError::Corrupt)));
+
+    // Empty storage.
+    let empty = Vault::with_storage(Arc::new(MemStorage::default()), cfg()).unwrap();
+    assert!(matches!(empty.unlock(b"482915".to_vec()), Err(DuressError::NotInitialized)));
+    assert!(matches!(empty.unlock(Vec::new()), Err(DuressError::InvalidArgument { .. })));
+
+    // Bad KDF parameters and a device secret of the wrong length.
+    let bad_kdf = CreateConfig { kdf: KdfConfig { m_cost_kib: 1, t_cost: 1, p_cost: 1 }, max_attempts: 0 };
+    assert!(matches!(empty.create(bad_kdf, b"111111".to_vec(), prof("x")), Err(DuressError::InvalidArgument { .. })));
+    let short = VaultConfig { device_secret: Some(vec![1; 31]), min_unlock_ms: 0 };
+    assert!(matches!(
+        Vault::with_storage(Arc::new(MemStorage::default()), short),
+        Err(DuressError::InvalidArgument { .. })
+    ));
+
+    // Every error has a message.
+    for e in [
+        DuressError::InvalidPin,
+        DuressError::NotInitialized,
+        DuressError::InUse,
+        DuressError::Kdf,
+        DuressError::ProfileTooLarge { max: 1 },
+    ] {
+        assert!(!e.to_string().is_empty());
+    }
+}
+
+#[test]
+fn file_vault_and_device_secret() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cache.bin").to_string_lossy().into_owned();
+    let with = |secret: u8| VaultConfig { device_secret: Some(vec![secret; 32]), min_unlock_ms: 0 };
+
+    let v = Vault::with_file(path.clone(), with(7)).unwrap();
+    v.create(FAST(), b"482915".to_vec(), prof("real")).unwrap();
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), vault_file_len());
+    assert_eq!(secret(&v, b"482915").unwrap(), b"real");
+
+    let other = Vault::with_file(path, with(8)).unwrap();
+    assert!(matches!(secret(&other, b"482915"), Err(DuressError::Corrupt)));
+}
+
+#[test]
+fn bip85_helpers() {
+    let seed = vec![0x42; 64];
+    let m = bip85_mnemonic_from_seed(seed.clone(), 12, 0).unwrap();
+    assert_eq!(m.split(' ').count(), 12);
+    assert_ne!(m, bip85_mnemonic_from_seed(seed.clone(), 12, 1).unwrap());
+    assert_eq!(bip85_mnemonic_from_seed(seed.clone(), 24, 0).unwrap().split(' ').count(), 24);
+    assert!(matches!(bip85_mnemonic_from_seed(seed, 13, 0), Err(DuressError::InvalidArgument { .. })));
+    assert!(coldcard_decoy_index(12, 1).is_ok());
+    assert!(matches!(coldcard_decoy_index(12, 0), Err(DuressError::InvalidArgument { .. })));
+}

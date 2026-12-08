@@ -1,0 +1,101 @@
+# Assurance case
+
+> **For:** auditors, reviewers and wallet teams deciding whether to rely on the library. **You get:** the argument
+> that duress-vault meets its security requirements, and the evidence for each part.
+>
+> The library has **not** been audited yet; this document is the argument the audit will test. Requirements
+> (R1–R14), threats (A1–A5) and user goals (G1–G4) are defined in [SPEC.md Appendix A](SPEC.md#appendix-a-threat-model-and-requirements).
+
+## 1. Claim
+
+Used as the integration guide describes, duress-vault lets a person under coercion open a plausible decoy wallet
+or silently destroy the real one, without the attacker being able to tell from the app or the vault file whether
+another profile exists (G1–G3), and without the person losing their own funds by mistake (G4) — against attackers
+A1 (street robbery) and A2 (inspection at a checkpoint), and partly A3.
+
+## 2. Threat model
+
+| | Attacker | In scope | What the library does |
+| --- | --- | --- | --- |
+| A1 | Street robber, minutes, forces an unlock | Yes | Decoy and panic PINs that look and feel like the real one |
+| A2 | Checkpoint, browses the phone, knows duress modes exist | Yes | Nothing outside the encrypted file reveals profiles; same time and writes for every outcome |
+| A3 | Knows the xpub or expected balance | Partly | A decoy cannot fool them; a panic PIN destroys the real profile |
+| A4 | Forensic lab with the seized phone | No | Without `D` and the PIN the file reveals no structure; deeper forensic resistance is future work |
+| A5 | Malware on the device | No | Out of scope; nothing a library can do |
+
+Assumptions: the device secret `D` is kept in hardware-backed storage (R13); the storage never rolls the file back
+to an older version (SPEC §9); the app follows the integration guide (no per-profile state outside the vault,
+manual PIN confirmation).
+
+## 3. Trust boundaries
+
+Described in [ARCHITECTURE.md](ARCHITECTURE.md#trust-boundaries): app → library (FFI arguments), library → storage
+(the vault file, which an attacker may read or replace), the device secret, library → app (the session), and the
+build and release path. Every input that crosses a boundary into the library is untrusted and validated.
+
+## 4. Arguments, with evidence
+
+### 4.1 Nothing reveals whether other profiles exist (G2; R1, R2, R7, R11, R12)
+
+- **The file has no structure.** Fixed size (16,637 bytes) for any number of profiles; empty slots are random bytes
+  of the same length as encrypted ones; the whole file is re-encrypted with a fresh nonce on every write, so two
+  copies do not show which slot changed. *Evidence:* SPEC §2–3; `tests/vault.rs` (sizes, file changes on every
+  write); test vectors read by an independent implementation.
+- **Every attempt does the same work.** One Argon2id, then all four slots tried without early exit; one write
+  before and exactly one after; the same minimum time for success and failure. *Evidence:* SPEC §5; statistical
+  timing test (Welch's t across real, duress, panic and wrong PINs) in CI, which fails when padding is skipped for
+  one outcome; the same test through the app's UI on Android and iOS, which fails on a planted 25 ms delay.
+- **The library keeps no "duress" state.** The session does not expose its kind, and nothing is stored outside the
+  slots. *Evidence:* API (`Session` has no kind); the PIN scenario check (15 checks, including the app's files and
+  settings) run by the demo and by a real wallet.
+
+### 4.2 Secrets cannot be recovered without the PIN (G1; R3, R5, R13)
+
+- PINs exist only as Argon2id inputs (64 MiB, t = 3), keyed with a secret derived from `D`; slot keys are never
+  stored. *Evidence:* SPEC §4; RFC test vectors for the primitives in the independent reader.
+- Authenticated encryption (XChaCha20-Poly1305) on both layers; any failure is `Corrupt`, never "no PIN set"
+  (fail closed). *Evidence:* tampering tests, fuzzing of the parser and of whole operation sequences on crafted
+  files (`fuzz/`).
+- An attempt counter written before the PIN check (so a crash cannot uncount a guess) and an optional wipe after N
+  failures. *Evidence:* `tests/attempt_counter.rs`, `tests/locking.rs` (two processes count every attempt).
+
+### 4.3 Panic destroys the real profile and nothing else (G4; R9)
+
+- The wipe and the opening of the decoy are one atomic write: either the old file or the new one exists. A panic
+  slot that cannot be decoded wipes everything but itself — it fails safe, never open. *Evidence:* SPEC §5–7; the
+  model-based property test (256 random action sequences against a reference model), checked with planted bugs.
+- Management (adding decoys, changing PINs) needs the real PIN, so a decoy session cannot change the real profile.
+  *Evidence:* `open_admin` tests; the FFI test suite.
+
+### 4.4 Secure design principles applied
+
+| Principle | How |
+| --- | --- |
+| Economy of mechanism | One small Rust core (about 1,650 lines); three standard primitives (Argon2id, XChaCha20-Poly1305, HKDF/HMAC-SHA256); no network, no server |
+| Fail-safe defaults | Every error is `Corrupt` or `InvalidPin`; 64 MiB Argon2id and 750 ms padding by default; KDF parameters are bounded on read and on create |
+| Complete mediation | Every operation goes through the locked read–check–write path; management re-checks the real PIN |
+| Least privilege | A session can write only its own slot; only `open_admin` can change other profiles |
+| Separation | The core has no platform code; platform keys (`D`) stay in hardware and enter only as a derived secret |
+| Open design | The format, threat model and test vectors are public; an independent reader is written from the spec |
+| Psychological acceptability | All three PINs behave the same for the user; the guides keep the UI identical across profiles |
+
+### 4.5 Common implementation weaknesses countered
+
+| Weakness (CWE) | Countermeasure | Evidence |
+| --- | --- | --- |
+| Memory safety (CWE-119, -416, -787) | Rust; `#![forbid(unsafe_code)]` in the core; the only hand-written `unsafe` is the zeroing allocator (unit-tested) | Compiler; fuzzing with sanitizers on nightly |
+| Untrusted input (CWE-20, -400, -1284) | Exact-length parsing, bounded KDF parameters, profile ids checked to one byte, sizes checked before writing | Property tests, fuzz targets, FFI tests |
+| Timing side channels (CWE-208) | Fixed work per attempt, constant padding, AEAD tag checks are constant-time | Statistical timing tests in CI |
+| Sensitive data left in memory (CWE-226, -244) | `Zeroize` on keys and secrets; zeroing allocator for FFI copies; Dart scratch buffers zeroed | Allocator and binding tests |
+| Race conditions on the file (CWE-362, -367) | Exclusive cross-process lock; atomic replace (temp file, fsync, rename, fsync directory) | `tests/locking.rs` |
+| Weak cryptography (CWE-327, -330) | Modern AEAD and KDF; OS randomness (`getrandom`); 192-bit random nonces | Code review; RFC vectors |
+| Vulnerable dependencies (CWE-1395) | Locked and pinned dependencies, Dependabot, weekly OSV scan, Gradle dependency verification | CI workflows |
+| Leaks in the app around the library | Integration guide, static scan, PIN scenario and timing checks for the app | Run in CI on the demo and in a real wallet |
+
+## 5. Residual risks
+
+Stated openly in [SPEC.md §9](SPEC.md#9-limitations-honestly) and the threat model: A4 and A5 are out of scope;
+without `D` anyone who can write the file can reset or raise the attempt counter; a storage that restores old
+copies rolls the counter back; PIN length is not hidden by the library; four slots per vault. The library has had
+an external code review and internal reviews, but no external audit yet; one is planned for 2027
+([ROADMAP.md](ROADMAP.md)).

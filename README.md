@@ -203,7 +203,8 @@ The threat model in full: [SPEC.md, Appendix A](docs/SPEC.md#appendix-a-threat-m
 | Let a coding agent do the integration | [Instructions for agents](docs/AGENTS.md) |
 | Look up a call or an error | [API reference](docs/API.md) |
 | Review the cryptography and the file format | [Specification](docs/SPEC.md) · [test vectors](test-vectors/v1) |
-| Build, test or contribute | [Development](docs/DEVELOPMENT.md) |
+| Understand the design and why it is secure | [Architecture](docs/ARCHITECTURE.md) · [Assurance case](docs/ASSURANCE.md) |
+| Build, test or contribute | [Development](docs/DEVELOPMENT.md) · [Governance](GOVERNANCE.md) · [Code of conduct](CODE_OF_CONDUCT.md) |
 | See what changed in each release | [Changelog](CHANGELOG.md) |
 | Know what comes next | [Roadmap](docs/ROADMAP.md) |
 | Report a vulnerability | [Security policy](SECURITY.md) |
@@ -216,15 +217,16 @@ The threat model in full: [SPEC.md, Appendix A](docs/SPEC.md#appendix-a-threat-m
 | **Specification** | v0.1 draft · test vectors checked by an independent Python reader written from the spec alone |
 | **Testing** | Unit, model-based and property tests · continuous fuzzing · statistical timing test · CI on every commit |
 | **Devices** | Pixel 10 Pro, Redmi Note 11, Redmi Note 12, Nothing Phone 2a Plus; iOS on the simulator (no physical iPhone yet) |
-| **Reviews** | One external code review and two internal security reviews, all findings fixed · external audit planned |
+| **Reviews** | One external code review and five internal security reviews, all findings fixed · external audit planned |
 | **In wallets** | First integration into a native Android wallet; wallet partners wanted |
 
 ## Contributing
 
 Issues and pull requests are welcome, and so is feedback from wallet teams, especially on where decoy management
 should live in the UI ([open question](docs/GETTING-STARTED.md#5-things-that-are-easy-to-get-wrong)). Build and
-test instructions, the repository layout and the rules for changes (tests with every change, no warnings):
-[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md). Security issues go through
+test instructions, the repository layout, the coding standards and the rules for changes (tests with every change,
+no warnings): [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md). Who decides what: [GOVERNANCE.md](GOVERNANCE.md).
+Everyone taking part follows the [code of conduct](CODE_OF_CONDUCT.md). Security issues go through
 [private reporting](SECURITY.md), never a public issue.
 
 ## License

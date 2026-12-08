@@ -35,7 +35,11 @@ void main() {
   setUp(() {
     st = MemStorage();
     v = Vault.withStorage(storage: st, config: noDelay);
-    final admin = v.create(config: fast, primaryPin: b('482915'), profile: prof('real'));
+    final admin = v.create(
+      config: fast,
+      primaryPin: b('482915'),
+      profile: prof('real'),
+    );
     decoy = admin.addDecoy(pin: b('1379'), profile: prof('decoy'));
     admin.addPanic(pin: b('0000'), opens: decoy, alsoWipe: []);
   });
@@ -45,13 +49,19 @@ void main() {
   test('primary, decoy and wrong PIN', () {
     expect(secretOf('482915'), 'real');
     expect(secretOf('1379'), 'decoy');
-    expect(() => v.unlock(pin: b('9999')), throwsA(isA<InvalidPinDuressException>()));
+    expect(
+      () => v.unlock(pin: b('9999')),
+      throwsA(isA<InvalidPinDuressException>()),
+    );
     expect(st.data!.length, vaultFileLen());
   });
 
   test('panic wipes the real profile and opens the decoy', () {
     expect(secretOf('0000'), 'decoy');
-    expect(() => v.unlock(pin: b('482915')), throwsA(isA<InvalidPinDuressException>()));
+    expect(
+      () => v.unlock(pin: b('482915')),
+      throwsA(isA<InvalidPinDuressException>()),
+    );
     expect(secretOf('1379'), 'decoy');
   });
 
@@ -65,9 +75,15 @@ void main() {
   });
 
   test('management only with the primary PIN', () {
-    expect(() => v.openAdmin(pin: b('1379')), throwsA(isA<InvalidPinDuressException>()));
+    expect(
+      () => v.openAdmin(pin: b('1379')),
+      throwsA(isA<InvalidPinDuressException>()),
+    );
     final infos = v.openAdmin(pin: b('482915')).profiles();
-    expect(infos.map((i) => i.kind).toSet(), {ProfileKind.decoy, ProfileKind.panic});
+    expect(infos.map((i) => i.kind).toSet(), {
+      ProfileKind.decoy,
+      ProfileKind.panic,
+    });
     expect(infos.firstWhere((i) => i.kind == ProfileKind.panic).opens, decoy);
   });
 
@@ -83,28 +99,46 @@ void main() {
     addTearDown(() => dir.deleteSync(recursive: true));
     final path = '${dir.path}/c7';
     final secret = Uint8List(32)..fillRange(0, 32, 7);
-    Vault.withFile(path: path, config: VaultConfig(deviceSecret: secret, minUnlockMs: 0))
-        .create(config: fast, primaryPin: b('1'), profile: prof('x'));
+    Vault.withFile(
+      path: path,
+      config: VaultConfig(deviceSecret: secret, minUnlockMs: 0),
+    ).create(config: fast, primaryPin: b('1'), profile: prof('x'));
     expect(
       () => Vault.withFile(path: path, config: noDelay).unlock(pin: b('1')),
       throwsA(isA<CorruptDuressException>()),
     );
     expect(
-      () => Vault.withFile(path: path, config: VaultConfig(deviceSecret: Uint8List(5))),
+      () => Vault.withFile(
+        path: path,
+        config: VaultConfig(deviceSecret: Uint8List(5)),
+      ),
       throwsA(isA<InvalidArgumentDuressException>()),
     );
   });
 
   test('minimum unlock time', () {
-    final slow = Vault.withStorage(storage: MemStorage(), config: VaultConfig(minUnlockMs: 100));
+    final slow = Vault.withStorage(
+      storage: MemStorage(),
+      config: VaultConfig(minUnlockMs: 100),
+    );
     slow.create(config: fast, primaryPin: b('1'), profile: prof('x'));
     final sw = Stopwatch()..start();
-    expect(() => slow.unlock(pin: b('2')), throwsA(isA<InvalidPinDuressException>()));
+    expect(
+      () => slow.unlock(pin: b('2')),
+      throwsA(isA<InvalidPinDuressException>()),
+    );
     expect(sw.elapsedMilliseconds, greaterThanOrEqualTo(100));
   });
 
   test('BIP-85', () {
     expect(coldcardDecoyIndex(words: 24, n: 1), 1001);
-    expect(bip85MnemonicFromSeed(seed: Uint8List(64), words: 12, index: 0).split(' ').length, 12);
+    expect(
+      bip85MnemonicFromSeed(
+        seed: Uint8List(64),
+        words: 12,
+        index: 0,
+      ).split(' ').length,
+      12,
+    );
   });
 }

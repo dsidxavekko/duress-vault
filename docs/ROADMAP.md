@@ -15,6 +15,30 @@ What one prompt cannot replace, and the roadmap does not try to: product decisio
 (where decoy management lives, what a decoy shows, how to talk to users about the risk of loss), human review of the
 change, and an external audit of the library before it protects real funds.
 
+## The next 12 months (to the end of 2027)
+
+Dates depend on funding (grant applications are in progress) and on feedback from wallet teams; the order does not.
+
+| When | What |
+| --- | --- |
+| Q1 2027 | Feedback rounds with wallet teams; the Flutter plugin `duress_flutter` (below); publication of the review of existing duress implementations once the disclosure windows close; grant applications |
+| Q2 2027 | External audit of the specification, the Rust core and the FFI layer (quotes received; scheduled for spring or early summer 2027); fixes and a public report |
+| Q3 2027 | Specification v1.0 after the audit; format v2 if the audit or wallet teams need it, with per-slot data keys so a decoy can change its own PIN (SPEC §10.5) and a migration path from v1; testing on physical iPhones |
+| Q4 2027 | First production integration with a wallet partner; UI components and the agent instructions revised from that integration; thin Kotlin and Swift adapters |
+
+## What the project will not do
+
+- **Hold or move funds, or talk to the network.** duress-vault stores profiles; signing, syncing and broadcasting
+  stay in the wallet. The library makes no network connections and has no server or telemetry.
+- **Back up vaults or seeds.** Backup is the wallet's job; the guides say what must be in it.
+- **Defend against forensic extraction of a seized device or malware on it** (A4, A5 in SPEC Appendix A) in format
+  v1. The guides give the practical mitigations (device secret in hardware, turning the phone off).
+- **Add a time-based lockout** (SPEC §10.2): delays reveal that a real PIN exists; an optional wipe after N failed
+  attempts is the only response.
+- **Pick the wallet's product decisions** (where decoy management lives, what a decoy shows); the project gives
+  recommended patterns and checks, the wallet team decides.
+- **Support platforms nobody asks for.** React Native and desktop wallets come only with a wallet that needs them.
+
 ## Now (v0.1.x)
 
 - [x] Reference implementation, specification v0.1, bindings, demo, CI, fuzzing, statistical timing test.
