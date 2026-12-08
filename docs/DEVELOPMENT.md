@@ -6,7 +6,7 @@
 > The format and its decisions are in [SPEC.md](SPEC.md); where the project is going is in [ROADMAP.md](ROADMAP.md).
 
 **Contents:** [How it works](#how-it-works-one-paragraph) · [Repository layout](#repository-layout) ·
-[Coding standards](#coding-standards) · [Tests](#tests) · [Reproducible builds](#reproducible-builds) · [How to run everything](#how-to-run-everything) · [Decisions](#decisions) ·
+[Coding standards](#coding-standards) · [Changes to main](#changes-to-main) · [Tests](#tests) · [Reproducible builds](#reproducible-builds) · [How to run everything](#how-to-run-everything) · [Decisions](#decisions) ·
 [Device measurements](#device-measurements) · [Bugs found and fixed](#bugs-found-and-fixed) ·
 [Known limitations](#known-limitations) · [Development environment](#development-environment)
 
@@ -118,6 +118,14 @@ that fails these checks is not merged.
 | Swift | `ios/Tests` | [Swift API Design Guidelines](https://www.swift.org/documentation/api-design-guidelines/) | compiled and tested |
 
 Generated code (UniFFI bindings in every language) is not edited by hand: change the generator or its patches.
+
+## Changes to main
+
+Every change goes through a pull request: the repository ruleset "Protect main" rejects direct pushes,
+force-pushes and deleting the branch, and nobody can bypass it. A pull request needs no approving review while the
+project has one maintainer, and it is merged only after CI passes (documentation-only changes skip CI by design, see
+[How to run everything](#how-to-run-everything)). Work on a branch, open the pull request with `gh pr create`, and
+merge it with `gh pr merge --squash` once the checks are green.
 
 ## Tests
 
