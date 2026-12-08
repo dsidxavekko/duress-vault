@@ -28,6 +28,11 @@ const WRONG: &[u8] = b"999999";
 const OUTCOMES: [(&str, &[u8]); 4] = [("real", PRIMARY), ("duress", DECOY), ("panic", PANIC), ("wrong", WRONG)];
 /// dudect's threshold for "the distributions differ".
 const T_THRESHOLD: f64 = 4.5;
+/// Samples per outcome for the run without padding. The leak there (one file write less for a wrong PIN, about
+/// 0.7 ms out of 2.7 ms on a CI runner) is small next to the noise of fsync on a shared machine: with 60 samples a
+/// CI run once reached only |t| = 4.14 (2026-12-08). |t| grows with the square root of the sample size, so 200
+/// samples give about 1.8 times the margin; without padding each unlock takes milliseconds, so this costs seconds.
+const CONTROL_SAMPLES: usize = 200;
 
 /// Times `samples` unlocks per outcome, interleaved in a pseudo-random order, each on a freshly created vault.
 fn measure(samples: usize, min_unlock: Duration) -> Vec<Vec<f64>> {
@@ -138,7 +143,7 @@ fn padded_unlock_time_does_not_reveal_the_outcome() {
 #[test]
 #[ignore = "slow statistical test; run with --ignored (CI does)"]
 fn unpadded_unlock_time_is_detectably_different() {
-    let times = measure(60, Duration::ZERO);
+    let times = measure(CONTROL_SAMPLES, Duration::ZERO);
     let (t, a, b) = report("without the minimum unlock duration", &times);
     assert!(
         t > T_THRESHOLD,
