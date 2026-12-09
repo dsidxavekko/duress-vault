@@ -161,6 +161,7 @@ dependencies = [
  "chacha20poly1305",
  "hkdf",
  "hmac",
+ "libc",
  "rand_chacha",
  "rand_core",
  "sha2",

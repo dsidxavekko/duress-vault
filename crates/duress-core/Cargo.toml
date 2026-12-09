@@ -28,6 +28,10 @@ bitcoin = { version = "0.32", optional = true, default-features = false, feature
 bip39 = { version = "2", optional = true, default-features = false, features = ["std"] }
 rand_chacha = { version = "0.3", optional = true }
 
+# `O_NOFOLLOW` for `FileStorage`'s lock file; already in the tree through `getrandom`.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 bitcoin = { version = "0.32", default-features = false, features = ["std"] }
 hex = "0.4"

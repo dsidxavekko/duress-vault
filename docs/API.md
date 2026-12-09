@@ -88,7 +88,7 @@ opaque.
 | `updateDecoy(id, profile)` | — | Keeps the decoy's `storageKey`, so its SDK files stay valid. |
 | `remove(id)` | — | Removes a decoy or panic PIN and wipes its slot. `InUse` while a panic PIN still opens that decoy. |
 | `changePrimaryPin(newPin)` | — | |
-| `changeProfilePin(id, newPin)` | — | `id` may be a decoy or a panic PIN. For a decoy: panic PINs that open it keep working. For a panic PIN: only its PIN changes; it still opens the same decoy and wipes the same profiles. `PinInUse` if `newPin` opens another profile. |
+| `changeProfilePin(id, newPin)` | — | `id` may be a decoy or a panic PIN. For a decoy: panic PINs that open it keep working. For a panic PIN: only its PIN changes; it still opens the same decoy and wipes the same profiles. `PinInUse` if `newPin` opens another profile; `InUse` for a decoy while a damaged panic PIN exists (it cannot be re-pointed). |
 | `setMaxAttempts(n)` | — | `0` disables auto-wipe. |
 
 ## Free functions
@@ -124,7 +124,7 @@ undoes counted attempts.
 | `PinInUse` | A new PIN already opens another profile. | Ask for another PIN (only reachable through `Admin`, i.e. with the real PIN). |
 | `NoFreeSlot` | Four slots already used. | Remove a decoy or panic PIN first. |
 | `UnknownProfile` | An id not in `profiles()`. | Refresh the list. |
-| `InUse` | Removing a decoy that a panic PIN still opens. | Remove or re-point that panic PIN first. |
+| `InUse` | Removing a decoy that a panic PIN still opens, or changing a decoy's PIN while a damaged panic PIN (listed without `opens`) exists. | Remove or re-point that panic PIN first; remove a damaged one. |
 | `InvalidArgument` | Bad parameters (empty PIN, device secret not 32 bytes, KDF out of bounds, panic PIN that would wipe its own decoy). | Programming error. |
 | `Kdf` | Argon2id failed (e.g. out of memory). | Retry later; report. |
 | `Io` | The file could not be read or written. | Retry; report. The previous file is intact (writes are atomic). |

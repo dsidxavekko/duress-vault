@@ -427,6 +427,52 @@ fn file_storage_files_are_private() {
     }
 }
 
+/// A file planted at `<name>.tmp` — another user's world-readable file, or a leftover from a crash — is removed,
+/// not reused: the vault never inherits its permissions, and the leftover copy of the vault is gone afterwards.
+#[cfg(unix)]
+#[test]
+fn file_storage_does_not_reuse_a_planted_temp_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("c7");
+    let tmp = dir.path().join("c7.tmp");
+    std::fs::write(&tmp, b"planted").unwrap();
+    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    let v = Vault::new(FileStorage::new(&path), opts());
+    v.create(fast(), PRIMARY, p("real")).unwrap();
+    assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    assert!(!tmp.exists(), "no temp file left behind");
+    assert_eq!(secret(&v, PRIMARY).unwrap(), "real");
+}
+
+/// A symlink planted at `<name>.tmp` is removed, not followed: its target is not overwritten and the vault path
+/// ends up a regular file. A symlink at `<name>.lock` is refused rather than followed.
+#[cfg(unix)]
+#[test]
+fn file_storage_does_not_follow_planted_symlinks() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("c7");
+    let victim = dir.path().join("victim");
+    std::fs::write(&victim, b"do not touch").unwrap();
+    std::os::unix::fs::symlink(&victim, dir.path().join("c7.tmp")).unwrap();
+
+    let v = Vault::new(FileStorage::new(&path), opts());
+    v.create(fast(), PRIMARY, p("real")).unwrap();
+    assert_eq!(std::fs::read(&victim).unwrap(), b"do not touch");
+    assert!(std::fs::symlink_metadata(&path).unwrap().file_type().is_file(), "the vault must not be a symlink");
+    assert_eq!(secret(&v, PRIMARY).unwrap(), "real");
+
+    let other = tempfile::tempdir().unwrap();
+    let path = other.path().join("c7");
+    let lock_target = other.path().join("elsewhere");
+    std::os::unix::fs::symlink(&lock_target, other.path().join("c7.lock")).unwrap();
+    let v = Vault::new(FileStorage::new(&path), opts());
+    assert!(matches!(v.create(fast(), PRIMARY, p("real")), Err(Error::Io(_))));
+    assert!(!lock_target.exists(), "the lock symlink's target must not be created");
+    assert!(!path.exists());
+}
+
 #[test]
 fn file_storage_round_trip() {
     let dir = tempfile::tempdir().unwrap();
@@ -439,6 +485,23 @@ fn file_storage_round_trip() {
     let mut names: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
     names.sort();
     assert_eq!(names, ["c7", "c7.lock"], "no temp files left behind; only the empty lock file");
+}
+
+/// A planted oversized file is `Corrupt`, and `FileStorage` reads no more than one byte past the vault size to find
+/// that out (the 1 GiB file is sparse, so the test itself costs no disk space).
+#[test]
+fn file_storage_reads_an_oversized_file_only_up_to_the_vault_size() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("c7");
+    let v = Vault::new(FileStorage::new(&path), opts());
+    v.create(fast(), PRIMARY, p("real")).unwrap();
+    std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_len(1 << 30).unwrap();
+
+    let read = FileStorage::new(&path).load().unwrap().unwrap();
+    assert_eq!(read.len(), FILE_LEN + 1);
+    assert!(matches!(v.unlock(PRIMARY), Err(Error::Corrupt)));
+    assert!(v.is_initialized().unwrap());
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), 1 << 30, "a file that does not parse is not written");
 }
 
 #[test]

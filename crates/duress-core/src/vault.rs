@@ -571,14 +571,18 @@ impl Admin {
                 let old_key = dir[pos].key.clone();
                 let content = file.read_slot(id.0 as usize, &old_key)?;
                 if content.kind() == SlotKind::Decoy {
-                    // Panic PINs carry the decoy's key; re-point them. A damaged panic slot is skipped (see `remove`).
+                    // Panic PINs carry the decoy's key; re-point them. A damaged panic slot cannot be re-pointed, and
+                    // whether it opens this decoy is unknown: changing the PIN anyway could leave a panic PIN that
+                    // wipes and then fails instead of opening the decoy. Refuse until it is removed; `mutate` writes
+                    // nothing when this returns an error.
                     for e in dir.iter().filter(|e| e.kind == SlotKind::Panic) {
                         let i = e.index as usize;
-                        if let Ok(SlotContent::Panic { decoy_index, wipe, .. }) = file.read_slot(i, &e.key) {
-                            if decoy_index == id.0 {
-                                let c = SlotContent::Panic { decoy_index, decoy_key: key.clone(), wipe };
-                                file.write_slot(i, &e.key, &c)?;
-                            }
+                        let Ok(SlotContent::Panic { decoy_index, wipe, .. }) = file.read_slot(i, &e.key) else {
+                            return Err(Error::InUse);
+                        };
+                        if decoy_index == id.0 {
+                            let c = SlotContent::Panic { decoy_index, decoy_key: key.clone(), wipe };
+                            file.write_slot(i, &e.key, &c)?;
                         }
                     }
                 }
