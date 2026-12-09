@@ -65,6 +65,11 @@ The first two are uniffi-dart bugs, proposed upstream with tests in
 trait and callback interfaces, which these bindings do not use). Once they are merged, bump the pinned commit and
 remove the patches.
 
+The generated `lib/src/` is excluded from `dart analyze` (`dart/duress/analysis_options.yaml`), because warnings in
+generated code belong upstream. A fix for one of them, `unawaited_return_in_try_block` in `uniffi_runtime.dart`, is
+proposed in [uniffi-dart#204](https://github.com/Uniffi-Dart/uniffi-dart/pull/204) (`return await` in
+`uniffiRustCallAsync`).
+
 `uniffi-dart` is a git dependency pinned to commit `9e212d1fcff90c05bb5abaa70120e32e97520410` (also recorded in
 `Cargo.lock`), so its contents cannot change under us. If the upstream repository disappears, the same commit is in
 the fork `dsidxavekko/uniffi-dart`: point the `git =` URL in `crates/duress-dart-gen/Cargo.toml` at the fork, keep
