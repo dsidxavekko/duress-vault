@@ -32,8 +32,23 @@ otherwise one slot at a time as each PIN is used ([SPEC §10.3](docs/SPEC.md#103
   slot whose directory pointed at the real profile, open management with the decoy PIN and remove the real
   profile. What the check cannot stop in that mode is now stated in [SPEC §9](docs/SPEC.md) and
   [SECURITY.md](SECURITY.md); supply a device secret.
+- `FileStorage` reads at most one byte past the fixed vault size, so a planted multi-gigabyte file at the vault
+  path is `Corrupt` without being read into memory.
+- `FileStorage` no longer reuses or follows what it finds at `<name>.tmp`: the temporary file is removed and created
+  anew on every write (`create_new`, mode `0600`), so a file planted there with wider permissions no longer passes
+  them on to the vault, and a symlink planted there no longer redirects the write onto another file. A symlink at
+  `<name>.lock` is refused (`Io` error) instead of followed. A leftover temporary copy of the vault from a crash is
+  removed by the next write. This matters on desktops and shared directories, where another local user can write
+  next to the vault; the Android and iOS sandboxes already keep them out. `libc` (already in the dependency tree)
+  is now a direct Unix dependency of `duress-core`, for `O_NOFOLLOW`.
 
 ### Changed
+
+- **Changing a decoy's PIN returns `InUse` while a damaged panic slot exists** (one that decrypts but does not
+  decode; only a damaged or crafted file has one). Before, the change succeeded and that panic PIN kept the old
+  decoy key, so entering it later wiped the real profile and then failed with `Corrupt` instead of opening the
+  decoy. Nothing is written on refusal; remove the damaged panic PIN (`profiles()` lists it without `opens`) and
+  retry.
 
 - **Vaults created with Argon2id parameters above the new bounds no longer open** (`Corrupt`). The library's
   defaults (64 MiB, 3 passes, 1 lane) and every value the documentation suggests are well inside them; an app that

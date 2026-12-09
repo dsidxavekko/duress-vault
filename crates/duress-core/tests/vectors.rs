@@ -105,7 +105,8 @@ fn malformed_panic_slot_wipes_in_one_write() {
 }
 
 /// A damaged panic slot (decrypts, does not decode) must not block managing the other profiles: it is listed
-/// without `opens`, skipped when re-pointing or cleaning wipe lists, and can itself be removed.
+/// without `opens`, skipped when cleaning wipe lists, and can itself be removed. The one thing it blocks is
+/// changing a decoy's PIN (`InUse`), since it might open that decoy and cannot be re-pointed.
 #[cfg(feature = "insecure-test-rng")]
 #[test]
 fn damaged_panic_slot_does_not_block_admin() {
@@ -129,17 +130,51 @@ fn damaged_panic_slot_does_not_block_admin() {
     assert_eq!((p.kind, p.opens), (ProfileKind::Panic, None));
     assert_eq!(list.iter().find(|p| p.id == da).unwrap().opens, None);
 
-    a.change_pin(PinTarget::Profile(db), b"8642").unwrap();
-    assert_eq!(secret(b"8642").unwrap(), b"b");
-    assert!(matches!(secret(b"2468"), Err(Error::InvalidPin)));
+    // Whether the damaged slot opens a decoy is unknown, so no decoy's PIN can change until it is removed: the
+    // panic PIN would keep the old key and then wipe and fail instead of opening the decoy. Nothing is written.
+    let before = st.snapshot().unwrap();
+    assert!(matches!(a.change_pin(PinTarget::Profile(db), b"8642"), Err(Error::InUse)));
+    assert_eq!(st.snapshot().unwrap(), before, "a refused PIN change must not write");
+    assert_eq!(secret(b"2468").unwrap(), b"b");
+    assert!(matches!(secret(b"8642"), Err(Error::InvalidPin)));
 
     a.remove(db).unwrap(); // in the damaged slot's wipe list
     a.remove(da).unwrap(); // opened by the damaged slot
     a.remove(damaged).unwrap();
     assert!(a.profiles().unwrap().is_empty());
     drop(a);
-    for pin in [&b"8642"[..], b"1379", b"0000"] {
+    for pin in [&b"2468"[..], b"1379", b"0000"] {
         assert!(matches!(secret(pin), Err(Error::InvalidPin)));
     }
     assert_eq!(secret(b"482915").unwrap(), b"real");
+}
+
+/// Once the damaged panic slot is removed, the decoy's PIN can change again, and a working panic PIN that opens the
+/// decoy is re-pointed: it still wipes and opens the decoy under its new PIN.
+#[cfg(feature = "insecure-test-rng")]
+#[test]
+fn decoy_pin_change_works_again_after_the_damaged_panic_slot_is_removed() {
+    let kdf = KdfParams { m_cost_kib: 64, t_cost: 1, p_cost: 1 };
+    let st = Arc::new(MemoryStorage::default());
+    let v = Vault::new(st.clone(), VaultOptions { device_secret: None, min_unlock_duration: Duration::ZERO });
+    let mut a =
+        v.create(CreateOptions { kdf, max_attempts: 0 }, b"482915", Profile::new(b"real".to_vec(), vec![])).unwrap();
+    let d = a.add_decoy(b"1379", Profile::new(b"decoy".to_vec(), vec![])).unwrap();
+    let damaged = a.add_panic(b"0000", d, &[]).unwrap();
+    a.add_panic(b"5555", d, &[]).unwrap();
+    drop(a);
+    let file = st.snapshot().unwrap();
+    st.replace(Some(testing::tamper_slot(&file, None, b"0000", &[3, 0xff, 0xff, 0xff, 0xff])));
+
+    let mut a = v.open_admin(b"482915").unwrap();
+    assert!(matches!(a.change_pin(PinTarget::Profile(d), b"2468"), Err(Error::InUse)));
+    a.remove(damaged).unwrap();
+    a.change_pin(PinTarget::Profile(d), b"2468").unwrap();
+    drop(a);
+
+    let secret = |pin: &[u8]| v.unlock(pin).map(|s| s.secret().to_vec());
+    assert!(matches!(secret(b"1379"), Err(Error::InvalidPin)));
+    assert_eq!(secret(b"2468").unwrap(), b"decoy");
+    assert_eq!(secret(b"5555").unwrap(), b"decoy", "the working panic PIN was re-pointed to the new decoy key");
+    assert!(matches!(secret(b"482915"), Err(Error::InvalidPin)), "and it still wiped the real profile");
 }

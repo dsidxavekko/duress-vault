@@ -1,9 +1,11 @@
 //! Where the vault file lives. Every write replaces the whole file atomically (R8).
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+
+use crate::format::FILE_LEN;
 
 pub trait Storage: Send + Sync {
     /// Returns the stored bytes, or `None` if nothing has been stored yet.
@@ -66,27 +68,44 @@ impl FileStorage {
     }
 }
 
-/// New files are readable by their owner only (`0o600` on Unix). On Android and iOS the app sandbox already does
-/// this; on a desktop the default umask would leave them readable by other users.
+/// New files are readable by their owner only (`0o600` on Unix), and a symlink in place of the file is refused
+/// rather than followed. On Android and iOS the app sandbox already keeps other users out; on a desktop the default
+/// umask would leave the files readable by them, and anyone who can write the directory could plant a symlink.
 fn private(o: &mut OpenOptions) -> &mut OpenOptions {
     #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(o, 0o600);
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
     o
 }
 
 impl Storage for FileStorage {
+    /// Reads at most `FILE_LEN + 1` bytes: a vault file has a fixed size, so a longer file is corrupt whatever follows,
+    /// and a planted multi-gigabyte file must not be read into memory to find that out.
     fn load(&self) -> io::Result<Option<Vec<u8>>> {
-        match fs::read(&self.path) {
-            Ok(b) => Ok(Some(b)),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e),
-        }
+        let f = match File::open(&self.path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let mut b = Vec::with_capacity(FILE_LEN + 1);
+        f.take(FILE_LEN as u64 + 1).read_to_end(&mut b)?;
+        Ok(Some(b))
     }
 
+    /// The vault calls this while holding [`Storage::lock`]. A leftover temporary file (from a crash, or planted in
+    /// its place: another user's file, a symlink) is removed first, so the new one is always created by this call:
+    /// `create_new` never follows a symlink and never reuses a file whose permissions someone else chose.
     fn store(&self, bytes: &[u8]) -> io::Result<()> {
         let tmp = self.tmp_path();
+        match fs::remove_file(&tmp) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
         {
-            let mut f = private(OpenOptions::new().write(true).create(true).truncate(true)).open(&tmp)?;
+            let mut f = private(OpenOptions::new().write(true).create_new(true)).open(&tmp)?;
             f.write_all(bytes)?;
             f.sync_all()?;
         }

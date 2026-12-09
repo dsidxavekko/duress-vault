@@ -134,8 +134,10 @@ Profile management (add/change/remove a decoy or panic PIN, change a PIN) is onl
 `open_admin(PIN)` call, which goes through the same path (steps 1–8) and succeeds only for `Primary`. For any other
 PIN it first behaves exactly like `unlock` (a decoy returns its attempt, panic wipes) and then returns
 `InvalidPin`. A panic slot that decrypts but does not decode does not block management: it is listed without the
-decoy it opens and skipped when other profiles change (its wipe list is unusable anyway, step 6), and it can be
-removed.
+decoy it opens and skipped when wipe lists are cleaned (its wipe list is unusable anyway, step 6), and it can be
+removed. It blocks one change: a decoy's PIN cannot change while it exists (`InUse`, nothing written), because it
+might open that decoy and cannot be re-pointed to the new key — its PIN would then wipe and fail with `Corrupt`
+instead of opening the decoy.
 
 The slot kind is stored inside the slot, so before `open_admin` grants management, and again before every management
 call, the primary slot's directory is checked against the file: every entry must name a distinct slot other than the
@@ -149,7 +151,9 @@ slots its forger has no keys for (see §9 for what it cannot stop).
 
 A session writes only its own slot: read the file, check the slot still decrypts under the session key (otherwise
 `Corrupt`, no write), re-encrypt the slot with a fresh nonce, re-encrypt the outer layer, write atomically
-(temporary file → fsync → rename → fsync directory).
+(temporary file → fsync → rename → fsync directory). The temporary file is created anew on every write, never
+reused or followed through a symlink, so nothing planted in its place passes on its permissions or redirects the
+write.
 
 ## 7. Panic (R9)
 
