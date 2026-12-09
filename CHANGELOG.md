@@ -41,6 +41,11 @@ otherwise one slot at a time as each PIN is used ([SPEC §10.3](docs/SPEC.md#103
   removed by the next write. This matters on desktops and shared directories, where another local user can write
   next to the vault; the Android and iOS sandboxes already keep them out. `libc` (already in the dependency tree)
   is now a direct Unix dependency of `duress-core`, for `O_NOFOLLOW`.
+- A slot plaintext must be canonical (SPEC §3.1): non-zero padding after the body, the same index twice in a
+  directory or wipe list, and a panic slot that names itself as its decoy are now `Corrupt` (a malformed panic still
+  fails safe). Before, up to about 4 KiB of arbitrary data in a slot's padding survived every unlock, because an
+  unlock re-seals the plaintext as it is. The library never writes such slots, so existing vaults are unaffected.
+  The Python reference follows the same rules; new test vector `06-dirty-padding`.
 
 ### Changed
 

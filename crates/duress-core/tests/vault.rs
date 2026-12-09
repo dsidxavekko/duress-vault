@@ -621,3 +621,52 @@ fn without_device_secret_a_known_pin_can_reseal_its_own_slot() {
     assert!(matches!(v.unlock(DECOY), Err(Error::Corrupt)));
     assert!(matches!(v.unlock(PRIMARY), Err(Error::InvalidPin)), "the forged panic wiped the real profile");
 }
+
+/// A panic slot whose `decoy_index` is its own slot is malformed (SPEC §5 step 6): it fails safe like any other
+/// malformed panic — every other slot is wiped and the result is `Corrupt` — instead of trying to open itself.
+#[cfg(feature = "insecure-test-rng")]
+#[test]
+fn panic_slot_naming_itself_as_decoy_fails_safe() {
+    let (v, st, d) = setup();
+    let own = d.to_raw();
+    let mut pt = vec![3u8];
+    let mut body = vec![own];
+    body.extend_from_slice(&[0x42; 32]);
+    body.push(0); // empty wipe list: the fail-safe wipe must not depend on it
+    pt.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    pt.extend_from_slice(&body);
+    let file = st.inner.snapshot().unwrap();
+    st.inner.replace(Some(testing::tamper_slot(&file, None, DECOY, &pt)));
+    assert!(matches!(v.unlock(DECOY), Err(Error::Corrupt)));
+    assert!(matches!(v.unlock(PRIMARY), Err(Error::InvalidPin)), "every other slot is wiped");
+}
+
+/// `profiles()` lists the directory: a decoy slot that decrypts but no longer decodes (only a damaged or crafted
+/// file has one) is still listed, so that it can be removed; reading it is `Corrupt` (`docs/API.md`).
+#[cfg(feature = "insecure-test-rng")]
+#[test]
+fn damaged_decoy_is_listed_unreadable_and_removable() {
+    let (v, st, d) = setup();
+    let mut a = v.open_admin(PRIMARY).unwrap();
+    let d2 = a.add_decoy(b"2468", p("second")).unwrap();
+    drop(a);
+    let file = st.inner.snapshot().unwrap();
+    // A well-formed decoy body ("second" has 6 bytes) with one non-zero padding byte.
+    let mut pt = vec![2u8, 46, 0, 0, 0];
+    pt.extend_from_slice(&[0x11; 32]);
+    pt.extend_from_slice(&6u32.to_le_bytes());
+    pt.extend_from_slice(b"second");
+    pt.extend_from_slice(&0u32.to_le_bytes());
+    pt.push(1);
+    st.inner.replace(Some(testing::tamper_slot(&file, None, b"2468", &pt)));
+
+    let mut a = v.open_admin(PRIMARY).unwrap();
+    let info = a.profiles().unwrap().into_iter().find(|i| i.id == d2).expect("the damaged decoy is listed");
+    assert_eq!((info.kind, info.opens), (ProfileKind::Decoy, None));
+    assert!(matches!(a.read_decoy(d2), Err(Error::Corrupt)));
+    a.remove(d2).unwrap();
+    assert!(a.profiles().unwrap().iter().all(|i| i.id != d2));
+    assert_eq!(a.read_decoy(d).unwrap().secret.as_slice(), b"decoy");
+    drop(a);
+    assert!(matches!(v.unlock(b"2468"), Err(Error::InvalidPin)));
+}

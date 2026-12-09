@@ -81,10 +81,10 @@ opaque.
 | Method | Returns | Notes |
 | --- | --- | --- |
 | `profile()`, `save(profile)`, `blobName`, `blobKey` | | As on `Session`, for the real profile. |
-| `profiles()` | `List<ProfileInfo>` | Decoys and panic PINs: `id`, `kind` (`Decoy`/`Panic`), `opens` (the decoy a panic PIN opens; empty for a damaged panic slot, which can still be removed). A damaged panic slot never blocks managing the other profiles. |
+| `profiles()` | `List<ProfileInfo>` | Decoys and panic PINs: `id`, `kind` (`Decoy`/`Panic`), `opens` (the decoy a panic PIN opens; empty for a damaged panic slot, which can still be removed). A damaged panic slot blocks only changing a decoy's PIN (`InUse`). The list shows what the real profile's directory records, not whether each slot still reads: a damaged decoy (only a damaged or crafted file has one) is listed as a normal `Decoy`, `readDecoy` returns `Corrupt` for it, and it can be removed. |
 | `addDecoy(pin, profile)` | id | `PinInUse` if the PIN opens another profile, `NoFreeSlot` when all four slots are used. |
 | `addPanic(pin, opens, alsoWipe)` | id | Panic PIN that wipes the real profile (plus the profiles in `alsoWipe`) and opens decoy `opens`. Cannot wipe the decoy it opens. |
-| `readDecoy(id)` | `Profile` | |
+| `readDecoy(id)` | `Profile` | `Corrupt` for a damaged decoy (see `profiles()`). |
 | `updateDecoy(id, profile)` | — | Keeps the decoy's `storageKey`, so its SDK files stay valid. |
 | `remove(id)` | — | Removes a decoy or panic PIN and wipes its slot. `InUse` while a panic PIN still opens that decoy. |
 | `changePrimaryPin(newPin)` | — | |

@@ -70,13 +70,18 @@ Panic     = decoy_index(u8) || decoy_SK(32) || wipe_count(u8) || wipe_count × i
 A reader MUST reject:
 - an unknown `kind` or `body_len > 4091`;
 - a `body` shorter than its structure, or trailing bytes after it;
+- any non-zero byte in the padding after `body` (otherwise the padding could carry data that every unlock re-seals
+  verbatim);
 - any index ≥ `SLOT_COUNT` (`index` in the directory, `decoy_index`, `wipe` entries);
 - `dir_count > SLOT_COUNT − 1`, a directory entry with `kind = Primary`, `wipe_count > SLOT_COUNT`;
+- the same index twice in the directory or in `wipe`;
 - a profile with `secret_len + settings_len > MAX_PROFILE_DATA_LEN`, where
   `MAX_PROFILE_DATA_LEN = 4096 − 5 − 40 − (1 + 3 × 34) = 3948` — the same for every kind, so a decoy holds exactly
   what the real profile can.
 
-Any such error is `Corrupt` (fail closed, R5).
+Any such error is `Corrupt` (fail closed, R5). Rules that need the slot's own index are checked where it is known:
+a `Panic` whose `decoy_index` is its own slot is malformed (§5 step 6), and a directory entry naming the primary's own
+slot fails the directory check (§5).
 
 ## 4. KDF (R2, R3, R13)
 
@@ -117,7 +122,8 @@ vault file itself is replaced by rename on every write.
    - `Panic` → `failed_attempts` returns to its value before step 2, as for `Decoy`; overwrite every slot in `wipe` except the panic slot `i` itself and
      `decoy_index` with random bytes; open `decoy_index` with `decoy_SK`. If the decoy does not decrypt or is not of
      kind `Decoy` → keep the wipe, write the file (step 7) and return `Corrupt`.
-   - The plaintext is rejected by §3.1 → if its `kind` byte is `Panic` (3), its `wipe` list cannot be trusted:
+   - The plaintext is rejected by §3.1, or is a `Panic` whose `decoy_index` is `i` itself → if its `kind` byte is
+     `Panic` (3), its `wipe` list cannot be trusted:
      overwrite **every** slot except `i` with random bytes, write the file (step 7) and return `Corrupt` (a panic
      PIN must fail safe, never fail open). Any other kind → change nothing, write the file (step 7) and return
      `Corrupt`. In both cases the attempt stays counted.
@@ -258,7 +264,7 @@ slot.
 `test-vectors/v1/*.json` — ready vault files (`file`, hex) with their parameters (`device_secret`, `kdf`,
 `max_attempts`), a description of the setup (`setup`) and a sequence of attempts `unlocks` with the expected result
 of each (`ok` + `secret`/`settings`, `invalid_pin` or `corrupt`; `05-malformed-panic` covers `corrupt` and the
-fail-safe wipe of §5 step 6). The attempts run in order against the same file,
+fail-safe wipe of §5 step 6; `06-dirty-padding` covers a well-formed body with non-zero padding). The attempts run in order against the same file,
 because each one changes it (counter, panic). Another implementation conforms to the format if it passes all
 `unlocks`.
 
