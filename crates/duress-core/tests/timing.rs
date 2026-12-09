@@ -12,11 +12,15 @@
 //!
 //! Two runs:
 //! - with the minimum unlock duration, every pair must stay below the threshold;
-//! - without it, the test must see the difference that the padding hides (a wrong PIN writes the file once, every
-//!   successful outcome twice). This shows the test is able to detect a leak at all.
+//! - without it, and with one extra file write injected into every wrong-PIN unlock, the test must see that
+//!   difference. Every outcome writes the file exactly twice (SPEC §5), so the library itself leaves no write-count
+//!   difference to find; the injected write is the size of leak the test has to be able to detect at all.
 //!
 //! These take tens of seconds, so they are `#[ignore]`d in the normal test run. CI runs them explicitly:
 //! `cargo test -p duress-core --release --test timing -- --ignored --test-threads=1`.
+use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use duress_core::*;
@@ -28,14 +32,37 @@ const WRONG: &[u8] = b"999999";
 const OUTCOMES: [(&str, &[u8]); 4] = [("real", PRIMARY), ("duress", DECOY), ("panic", PANIC), ("wrong", WRONG)];
 /// dudect's threshold for "the distributions differ".
 const T_THRESHOLD: f64 = 4.5;
-/// Samples per outcome for the run without padding. The leak there (one file write less for a wrong PIN, about
-/// 0.7 ms out of 2.7 ms on a CI runner) is small next to the noise of fsync on a shared machine: with 60 samples a
+/// Samples per outcome for the run without padding. The injected leak there (one file write more for a wrong PIN,
+/// about 0.7 ms out of 2.7 ms on a CI runner) is small next to the noise of fsync on a shared machine: with 60 samples a
 /// CI run once reached only |t| = 4.14 (2026-12-08). |t| grows with the square root of the sample size, so 200
 /// samples give about 1.8 times the margin; without padding each unlock takes milliseconds, so this costs seconds.
 const CONTROL_SAMPLES: usize = 200;
 
-/// Times `samples` unlocks per outcome, interleaved in a pseudo-random order, each on a freshly created vault.
-fn measure(samples: usize, min_unlock: Duration) -> Vec<Vec<f64>> {
+/// `FileStorage` that can be armed to write the file once more on its next store: the injected leak of the control run.
+struct Probe {
+    file: FileStorage,
+    extra_write: AtomicBool,
+}
+
+impl Storage for Probe {
+    fn load(&self) -> io::Result<Option<Vec<u8>>> {
+        self.file.load()
+    }
+    fn store(&self, bytes: &[u8]) -> io::Result<()> {
+        self.file.store(bytes)?;
+        if self.extra_write.swap(false, Ordering::SeqCst) {
+            self.file.store(bytes)?;
+        }
+        Ok(())
+    }
+    fn lock(&self) -> io::Result<StorageLock> {
+        self.file.lock()
+    }
+}
+
+/// Times `samples` unlocks per outcome, interleaved in a pseudo-random order, each on a freshly created vault. With
+/// `inject_leak`, every wrong-PIN unlock writes the file once more than the library does.
+fn measure(samples: usize, min_unlock: Duration, inject_leak: bool) -> Vec<Vec<f64>> {
     let kdf = KdfParams { m_cost_kib: 4 * 1024, t_cost: 1, p_cost: 1 };
     let mut order: Vec<usize> = (0..OUTCOMES.len()).flat_map(|o| std::iter::repeat_n(o, samples)).collect();
     // Fisher–Yates with a fixed LCG: the order is mixed so drift (thermal, caches, disk) hits every outcome alike.
@@ -49,14 +76,15 @@ fn measure(samples: usize, min_unlock: Duration) -> Vec<Vec<f64>> {
     for o in order {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("c7");
-        let v =
-            Vault::new(FileStorage::new(&path), VaultOptions { device_secret: None, min_unlock_duration: min_unlock });
+        let storage = Arc::new(Probe { file: FileStorage::new(&path), extra_write: AtomicBool::new(false) });
+        let v = Vault::new(storage.clone(), VaultOptions { device_secret: None, min_unlock_duration: min_unlock });
         let mut admin = v
             .create(CreateOptions { kdf, max_attempts: 0 }, PRIMARY, Profile::new(b"real".to_vec(), b"{}".to_vec()))
             .unwrap();
         let decoy = admin.add_decoy(DECOY, Profile::new(b"decoy".to_vec(), b"{}".to_vec())).unwrap();
         admin.add_panic(PANIC, decoy, &[]).unwrap();
         drop(admin);
+        storage.extra_write.store(inject_leak && o == 3, Ordering::SeqCst);
 
         let start = Instant::now();
         let result = v.unlock(OUTCOMES[o].1);
@@ -135,19 +163,19 @@ fn report(label: &str, times: &[Vec<f64>]) -> (f64, &'static str, &'static str) 
 #[test]
 #[ignore = "slow statistical test; run with --ignored (CI does)"]
 fn padded_unlock_time_does_not_reveal_the_outcome() {
-    let times = measure(60, Duration::from_millis(120));
+    let times = measure(60, Duration::from_millis(120), false);
     let (t, a, b) = report("with the minimum unlock duration (120 ms)", &times);
     assert!(t < T_THRESHOLD, "unlock time distinguishes {a} from {b}: |t| = {t:.2}");
 }
 
 #[test]
 #[ignore = "slow statistical test; run with --ignored (CI does)"]
-fn unpadded_unlock_time_is_detectably_different() {
-    let times = measure(CONTROL_SAMPLES, Duration::ZERO);
-    let (t, a, b) = report("without the minimum unlock duration", &times);
+fn unpadded_injected_write_is_detectable() {
+    let times = measure(CONTROL_SAMPLES, Duration::ZERO, true);
+    let (t, a, b) = report("without the minimum unlock duration, one write injected into wrong PINs", &times);
     assert!(
         t > T_THRESHOLD,
-        "the test should see the leak that padding hides, but the largest |t| was {t:.2} ({a} vs {b})"
+        "the test should see the injected one-write leak, but the largest |t| was {t:.2} ({a} vs {b})"
     );
 }
 

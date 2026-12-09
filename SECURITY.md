@@ -57,7 +57,10 @@ In scope:
 Out of scope, as stated in the threat model: forensic extraction of a seized device (A4), malware running on the
 device (A5), and an attacker who already knows the real wallet's xpub or balance (A3). Byte arrays the bindings hand to the
 app are the app's own copies and are not zeroised by the library (the Rust side zeroes its copies; see
-`docs/INTEGRATION.md` §2); a concrete way to exploit this is still welcome.
+`docs/INTEGRATION.md` §2); a concrete way to exploit this is still welcome. Without a device secret, someone who
+can replace the vault file and knows one PIN can re-seal that PIN's slot as another kind, as described in
+`docs/SPEC.md` §9; this is a documented limit of that mode, not a vulnerability, unless it lets them read a profile
+or reaches further than §9 says.
 
 ## Testing
 

@@ -13,6 +13,32 @@ vault files open unchanged. Changes that need action from an app are listed unde
 take. A future format change will come with a migration in the library: the whole file during a management session,
 otherwise one slot at a time as each PIN is used ([SPEC §10.3](docs/SPEC.md#103-format-migration-full-only-in-a-management-session-otherwise-per-slot)).
 
+## Unreleased
+
+### Security
+
+- Every unlock attempt now writes the vault file exactly twice — the attempt counter, then the result — whatever
+  the outcome. Before, an ordinary wrong PIN and a malformed primary or decoy slot wrote once, while an auto-wipe,
+  a malformed panic slot and every successful unlock wrote twice, so anyone who could count writes or fsyncs learnt
+  that an auto-wipe or another rare edge had happened. The Python reference follows the same rule
+  ([SPEC §5](docs/SPEC.md) step 7). A wrong PIN costs one more file write; no action is needed from apps.
+- A vault file's Argon2id parameters are now bounded by m ≤ 256 MiB, t ≤ 8, p ≤ 4 (before: 1 GiB, 64, 16). Without
+  a device secret anyone can plant a vault file, and the old bounds let such a file make every unlock attempt
+  allocate 1 GiB and run 64 passes — minutes, or an out-of-memory kill, on each launch. A file outside the bounds is
+  `Corrupt` before any Argon2id work ([SPEC §4](docs/SPEC.md)).
+- Before granting management, and before every management call, the primary slot's directory is checked against
+  the file: each entry must name a distinct other slot that decrypts under its key with the declared kind. Without
+  a device secret, someone who knew a decoy PIN and could replace the file could re-seal the decoy as a primary
+  slot whose directory pointed at the real profile, open management with the decoy PIN and remove the real
+  profile. What the check cannot stop in that mode is now stated in [SPEC §9](docs/SPEC.md) and
+  [SECURITY.md](SECURITY.md); supply a device secret.
+
+### Changed
+
+- **Vaults created with Argon2id parameters above the new bounds no longer open** (`Corrupt`). The library's
+  defaults (64 MiB, 3 passes, 1 lane) and every value the documentation suggests are well inside them; an app that
+  set higher values in `KdfConfig` must recreate those vaults with lower ones before upgrading.
+
 ## 0.1.0-alpha.6 — 2026-12-08
 
 ### Security
