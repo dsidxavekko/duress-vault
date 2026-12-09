@@ -297,8 +297,9 @@ gets no such lock.
 
 - `minUnlockMs` (default 750 ms): every `unlock` and `openAdmin` takes at least this long, whatever the outcome.
   The statistical test `crates/duress-core/tests/timing.rs` checks it: with padding, real, duress, panic and wrong
-  PINs are indistinguishable; without it, a wrong PIN is visibly faster (it writes the file once instead of
-  twice). Keep `minUnlockMs` above the slowest unlock on your users' phones, including two file writes.
+  PINs are indistinguishable. Every attempt writes the file exactly twice, whatever the outcome, but the work
+  after the KDF still differs a little, so do not turn the padding off. Keep `minUnlockMs` above the slowest
+  unlock on your users' phones, including two file writes.
 - Argon2id defaults: 64 MiB, 3 passes, 1 lane. Measured full unlocks (without padding): Pixel 10 Pro 161 ms,
   Nothing Phone 2a Plus 161 ms, Redmi Note 11 369 ms, Redmi Note 12 368 ms. Keep the defaults unless you measured
   your own devices.

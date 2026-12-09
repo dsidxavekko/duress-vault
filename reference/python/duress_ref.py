@@ -115,7 +115,7 @@ class Vault:
             raise Corrupt("outer seal")
         m, t, p, max_attempts, failed = struct.unpack("<5I", inner[:20])
         salt = inner[20:52]
-        if not (1 <= t <= 64 and 1 <= p <= 16 and 8 * p <= m <= 1048576):
+        if not (1 <= t <= 8 and 1 <= p <= 4 and 8 * p <= m <= 262144):
             raise Corrupt("kdf params")
         slots = [inner[HEADER_LEN + i * SLOT_LEN:HEADER_LEN + (i + 1) * SLOT_LEN] for i in range(SLOT_COUNT)]
         return {"m": m, "t": t, "p": p, "max": max_attempts, "failed": failed, "salt": salt, "slots": slots}
@@ -146,7 +146,12 @@ class Vault:
         before = st["failed"]
         st["failed"] = min(before + 1, 0xFFFFFFFF)  # saturating u32, as in the Rust core
         self._store(st)  # step 2: persist the attempt before PIN work
+        try:
+            return self._decide(st, pin, before)
+        finally:
+            self._store(st)  # step 7: exactly one more write, whatever the outcome (errors included)
 
+    def _decide(self, st, pin, before):
         key = self._slot_key(st, pin)
         opened = [xchacha_open(key, self._aad(st, i), st["slots"][i]) for i in range(SLOT_COUNT)]
         match = next(((i, pt) for i, pt in enumerate(opened) if pt is not None), None)
@@ -154,7 +159,6 @@ class Vault:
         if match is None:
             if st["max"] > 0 and st["failed"] >= st["max"]:
                 st["slots"] = [os.urandom(SLOT_LEN) for _ in range(SLOT_COUNT)]
-                self._store(st)
             raise InvalidPin()
 
         i, pt = match
@@ -163,7 +167,6 @@ class Vault:
         except Corrupt:
             if pt[0] == PANIC:  # step 6: a malformed panic slot still wipes every other slot (fail safe)
                 st["slots"] = [s if j == i else os.urandom(SLOT_LEN) for j, s in enumerate(st["slots"])]
-                self._store(st)
             raise
         if kind == PRIMARY:
             st["failed"] = 0
@@ -185,10 +188,7 @@ class Vault:
             except Corrupt:
                 dkind, dfields = None, None
             if dkind != DECOY:
-                self._store(st)  # the wipe is still persisted
-                raise Corrupt("panic decoy missing")
+                raise Corrupt("panic decoy missing")  # the wipe is still persisted by the final write
             st["slots"][d] = xchacha_seal(dkey, os.urandom(NONCE_LEN), self._aad(st, d), dpt)
             profile = dfields["profile"]
-
-        self._store(st)  # step 7: one write
         return profile

@@ -43,10 +43,12 @@ impl Default for KdfParams {
 }
 
 impl KdfParams {
-    /// Upper bounds stop a crafted header from making unlock allocate gigabytes or spin for hours.
-    pub const MAX_M_COST_KIB: u32 = 1024 * 1024;
-    pub const MAX_T_COST: u32 = 64;
-    pub const MAX_P_COST: u32 = 16;
+    /// Upper bounds stop a crafted header from making unlock allocate more memory or run longer than a phone can
+    /// afford (SPEC §4): at most 4× the default memory and about 11× its work, a few seconds on a budget phone.
+    /// A file outside them is `Corrupt` before any Argon2id work.
+    pub const MAX_M_COST_KIB: u32 = 256 * 1024;
+    pub const MAX_T_COST: u32 = 8;
+    pub const MAX_P_COST: u32 = 4;
 
     pub(crate) fn validate(&self) -> Result<()> {
         if self.t_cost < 1 || self.p_cost < 1 || u64::from(self.m_cost_kib) < 8 * u64::from(self.p_cost) {

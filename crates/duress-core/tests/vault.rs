@@ -128,10 +128,57 @@ fn same_number_of_writes_for_every_outcome() {
         let _ = v.unlock(pin);
         st.stores.load(Ordering::SeqCst) - before
     };
-    assert_eq!(count(b"9999"), 1, "failed attempt: only the pre-KDF counter write");
+    // The pre-KDF counter write, then exactly one more (SPEC §5 step 7).
+    assert_eq!(count(b"9999"), 2, "a wrong PIN must look like any other outcome");
     assert_eq!(count(PRIMARY), 2);
     assert_eq!(count(DECOY), 2);
     assert_eq!(count(PANIC), 2, "panic must look like a decoy unlock");
+}
+
+/// The rare outcomes write as often as the common ones: an auto-wipe as an ordinary wrong PIN, a malformed slot or a
+/// broken panic decoy as a successful unlock. Otherwise anyone who can count writes learns which edge fired.
+#[cfg(feature = "insecure-test-rng")]
+#[test]
+fn same_number_of_writes_for_edge_outcomes() {
+    let writes = |v: &Vault, st: &Counting, pin: &[u8]| {
+        let before = st.stores.load(Ordering::SeqCst);
+        let r = v.unlock(pin).map(|_| ());
+        (r, st.stores.load(Ordering::SeqCst) - before)
+    };
+
+    // Auto-wipe on the last allowed wrong PIN.
+    let (v, st, _) = setup();
+    v.open_admin(PRIMARY).unwrap().set_max_attempts(1).unwrap();
+    let (r, n) = writes(&v, &st, b"9999");
+    assert!(matches!(r, Err(Error::InvalidPin)));
+    assert_eq!(n, 2, "auto-wipe");
+    assert!(matches!(v.unlock(PRIMARY), Err(Error::InvalidPin)), "the auto-wipe was kept");
+
+    // A malformed decoy: fails closed, changes nothing, still writes once more.
+    let (v, st, _) = setup();
+    let file = st.inner.snapshot().unwrap();
+    st.inner.replace(Some(testing::tamper_slot(&file, None, DECOY, &[2, 0xff, 0xff, 0xff, 0xff])));
+    let (r, n) = writes(&v, &st, DECOY);
+    assert!(matches!(r, Err(Error::Corrupt)));
+    assert_eq!(n, 2, "malformed decoy");
+    assert_eq!(secret(&v, PRIMARY).unwrap(), "real", "a malformed decoy must not touch other slots");
+
+    // A malformed primary: the same.
+    let (v, st, _) = setup();
+    let file = st.inner.snapshot().unwrap();
+    st.inner.replace(Some(testing::tamper_slot(&file, None, PRIMARY, &[1, 0xff, 0xff, 0xff, 0xff])));
+    let (r, n) = writes(&v, &st, PRIMARY);
+    assert!(matches!(r, Err(Error::Corrupt)));
+    assert_eq!(n, 2, "malformed primary");
+
+    // A panic PIN whose decoy is broken: the wipe is kept, in the same single write.
+    let (v, st, _) = setup();
+    let file = st.inner.snapshot().unwrap();
+    st.inner.replace(Some(testing::tamper_slot(&file, None, DECOY, &[2, 0xff, 0xff, 0xff, 0xff])));
+    let (r, n) = writes(&v, &st, PANIC);
+    assert!(matches!(r, Err(Error::Corrupt)));
+    assert_eq!(n, 2, "panic with a broken decoy");
+    assert!(matches!(v.unlock(PRIMARY), Err(Error::InvalidPin)), "the panic wipe was kept");
 }
 
 #[test]
@@ -420,4 +467,94 @@ fn default_kdf_is_memory_hard() {
     let v = Vault::new(MemoryStorage::new(), opts());
     let weak = CreateOptions { kdf: KdfParams { m_cost_kib: 1, t_cost: 0, p_cost: 1 }, max_attempts: 0 };
     assert!(matches!(v.create(weak, PRIMARY, p("x")), Err(Error::InvalidArgument(_))));
+}
+
+/// A directory entry as stored: slot index, kind byte, slot key.
+#[cfg(feature = "insecure-test-rng")]
+type RawEntry = (u8, u8, [u8; 32]);
+
+/// Plaintext prefix of a `Primary` slot (SPEC §3.1) with an empty profile and the given directory.
+#[cfg(feature = "insecure-test-rng")]
+fn forged_primary(dir: &[RawEntry]) -> Vec<u8> {
+    let mut body = vec![0u8; 32]; // storage key
+    body.extend_from_slice(&0u32.to_le_bytes()); // empty secret
+    body.extend_from_slice(&0u32.to_le_bytes()); // empty settings
+    body.push(dir.len() as u8);
+    for (index, kind, key) in dir {
+        body.push(*index);
+        body.push(*kind);
+        body.extend_from_slice(key);
+    }
+    let mut pt = vec![1u8];
+    pt.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    pt.extend_from_slice(&body);
+    pt
+}
+
+/// Without a device secret, someone who knows the decoy PIN and can replace the file re-seals the decoy's slot as
+/// `Primary` with a directory naming the other slots under invented keys. The directory check refuses it, so the
+/// forged "admin" cannot remove the real profile (SPEC §5, §9).
+#[cfg(feature = "insecure-test-rng")]
+#[test]
+fn forged_primary_directory_is_refused() {
+    let (v, st, d) = setup();
+    let decoy = d.to_raw();
+    let others: Vec<u8> = (0..SLOT_COUNT as u8).filter(|i| *i != decoy).collect();
+    let original = st.inner.snapshot().unwrap();
+    let cases: Vec<(&str, Vec<RawEntry>)> = vec![
+        ("invented keys", others.iter().map(|&i| (i, 2, [0x42; 32])).collect()),
+        ("its own slot", vec![(decoy, 2, [0x42; 32])]),
+        ("a duplicate entry", vec![(others[0], 2, [0x42; 32]), (others[0], 3, [0x42; 32])]),
+    ];
+    for (what, dir) in cases {
+        st.inner.replace(Some(testing::tamper_slot(&original, None, DECOY, &forged_primary(&dir))));
+        assert!(matches!(v.open_admin(DECOY), Err(Error::Corrupt)), "{what}: management granted");
+        assert_eq!(secret(&v, PRIMARY).unwrap(), "real", "{what}: the real profile must survive");
+    }
+}
+
+/// A real vault always passes the directory check, before and after every kind of management change.
+#[test]
+fn genuine_directory_passes_the_check_through_management() {
+    let (v, _, d) = setup();
+    let mut a = v.open_admin(PRIMARY).unwrap();
+    let d2 = a.add_decoy(b"2468", p("second")).unwrap();
+    a.change_pin(PinTarget::Profile(d), b"1111").unwrap();
+    a.remove(d2).unwrap();
+    assert_eq!(a.profiles().unwrap().len(), 2);
+    drop(a);
+    let mut a = v.open_admin(PRIMARY).unwrap();
+    a.change_pin(PinTarget::Primary, b"777777").unwrap();
+    drop(a);
+    assert!(v.open_admin(b"777777").is_ok());
+    assert_eq!(secret(&v, b"1111").unwrap(), "decoy");
+}
+
+/// The accepted limit of a vault without a device secret (SPEC §9), kept as a test so that a change to it is
+/// noticed: a slot whose PIN is known can be re-sealed as any kind by whoever can replace the file. A panic forged
+/// into the decoy slot wipes the real profile; an empty-directory `Primary` opens management of nothing.
+#[cfg(feature = "insecure-test-rng")]
+#[test]
+fn without_device_secret_a_known_pin_can_reseal_its_own_slot() {
+    let (v, st, d) = setup();
+    let decoy = d.to_raw();
+    let original = st.inner.snapshot().unwrap();
+
+    st.inner.replace(Some(testing::tamper_slot(&original, None, DECOY, &forged_primary(&[]))));
+    let a = v.open_admin(DECOY).expect("an empty directory names nothing that could be checked");
+    assert!(a.profiles().unwrap().is_empty());
+    drop(a);
+
+    // Panic: decoy_index = its own slot, an invented decoy key, wipe every other slot.
+    let mut panic = vec![3u8];
+    let mut body = vec![decoy];
+    body.extend_from_slice(&[0x42; 32]);
+    let wipe: Vec<u8> = (0..SLOT_COUNT as u8).filter(|i| *i != decoy).collect();
+    body.push(wipe.len() as u8);
+    body.extend_from_slice(&wipe);
+    panic.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    panic.extend_from_slice(&body);
+    st.inner.replace(Some(testing::tamper_slot(&original, None, DECOY, &panic)));
+    assert!(matches!(v.unlock(DECOY), Err(Error::Corrupt)));
+    assert!(matches!(v.unlock(PRIMARY), Err(Error::InvalidPin)), "the forged panic wiped the real profile");
 }

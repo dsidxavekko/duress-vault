@@ -99,7 +99,7 @@ fn malformed_panic_slot_wipes_in_one_write() {
     st.inner.replace(Some(testing::tamper_slot(&file, None, b"0000", &[3, 0xff, 0xff, 0xff, 0xff])));
     let before = st.stores.load(Ordering::SeqCst);
     assert!(matches!(v.unlock(b"0000"), Err(Error::Corrupt)));
-    assert_eq!(st.stores.load(Ordering::SeqCst) - before, 2, "counter write, then the wipe");
+    assert_eq!(st.stores.load(Ordering::SeqCst) - before, 2, "counter write, then the wipe in the one final write");
     assert!(matches!(v.unlock(b"482915"), Err(Error::InvalidPin)));
     assert!(matches!(v.unlock(b"1379"), Err(Error::InvalidPin)));
 }

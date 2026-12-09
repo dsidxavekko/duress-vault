@@ -85,9 +85,12 @@ where `KS = HKDF-SHA256(ikm = D, salt = "duress/v1/kdf", info = "kdf-secret")` i
 secret is empty.
 
 Defaults: `m = 65536` (64 MiB), `t = 3`, `p = 1`. An implementation MUST reject (`Corrupt` when reading, an
-argument error when creating) parameters outside `1 ≤ t ≤ 64`, `1 ≤ p ≤ 16`, `8·p ≤ m ≤ 1 048 576` (1 GiB). The
-upper bounds stop a planted file from making the application allocate gigabytes or compute for hours: without
-`D` the outer key is public and anyone can craft such a file. Low values are for tests only.
+argument error when creating) parameters outside `1 ≤ t ≤ 8`, `1 ≤ p ≤ 4`, `8·p ≤ m ≤ 262 144` (256 MiB), before
+any Argon2id work. The upper bounds stop a planted file from making the application allocate more memory or compute
+longer than a phone can afford: without `D` the outer key is public and anyone can craft such a file. The worst
+case they allow is 4× the default memory and about 11× its work — a few seconds on a budget phone (§10.4: the
+defaults take 369 ms there), where the earlier bounds (1 GiB, 64 passes) meant minutes or an out-of-memory kill on
+every attempt. Low values are for tests only.
 
 The PIN is not stored in any reversible form; the only "verifier" is that a slot decrypts under `SK` (R3). Management
 calls that take a new PIN (§5, `open_admin`) refuse one that already opens any slot, so whoever holds the real PIN
@@ -106,21 +109,23 @@ vault file itself is replaced by rename on every write.
 4. Try to decrypt **all** `SLOT_COUNT` slots in order 0..N−1 without early exit (R2). If several match (impossible
    in a well-formed file, since PINs are unique), the lowest index wins.
 5. None matched → if `max_attempts > 0` and `failed_attempts ≥ max_attempts`, overwrite every slot with random
-   bytes and write the file. Return `InvalidPin`.
+   bytes. Write the file (step 7) and return `InvalidPin`.
 6. Slot `i` matched:
    - `Primary` → `failed_attempts = 0`.
    - `Decoy` → `failed_attempts` returns to its value before step 2 (only its own attempt is returned, R4; a
      saturated counter stays saturated).
    - `Panic` → `failed_attempts` returns to its value before step 2, as for `Decoy`; overwrite every slot in `wipe` except the panic slot `i` itself and
      `decoy_index` with random bytes; open `decoy_index` with `decoy_SK`. If the decoy does not decrypt or is not of
-     kind `Decoy` → write the file (the wipe is kept) and return `Corrupt`.
+     kind `Decoy` → keep the wipe, write the file (step 7) and return `Corrupt`.
    - The plaintext is rejected by §3.1 → if its `kind` byte is `Panic` (3), its `wipe` list cannot be trusted:
-     overwrite **every** slot except `i` with random bytes, write the file and return `Corrupt` (a panic PIN must
-     fail safe, never fail open). Any other kind → return `Corrupt` without a further write. In both cases the
-     attempt stays counted.
+     overwrite **every** slot except `i` with random bytes, write the file (step 7) and return `Corrupt` (a panic
+     PIN must fail safe, never fail open). Any other kind → change nothing, write the file (step 7) and return
+     `Corrupt`. In both cases the attempt stays counted.
    - Re-encrypt the opened slot with a fresh nonce (R6).
-7. Write the file in **one** atomic write — the same I/O pattern for duress and panic (R9, R11, R12). Every outcome
-   that writes after step 2 writes exactly once.
+7. Write the file in **one** atomic write — the same I/O pattern for duress and panic (R9, R11, R12). **Every**
+   attempt that reached step 2 writes here exactly once, whatever its outcome: a wrong PIN (with or without an
+   auto-wipe), a malformed slot and a broken panic decoy included, even when nothing changed but the outer nonce.
+   So every attempt writes the file exactly twice, and the number of writes says nothing about the outcome.
 8. Wait until `min_unlock_duration` (default 750 ms) has passed since the attempt started — for success and failure
    alike (R11).
 9. Return a session. The session **does not reveal** which slot kind was opened (R7).
@@ -131,6 +136,14 @@ PIN it first behaves exactly like `unlock` (a decoy returns its attempt, panic w
 `InvalidPin`. A panic slot that decrypts but does not decode does not block management: it is listed without the
 decoy it opens and skipped when other profiles change (its wipe list is unusable anyway, step 6), and it can be
 removed.
+
+The slot kind is stored inside the slot, so before `open_admin` grants management, and again before every management
+call, the primary slot's directory is checked against the file: every entry must name a distinct slot other than the
+primary's own, and that slot must decrypt under the entry's key with the entry's kind byte (it need not decode
+fully, so the damaged panic slot above stays manageable). Otherwise → `Corrupt`. A vault written by the library
+always passes: entries change in the same write as their slots, and every wipe that destroys a listed slot also
+destroys the primary. The check stops a decoy or panic slot re-sealed as `Primary` with a directory that points at
+slots its forger has no keys for (see §9 for what it cannot stop).
 
 ## 6. Writing during a session (R8)
 
@@ -164,6 +177,15 @@ the same number of files for every profile and a random write order (R12).
 - Restoring an older copy of the file (from a backup, or storage that keeps snapshots or a write-ahead log) rolls the
   counter back as well. R4 holds only if the storage never goes back to an older version; an application that
   provides its own storage must guarantee this.
+- **Without `D`, slot kinds are not authenticated against someone who can write the file and knows one PIN.**
+  Such an attacker derives that slot's key from the PIN alone, so they can re-seal the slot as any kind: as `Panic`
+  (one unlock with that PIN then wipes the other slots) or as `Primary` with an empty directory (`open_admin` then
+  succeeds, and a later `add_decoy` or `add_panic` may overwrite a slot that only looks free). They cannot read any
+  other profile, and the directory check of §5 stops a forged directory that names slots they hold no keys for. This
+  adds little to what writing the file already allows — without `D` the outer key is public, so the same attacker can
+  overwrite any slot with random bytes directly — but `open_admin`'s guarantee "only the primary PIN manages the
+  vault" holds only **with `D`**, where the file cannot be re-sealed without it. Wallets should supply `D`
+  (`docs/INTEGRATION.md` §1).
 - PIN length is not hidden by the library — the UI must require manual confirmation (R14).
 - `SLOT_COUNT = 4` limits a vault to 1 real profile + up to 3 decoys/panic PINs.
 

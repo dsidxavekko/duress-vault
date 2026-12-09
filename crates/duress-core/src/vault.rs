@@ -162,8 +162,18 @@ impl Shared {
         file.header.failed_attempts = before.saturating_add(1);
         self.store(&file)?;
 
+        // Steps 3–6 change `file` in memory only. Step 7 then writes it exactly once whatever the outcome — a wrong
+        // PIN, an auto-wipe, a malformed slot or a broken panic decoy included — so the number of writes never tells
+        // an observer which outcome it was.
+        let outcome = self.decide(pin, &mut file, before);
+        self.store(&file)?;
+        outcome
+    }
+
+    /// Steps 3–6 of [`Shared::attempt`]: everything between the counter write and the final write.
+    fn decide(&self, pin: &[u8], file: &mut VaultFile, before: u32) -> Result<Opened> {
         // Steps 3–4: one KDF, then every slot in fixed order without early exit.
-        let key = self.slot_key(pin, &file)?;
+        let key = self.slot_key(pin, file)?;
         let mut matched: Option<(usize, Zeroizing<Vec<u8>>)> = None;
         for i in 0..SLOT_COUNT {
             let pt = file.try_open(i, &key);
@@ -178,7 +188,6 @@ impl Shared {
                 for i in 0..SLOT_COUNT {
                     file.randomize_slot(i);
                 }
-                self.store(&file)?;
             }
             return Err(Error::InvalidPin);
         };
@@ -187,12 +196,11 @@ impl Shared {
             Ok(c) => c,
             Err(e) => {
                 // A panic slot that does not decode must still wipe (fail safe, never fail open): its wipe list
-                // cannot be trusted, so every other slot goes. Other kinds fail closed without a write.
+                // cannot be trusted, so every other slot goes. Other kinds fail closed and change nothing.
                 if pt[0] == SlotKind::Panic as u8 {
                     for i in (0..SLOT_COUNT).filter(|&i| i != index) {
                         file.randomize_slot(i);
                     }
-                    self.store(&file)?;
                 }
                 return Err(e);
             }
@@ -220,19 +228,14 @@ impl Shared {
                 let decoy = file.try_open(d, &decoy_key);
                 let profile = match decoy.as_ref().map(|pt| SlotContent::decode(pt)) {
                     Some(Ok(SlotContent::Decoy { profile })) => profile,
-                    _ => {
-                        // Never leave the real profile behind because the decoy is broken.
-                        self.store(&file)?;
-                        return Err(Error::Corrupt);
-                    }
+                    // Never leave the real profile behind because the decoy is broken: the wipe is kept by the
+                    // final write.
+                    _ => return Err(Error::Corrupt),
                 };
                 file.write_plaintext(d, &decoy_key, decoy.as_ref().unwrap());
                 Opened { index: decoy_index, key: decoy_key, profile, dir: None }
             }
         };
-
-        // Step 7: a single atomic write for every outcome.
-        self.store(&file)?;
         Ok(opened)
     }
 }
@@ -312,8 +315,18 @@ impl Vault {
 
     /// Opens profile management. Succeeds only for the primary PIN; any other PIN behaves exactly like
     /// [`Vault::unlock`] (a panic PIN still wipes) and then returns [`Error::InvalidPin`].
+    ///
+    /// A slot that decodes as primary but whose directory does not match the file (SPEC §5) is refused
+    /// with [`Error::Corrupt`]: management is never granted on a directory the file contradicts.
     pub fn open_admin(&self, pin: &[u8]) -> Result<Admin> {
-        let opened = self.padded(|| self.shared.attempt(pin))?;
+        let opened = self.padded(|| {
+            let o = self.shared.attempt(pin)?;
+            if let Some(dir) = &o.dir {
+                let _g = self.shared.guard()?;
+                check_dir(&self.shared.load()?, o.index, dir)?;
+            }
+            Ok(o)
+        })?;
         if opened.dir.is_none() {
             return Err(Error::InvalidPin);
         }
@@ -584,9 +597,13 @@ impl Admin {
         })
     }
 
+    /// The primary profile and its directory, checked against the file before any management call trusts it.
     fn primary(&self, file: &VaultFile) -> Result<(StoredProfile, Vec<DirEntry>)> {
         match file.read_slot(self.session.index as usize, &self.session.key)? {
-            SlotContent::Primary { profile, dir } => Ok((profile, dir)),
+            SlotContent::Primary { profile, dir } => {
+                check_dir(file, self.session.index, &dir)?;
+                Ok((profile, dir))
+            }
             _ => Err(Error::Corrupt),
         }
     }
@@ -612,6 +629,27 @@ impl Admin {
         shared.store(&file)?;
         Ok(r)
     }
+}
+
+/// Checks a primary slot's directory against the file (SPEC §5). Every entry must name a distinct slot other
+/// than the primary's own, and that slot must decrypt under the entry's key with the entry's kind byte. The slot is
+/// not required to decode fully, so a damaged panic slot can still be listed and removed.
+///
+/// In a vault created by the library this always holds: entries are added and removed in the same write as their
+/// slots, and every wipe that destroys a listed slot destroys the primary too. A slot of another kind re-sealed as
+/// `Primary` (possible without a device secret for anyone who knows its PIN and can replace the file, SPEC §9)
+/// fails here unless its directory is empty or names only slots whose keys the forger already holds.
+fn check_dir(file: &VaultFile, own: u8, dir: &[DirEntry]) -> Result<()> {
+    for (n, e) in dir.iter().enumerate() {
+        if e.index == own || dir[..n].iter().any(|o| o.index == e.index) {
+            return Err(Error::Corrupt);
+        }
+        let as_declared = file.try_open(e.index as usize, &e.key).is_some_and(|pt| pt[0] == e.kind as u8);
+        if !as_declared {
+            return Err(Error::Corrupt);
+        }
+    }
+    Ok(())
 }
 
 fn find(dir: &[DirEntry], id: ProfileId) -> Result<&DirEntry> {
@@ -684,4 +722,51 @@ pub(crate) fn tamper_slot_for(file: &[u8], device_secret: Option<[u8; 32]>, pin:
     f.write_plaintext(index, &key, &pt);
     vault.shared.store(&f).expect("memory storage");
     storage.snapshot().expect("just stored")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::MemoryStorage;
+
+    /// A planted file (no device secret, so anyone can seal one) whose header asks for more Argon2id work than the
+    /// bounds allow fails as `Corrupt` before any KDF work and without allocating its memory (SPEC §4).
+    #[test]
+    fn planted_heavy_kdf_header_is_corrupt_before_any_kdf_work() {
+        let storage = Arc::new(MemoryStorage::new());
+        let vault =
+            Vault::new(storage.clone(), VaultOptions { device_secret: None, min_unlock_duration: Duration::ZERO });
+        let heavy = [
+            KdfParams { m_cost_kib: 1024 * 1024, t_cost: 64, p_cost: 16 }, // the bounds before the fix
+            KdfParams { m_cost_kib: KdfParams::MAX_M_COST_KIB + 1, t_cost: 1, p_cost: 1 },
+            KdfParams { m_cost_kib: 64 * 1024, t_cost: KdfParams::MAX_T_COST + 1, p_cost: 1 },
+            KdfParams { m_cost_kib: 64 * 1024, t_cost: 1, p_cost: KdfParams::MAX_P_COST + 1 },
+        ];
+        for kdf in heavy {
+            let mut file = VaultFile {
+                header: crate::format::Header { kdf, max_attempts: 0, failed_attempts: 0, salt: [7; 32] },
+                slots: vec![vec![0u8; crate::format::SLOT_LEN]; SLOT_COUNT],
+            };
+            for i in 0..SLOT_COUNT {
+                file.randomize_slot(i);
+            }
+            vault.shared.store(&file).unwrap(); // `store` does not validate: this is the attacker's file
+            let planted = storage.snapshot();
+            let start = Instant::now();
+            assert!(matches!(vault.unlock(b"123456"), Err(Error::Corrupt)), "{kdf:?}");
+            assert!(matches!(vault.open_admin(b"123456"), Err(Error::Corrupt)), "{kdf:?}");
+            assert!(start.elapsed() < Duration::from_millis(200), "{kdf:?} ran Argon2id");
+            assert_eq!(storage.snapshot(), planted, "a file that does not parse is not written");
+        }
+    }
+
+    #[test]
+    fn create_refuses_kdf_above_the_bounds() {
+        let vault = Vault::new(MemoryStorage::new(), VaultOptions::default());
+        let kdf = KdfParams { m_cost_kib: KdfParams::MAX_M_COST_KIB + 1, t_cost: 1, p_cost: 1 };
+        let profile = Profile::new(b"s".to_vec(), vec![]);
+        let r = vault.create(CreateOptions { kdf, max_attempts: 0 }, b"123456", profile);
+        assert!(matches!(r, Err(Error::InvalidArgument(_))));
+        assert!(!vault.is_initialized().unwrap());
+    }
 }
