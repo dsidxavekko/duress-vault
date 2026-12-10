@@ -372,6 +372,20 @@ writes) with in-memory storage and no device secret, median of 3 runs. Not inclu
 | Nothing Phone 2a Plus (MediaTek MT6886, no StrongBox) | 16 | 39 ms | 78 ms | 161 ms | 328 ms | 7/7 | ✓ |
 | Emulator (on a Mac, for comparison) | 16 | | | 68 ms | | 6/6 | ✓ |
 
+A slow desktop CPU for comparison (2026-12-10, `main` @ `52d240f`, Rust 1.100.1, release build): Lenovo B590,
+Intel Celeron B830 (2 cores, 2012), 6 GB RAM, Void Linux, kernel 6.18. Same measurement as above (whole
+`Vault::unlock()` with wrong PINs, in-memory storage, no device secret, `min_unlock_duration = 0`), one thread, mean
+of 5 attempts at the default and 3 at the maximum:
+
+| KDF parameters | Per attempt | Attempts/s |
+| --- | --- | --- |
+| 64 MiB / t=3 / p=1 (default) | 433 ms | 2.31 |
+| 256 MiB / t=8 / p=4 (format maximum) | 4405 ms | 0.23 |
+
+Even this CPU stays under the 750 ms minimum attempt time at the default, so a user would not notice the KDF. At the
+format maximum an unlock takes 4.4 s, which is about the most a slow device can bear. The ratio (≈ 10×) matches the
+Argon2 work (m·t, 10.7×): p = 4 gives no speed-up, the lanes run one after another.
+
 The Android Keystore device secret works on every phone (`keystoreDeviceSecretBindsTheFile`), including the
 Nothing Phone, which has no StrongBox, so the key falls back to the TEE-backed Keystore as intended. On the Redmi Note 12
 the spread between runs is noticeably larger (32 MiB: 207–500 ms) — likely aggressive CPU frequency management in
