@@ -1,5 +1,10 @@
 //! Decoy seeds derived from the main seed with BIP-85, so a decoy is restorable from the same backup.
 //!
+//! Linkability: a BIP-85 decoy is a deterministic function of the main seed. It does not reveal the main seed, but
+//! whoever later obtains the main seed (a second coercion, a found backup) can re-derive the decoys at the standard
+//! indexes and prove that the wallet shown earlier was a decoy of this one. Where that matters, give the decoy an
+//! independent seed and its own backup.
+//!
 //! Coldcard trick PINs use BIP-39 application indexes 1001–1003 (24 words) and 2001–2003 (12 words);
 //! [`coldcard_decoy_index`] returns those so decoys match across devices.
 //!
@@ -13,8 +18,8 @@
 //! and by-value stack temporaries the compiler makes when values move. Heap copies are covered by `duress-ffi`'s
 //! `wipe_alloc` in FFI builds only: a Rust app that calls this module directly gets no such cover. Stack residue is
 //! the usual caveat (see `docs/INTEGRATION.md` §2). The 64-byte seed passed to [`derive_bip39_from_seed`] is
-//! borrowed, so wiping it is the caller's job; through the bindings the returned phrase is a plain string in the
-//! app's language, which the app must handle like the seed it came from.
+//! borrowed, so wiping it is the caller's job. Through the bindings, `bip85MnemonicBytesFromSeed` returns the phrase as
+//! bytes the app can wipe; `bip85MnemonicFromSeed` returns a plain string, which no bound language can wipe.
 
 use bitcoin::bip32::{ChildNumber, Xpriv};
 use bitcoin::secp256k1::Secp256k1;

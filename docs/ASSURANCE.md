@@ -99,6 +99,8 @@ without `D` anyone who can write the file can reset or raise the attempt counter
 copies rolls the counter back; PIN length is not hidden by the library; without `D` someone who can replace the file
 and knows one PIN can re-seal that PIN's slot as another kind; four slots per vault. PIN length, KDF strength and
 the minimum unlock time are left to the wallet (`duress-check` warns about weak values). The library has had an
-external code review, internal reviews and an independent review on 2026-12-09 whose 15 findings were all fixed
-with regression tests ([DEVELOPMENT.md](DEVELOPMENT.md#bugs-found-and-fixed)), but no external audit yet; one is
+external code review, internal reviews, an independent review on 2026-12-09 whose 15 findings were all fixed
+with regression tests, and a second, static independent review on 2026-12-10 that led to device secrets being
+required for decoys, `close()` on sessions and corrected documentation
+([DEVELOPMENT.md](DEVELOPMENT.md#bugs-found-and-fixed)), but no external audit yet; one is
 planned for 2027 ([ROADMAP.md](ROADMAP.md)).

@@ -23,7 +23,7 @@ package io.duress.check
  *     persistentState = { prefsAndFiles() }, // settings and file names/sizes outside the vault
  *     ignoreStateKeys = listOf("pref:*_at"), // values that change on their own, never per profile
  * )
- * Log.i("DuressCheck", report.toReportLine(device = "android", runId = runId))
+ * Log.i("DuressCheck", report.toReportLine(device = "android", runId = runId)) // test builds only: the line names PIN roles
  * assertTrue(report.format(), report.passed)
  * ```
  *

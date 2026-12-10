@@ -189,6 +189,9 @@ With padding skipped only for a wrong PIN (planted bug) the test fails with |t| 
 twice (2026-12-09, local run, macOS): with padding, medians 123.7–124.1 ms, largest |t| = 1.59; without padding all
 four outcomes ≈ 19 ms with no pair above |t| = 3; the control run with one write injected into wrong-PIN unlocks sees
 26.1 ms against ≈ 19 ms, |t| = 36.6–39.1.
+Since 2026-12-10 two more padded runs time `open_admin` and `unlock` with auto-wipe armed (the wrong PIN wipes
+every slot). Local run, macOS, release: `unlock` largest |t| = 1.55, `open_admin` 1.99, auto-wipe 0.76, medians
+124.0–125.0 ms; the control run sees the injected write at |t| = 43.0–45.0.
 
 The model test was checked with "mutants": deliberately introduced bugs (panic does not wipe; stale wipe targets)
 are caught. So was `vault_ops`: a planted bug in the panic unlock path is found, and so is one in `Admin::remove`
@@ -352,8 +355,9 @@ Technical decisions that do not change the specification:
 
 ## Device measurements
 
-Test `kdfBenchmark` (`android/`): a full unlock with Argon2id t=3, p=1, median of 3 runs. The minimum attempt time
-(750 ms) is not included. Results are logged in logcat under the `DuressBench` tag.
+Test `kdfBenchmark` (`android/`): the library's whole `unlock` (outer layer, Argon2id t=3, p=1, every slot, both
+writes) with in-memory storage and no device secret, median of 3 runs. Not included: the minimum attempt time
+(750 ms), file I/O, and the device-secret HMAC (measured separately, FORENSICS.md §7). Results are logged in logcat under the `DuressBench` tag.
 
 | Device | Android | 16 MiB | 32 MiB | 64 MiB (default) | 128 MiB | Library tests | Demo (e2e) |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -461,7 +465,35 @@ was skipped on that phone.
     `profiles()` lists a damaged decoy (#17), and what the BIP-85 helper still cannot wipe (#20; the intermediate
     `Mnemonic` now wipes itself).
 
+- **Second independent review (2026-12-10)**, static reading of `1bb3b33`, 55 items. No cryptographic or logic bug;
+  most of the severe-rated items restate the documented limits of a vault without a device secret. Acted on in
+  #23–#26:
+  - *Decoys without a device secret were allowed by default* (#24), although without one they are provable from two
+    copies of the file and guessable offline. `addDecoy`/`addPanic` now refuse unless the app sets
+    `allowWithoutDeviceSecret`.
+  - *No deterministic wipe of an open profile* (#25): `Session`/`Admin` lived until finalisation. New `close()`,
+    error `Closed`; the BIP-85 mnemonic is also available as wipeable bytes; `heapWipingEnabled()` reports whether
+    the zeroing allocator is in the build.
+  - *`FileStorage::load` followed a symlink at the vault path* (#23) while writes refused one. Now refused.
+  - *`open_admin` read the file once more only for the primary PIN* (#23). Every outcome now re-reads it; the
+    timing test also covers `open_admin` and an armed auto-wipe.
+  - *The device secret passed to `Vault::new` was not wiped* (#23); *a yanked crate* (`pin-project-lite` 0.2.18)
+    was locked (#23).
+  - *Release hygiene* (#23): the tagged commit is scanned by OSV before building, `SHA256SUMS` is attested, the Rust
+    toolchain is pinned, Dependabot covers Gradle and pub.
+  - *Documentation* (#26): SPEC §7 claimed an interrupted panic was impossible, but a kill between the counter write
+    and the result write leaves the real profile (now described, with why the order stays); SPEC §9 now spells out
+    what two copies of a file without a device secret reveal, the offline guessing estimate, the device secret as the
+    single root of trust, and that old file versions can survive on flash; README's wiping and atomicity claims,
+    BIP-85 linkability, the "4,800 attempts per hour" bound, the measured unlock numbers and the app-level timing
+    check's detection limit are qualified.
+
 ## Known limitations
+
+- Without a device secret a vault is not deniable (SPEC §9); the library refuses decoys and panic PINs there unless
+  the app opts out. A panic or auto-wipe destroys the current file only: backups, snapshots and old versions left on
+  flash storage can bring the real profile back (SPEC §7, §9). Anti-rollback and crypto-shredding of the whole file
+  need a format change (v2).
 
 - iPhone is not tested; iOS only on the simulator (iOS 27.2, locally and in CI).
 - On the Redmi Note 12 (HyperOS without a Mi account) the demo e2e test does not run — see "Device measurements".

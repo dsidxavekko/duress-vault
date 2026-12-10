@@ -80,9 +80,14 @@ flowchart LR
   be edited without the secret.
 - **The app is never told which profile opened.** `unlock(pin)` returns a session, not a "this is the decoy" flag,
   so the app cannot accidentally behave differently.
-- **Panic and wipe are one atomic write.** There is no moment in which the real profile survives a panic PIN.
-- **Decoys from your main seed** via BIP-85 at Coldcard's indexes: a decoy restores from the same backup.
-- **Secrets are wiped from memory** on the Rust side, including every copy the bindings make.
+- **The wipe is one atomic write.** A panic PIN wipes the real profile in the same write that opens the decoy; only
+  if the app is killed during the attempt's key derivation (well under a second) does that write not happen, and
+  then nothing is shown either ([SPEC §7](docs/SPEC.md#7-panic-r9)).
+- **Decoys from your main seed** via BIP-85 at Coldcard's indexes: a decoy restores from the same backup (but
+  whoever later gets the main seed can prove the decoy came from it; use an independent seed where that matters).
+- **Secrets are wiped from memory** on the Rust side: derived keys and profiles on drop, and every Rust heap block
+  (including UniFFI's copies) before it is freed. Byte arrays handed to the app are its own to wipe, strings cannot
+  be wiped at all, and stack temporaries are not reached ([INTEGRATION.md §2](docs/INTEGRATION.md#2-what-to-store-and-where)).
 
 The full design, with every decision, is in the [specification](docs/SPEC.md).
 
