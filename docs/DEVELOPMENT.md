@@ -329,7 +329,7 @@ cd fuzz && cargo +nightly fuzz run vault_ops -- -max_total_time=600
 Release (only the maintainer; the tag version must start with the crate version in `Cargo.toml`):
 
 ```bash
-git tag -a v0.1.0-alpha.6 -m "duress-vault 0.1.0-alpha.6" && git push origin v0.1.0-alpha.6
+git tag -a v0.1.0-alpha.7 -m "duress-vault 0.1.0-alpha.7" && git push origin v0.1.0-alpha.7
 ```
 
 The `Release` workflow first checks that `CI`, `Mobile` and `Fuzz` passed on the tagged commit, or on its newest
