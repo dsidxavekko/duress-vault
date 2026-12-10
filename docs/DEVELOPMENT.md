@@ -141,6 +141,11 @@ project has one maintainer, and it is merged only after CI passes (documentation
 [How to run everything](#how-to-run-everything)). Work on a branch, open the pull request with `gh pr create`, and
 merge it with `gh pr merge --squash` once the checks are green.
 
+Release tags (`v*`) are protected by the ruleset "Protect release tags": once pushed, a tag cannot be deleted or
+moved, by anyone. Creating one is still a maintainer's right, and tags are not yet signed: until a signing key is set
+up, a tag is trusted because only the maintainer can push it, and the release workflow builds it only after CI
+passed on that commit (the release gate) and an OSV scan of it is clean.
+
 ## Tests
 
 **Policy:** every change that adds functionality or fixes a bug adds tests to the automated suites below, in the
