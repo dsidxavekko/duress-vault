@@ -1,0 +1,51 @@
+name: Bug report
+description: Something does not work as documented (not a vulnerability; those go to private reporting).
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        If the bug could reveal which profile is open, recover a secret, or defeat the panic PIN, stop here and
+        [report it privately](https://github.com/dsidxavekko/duress-vault/security/advisories/new) instead.
+        Never attach a real vault file, PIN or seed.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How to reproduce
+      description: A test, a sequence of calls, or a test vault file made for this report.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+      placeholder: v0.1.0-alpha.7 or a commit hash
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Rust core
+        - Kotlin / Android
+        - Swift / iOS
+        - Dart / Flutter
+        - Python
+        - Integration checker (duress-check)
+        - Documentation
+        - Build or release
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Platform
+      description: OS and version; for a phone, also the ROM or firmware build.
