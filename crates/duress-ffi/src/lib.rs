@@ -4,6 +4,9 @@
 //! ([`wipe_alloc`]), which covers the copies UniFFI
 //! makes of PINs, `secret`, `settings` and keys. The byte arrays the foreign side receives are its own copies and
 //! are **not** zeroed by the library: wipe them in the app when done (`docs/INTEGRATION.md`).
+//!
+//! `Session.wipe()` and `Admin.wipe()` wipe the Rust side of an open profile at once, instead of whenever the
+//! foreign runtime finalises the object.
 
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -48,6 +51,8 @@ pub enum DuressError {
     Kdf,
     #[error("storage error: {msg}")]
     Io { msg: String },
+    #[error("the session or admin handle was wiped")]
+    Wiped,
 }
 
 impl From<core::Error> for DuressError {
@@ -241,51 +246,67 @@ impl Vault {
             max_attempts: config.max_attempts,
         };
         let admin = self.inner.create(opts, &primary_pin, profile.into())?;
-        Ok(Arc::new(Admin { inner: Mutex::new(admin) }))
+        Ok(Arc::new(Admin { inner: Mutex::new(Some(admin)) }))
     }
 
     /// Opens whichever profile the PIN belongs to; the session does not reveal which kind.
     pub fn unlock(&self, pin: Vec<u8>) -> Result<Arc<Session>> {
-        Ok(Arc::new(Session { inner: Mutex::new(self.inner.unlock(&pin)?) }))
+        Ok(Arc::new(Session { inner: Mutex::new(Some(self.inner.unlock(&pin)?)) }))
     }
 
     /// Profile management; only the primary PIN succeeds.
     pub fn open_admin(&self, pin: Vec<u8>) -> Result<Arc<Admin>> {
-        Ok(Arc::new(Admin { inner: Mutex::new(self.inner.open_admin(&pin)?) }))
+        Ok(Arc::new(Admin { inner: Mutex::new(Some(self.inner.open_admin(&pin)?)) }))
     }
 }
 
 // ---------------------------------------------------------------- session
 
+/// `Some` until `wipe()`; dropping the core value wipes its key and profile.
+type Handle<T> = Mutex<Option<T>>;
+
+fn open<T, R>(h: &Handle<T>, f: impl FnOnce(&mut T) -> Result<R>) -> Result<R> {
+    match lock(h).as_mut() {
+        Some(inner) => f(inner),
+        None => Err(DuressError::Wiped),
+    }
+}
+
 #[derive(uniffi::Object)]
 pub struct Session {
-    inner: Mutex<core::Session>,
+    inner: Handle<core::Session>,
 }
 
 #[uniffi::export]
 impl Session {
-    pub fn profile(&self) -> Profile {
-        lock(&self.inner).profile().into()
+    pub fn profile(&self) -> Result<Profile> {
+        open(&self.inner, |s| Ok(s.profile().into()))
     }
 
-    pub fn storage_key(&self) -> Vec<u8> {
-        lock(&self.inner).storage_key().to_vec()
+    pub fn storage_key(&self) -> Result<Vec<u8>> {
+        open(&self.inner, |s| Ok(s.storage_key().to_vec()))
     }
 
-    pub fn blob_key(&self) -> Vec<u8> {
-        lock(&self.inner).blob_key().to_vec()
+    pub fn blob_key(&self) -> Result<Vec<u8>> {
+        open(&self.inner, |s| Ok(s.blob_key().to_vec()))
     }
 
-    pub fn blob_name(&self, logical: String) -> String {
-        lock(&self.inner).blob_name(&logical)
+    pub fn blob_name(&self, logical: String) -> Result<String> {
+        open(&self.inner, |s| Ok(s.blob_name(&logical)))
     }
 
     pub fn save(&self, profile: Profile) -> Result<()> {
-        Ok(lock(&self.inner).save(profile.into())?)
+        open(&self.inner, |s| Ok(s.save(profile.into())?))
     }
 
     pub fn set_settings(&self, settings: Vec<u8>) -> Result<()> {
-        Ok(lock(&self.inner).set_settings(settings)?)
+        open(&self.inner, |s| Ok(s.set_settings(settings)?))
+    }
+
+    /// Wipes this session's key and profile on the Rust side now; every later call fails with `Wiped`. Closing
+    /// twice is harmless. Copies the app already received (`profile()`, keys) are the app's to wipe.
+    pub fn wipe(&self) {
+        lock(&self.inner).take();
     }
 }
 
@@ -293,89 +314,118 @@ impl Session {
 
 #[derive(uniffi::Object)]
 pub struct Admin {
-    inner: Mutex<core::Admin>,
+    inner: Handle<core::Admin>,
 }
 
 #[uniffi::export]
 impl Admin {
     /// The primary profile.
-    pub fn profile(&self) -> Profile {
-        lock(&self.inner).session().profile().into()
+    pub fn profile(&self) -> Result<Profile> {
+        open(&self.inner, |a| Ok(a.session().profile().into()))
     }
 
     pub fn save(&self, profile: Profile) -> Result<()> {
-        Ok(lock(&self.inner).session_mut().save(profile.into())?)
+        open(&self.inner, |a| Ok(a.session_mut().save(profile.into())?))
     }
 
-    pub fn blob_key(&self) -> Vec<u8> {
-        lock(&self.inner).session().blob_key().to_vec()
+    pub fn blob_key(&self) -> Result<Vec<u8>> {
+        open(&self.inner, |a| Ok(a.session().blob_key().to_vec()))
     }
 
-    pub fn blob_name(&self, logical: String) -> String {
-        lock(&self.inner).session().blob_name(&logical)
+    pub fn blob_name(&self, logical: String) -> Result<String> {
+        open(&self.inner, |a| Ok(a.session().blob_name(&logical)))
     }
 
     pub fn profiles(&self) -> Result<Vec<ProfileInfo>> {
-        Ok(lock(&self.inner)
-            .profiles()?
-            .into_iter()
-            .map(|i| ProfileInfo {
-                id: i.id.to_raw().into(),
-                kind: match i.kind {
-                    core::ProfileKind::Decoy => ProfileKind::Decoy,
-                    core::ProfileKind::Panic => ProfileKind::Panic,
-                },
-                opens: i.opens.map(|o| o.to_raw().into()),
-            })
-            .collect())
+        open(&self.inner, |a| {
+            Ok(a.profiles()?
+                .into_iter()
+                .map(|i| ProfileInfo {
+                    id: i.id.to_raw().into(),
+                    kind: match i.kind {
+                        core::ProfileKind::Decoy => ProfileKind::Decoy,
+                        core::ProfileKind::Panic => ProfileKind::Panic,
+                    },
+                    opens: i.opens.map(|o| o.to_raw().into()),
+                })
+                .collect())
+        })
     }
 
     pub fn add_decoy(&self, pin: Vec<u8>, profile: Profile) -> Result<u32> {
-        Ok(lock(&self.inner).add_decoy(&pin, profile.into())?.to_raw().into())
+        open(&self.inner, |a| Ok(a.add_decoy(&pin, profile.into())?.to_raw().into()))
     }
 
     pub fn add_panic(&self, pin: Vec<u8>, opens: u32, also_wipe: Vec<u32>) -> Result<u32> {
         let wipe = also_wipe.into_iter().map(id).collect::<Result<Vec<_>>>()?;
-        Ok(lock(&self.inner).add_panic(&pin, id(opens)?, &wipe)?.to_raw().into())
+        let opens = id(opens)?;
+        open(&self.inner, |a| Ok(a.add_panic(&pin, opens, &wipe)?.to_raw().into()))
     }
 
     pub fn read_decoy(&self, profile_id: u32) -> Result<Profile> {
-        Ok(lock(&self.inner).read_decoy(id(profile_id)?)?.into())
+        let pid = id(profile_id)?;
+        open(&self.inner, |a| Ok(a.read_decoy(pid)?.into()))
     }
 
     pub fn update_decoy(&self, profile_id: u32, profile: Profile) -> Result<()> {
-        Ok(lock(&self.inner).update_decoy(id(profile_id)?, profile.into())?)
+        let pid = id(profile_id)?;
+        open(&self.inner, |a| Ok(a.update_decoy(pid, profile.into())?))
     }
 
     pub fn remove(&self, profile_id: u32) -> Result<()> {
-        Ok(lock(&self.inner).remove(id(profile_id)?)?)
+        let pid = id(profile_id)?;
+        open(&self.inner, |a| Ok(a.remove(pid)?))
     }
 
     pub fn change_primary_pin(&self, new_pin: Vec<u8>) -> Result<()> {
-        Ok(lock(&self.inner).change_pin(PinTarget::Primary, &new_pin)?)
+        open(&self.inner, |a| Ok(a.change_pin(PinTarget::Primary, &new_pin)?))
     }
 
     pub fn change_profile_pin(&self, profile_id: u32, new_pin: Vec<u8>) -> Result<()> {
-        Ok(lock(&self.inner).change_pin(PinTarget::Profile(id(profile_id)?), &new_pin)?)
+        let pid = id(profile_id)?;
+        open(&self.inner, |a| Ok(a.change_pin(PinTarget::Profile(pid), &new_pin)?))
     }
 
     pub fn set_max_attempts(&self, max_attempts: u32) -> Result<()> {
-        Ok(lock(&self.inner).set_max_attempts(max_attempts)?)
+        open(&self.inner, |a| Ok(a.set_max_attempts(max_attempts)?))
+    }
+
+    /// Wipes the primary profile, its key and the vault directory on the Rust side now; every later call fails with
+    /// `Wiped`. Wiping twice is harmless.
+    pub fn wipe(&self) {
+        lock(&self.inner).take();
     }
 }
 
 // ---------------------------------------------------------------- BIP-85
 
-/// BIP-85 BIP-39 mnemonic (12/18/24 words) derived from a BIP-39 seed (64 bytes).
+/// BIP-85 BIP-39 mnemonic (12/18/24 words) derived from a BIP-39 seed (64 bytes), as a `String`. Strings cannot be
+/// wiped in any of the bound languages: prefer [`bip85_mnemonic_bytes_from_seed`] and wipe its result.
 #[uniffi::export]
 pub fn bip85_mnemonic_from_seed(seed: Vec<u8>, words: u32, index: u32) -> Result<String> {
     Ok(core::bip85::derive_bip39_from_seed(&seed, words, index)?.to_string())
+}
+
+/// The same mnemonic as [`bip85_mnemonic_from_seed`], as UTF-8 bytes (words separated by single spaces) the app can
+/// wipe when done.
+#[uniffi::export]
+pub fn bip85_mnemonic_bytes_from_seed(seed: Vec<u8>, words: u32, index: u32) -> Result<Vec<u8>> {
+    let phrase = zeroize::Zeroizing::new(core::bip85::derive_bip39_from_seed(&seed, words, index)?.to_string());
+    Ok(phrase.as_bytes().to_vec())
 }
 
 /// Coldcard-compatible decoy index (`n` = 1..=3).
 #[uniffi::export]
 pub fn coldcard_decoy_index(words: u32, n: u32) -> Result<u32> {
     Ok(core::bip85::coldcard_decoy_index(words, n)?)
+}
+
+/// Whether this build zeroes Rust heap blocks before freeing them (the default `wipe-alloc` feature). An iOS app that
+/// links another Rust static library builds without it (`docs/INTEGRATION.md` §2); check this in a debug build to see
+/// which build you shipped.
+#[uniffi::export]
+pub fn heap_wiping_enabled() -> bool {
+    cfg!(feature = "wipe-alloc")
 }
 
 /// Total vault file size in bytes (identical for every vault of this format version).

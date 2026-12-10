@@ -116,6 +116,23 @@ void main() {
     );
   });
 
+  test('wipe clears the handle; mnemonic as bytes', () {
+    final v = Vault.withStorage(storage: MemStorage(), config: noDelay);
+    v.create(config: fast, primaryPin: b('1'), profile: prof('x'));
+    final s = v.unlock(pin: b('1'));
+    s.wipe();
+    expect(() => s.profile(), throwsA(isA<WipedDuressException>()));
+    final admin = v.openAdmin(pin: b('1'));
+    admin.wipe();
+    expect(() => admin.profiles(), throwsA(isA<WipedDuressException>()));
+    final seed = Uint8List(64)..fillRange(0, 64, 0x42);
+    expect(
+      bip85MnemonicBytesFromSeed(seed: seed, words: 12, index: 1),
+      utf8.encode(bip85MnemonicFromSeed(seed: seed, words: 12, index: 1)),
+    );
+    expect(heapWipingEnabled(), isTrue);
+  });
+
   test('decoys need a device secret unless allowed', () {
     final strict = Vault.withStorage(
       storage: MemStorage(),

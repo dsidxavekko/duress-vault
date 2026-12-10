@@ -50,7 +50,7 @@ fn setup() -> (Arc<MemStorage>, Arc<Vault>, u32, u32) {
 }
 
 fn secret(v: &Vault, pin: &[u8]) -> Result<Vec<u8>, DuressError> {
-    v.unlock(pin.to_vec()).map(|s| s.profile().secret)
+    v.unlock(pin.to_vec()).map(|s| s.profile().unwrap().secret)
 }
 
 #[test]
@@ -67,12 +67,12 @@ fn every_pin_opens_its_profile_and_panic_wipes_the_real_one() {
 fn session_methods_round_trip() {
     let (_, v, _, _) = setup();
     let s = v.unlock(b"1379".to_vec()).unwrap();
-    assert_eq!(s.storage_key().len(), 32);
-    assert_eq!(s.blob_key().len(), 32);
-    let name = s.blob_name("wallet.db".into());
+    assert_eq!(s.storage_key().unwrap().len(), 32);
+    assert_eq!(s.blob_key().unwrap().len(), 32);
+    let name = s.blob_name("wallet.db".into()).unwrap();
     assert!(!name.is_empty() && !name.contains("wallet"));
     s.set_settings(b"{\"fiat\":\"EUR\"}".to_vec()).unwrap();
-    assert_eq!(s.profile().settings, b"{\"fiat\":\"EUR\"}");
+    assert_eq!(s.profile().unwrap().settings, b"{\"fiat\":\"EUR\"}");
     s.save(prof("decoy-2")).unwrap();
     assert_eq!(secret(&v, b"1379").unwrap(), b"decoy-2");
     let too_big = Profile { secret: vec![0; max_profile_data_len() as usize + 1], settings: vec![] };
@@ -84,9 +84,9 @@ fn admin_manages_profiles() {
     let (_, v, decoy, panic) = setup();
     assert!(matches!(v.open_admin(b"1379".to_vec()), Err(DuressError::InvalidPin)));
     let admin = v.open_admin(b"482915".to_vec()).unwrap();
-    assert_eq!(admin.profile().secret, b"real");
-    assert_eq!(admin.blob_key().len(), 32);
-    assert!(!admin.blob_name("wallet.db".into()).is_empty());
+    assert_eq!(admin.profile().unwrap().secret, b"real");
+    assert_eq!(admin.blob_key().unwrap().len(), 32);
+    assert!(!admin.blob_name("wallet.db".into()).unwrap().is_empty());
 
     let infos = admin.profiles().unwrap();
     assert_eq!(infos.len(), 2);
@@ -205,6 +205,45 @@ fn decoys_need_a_device_secret_unless_allowed() {
     let admin = v.create(FAST(), b"482915".to_vec(), prof("real")).unwrap();
     let d = admin.add_decoy(b"1379".to_vec(), prof("decoy")).unwrap();
     admin.add_panic(b"0000".to_vec(), d, vec![]).unwrap();
+}
+
+/// `wipe()` wipes the Rust side at once: every later call fails with `Wiped`, wiping twice is harmless, and the
+/// vault itself keeps working.
+#[test]
+fn wiped_handles_refuse_every_call() {
+    let (_, v, decoy, _) = setup();
+    let s = v.unlock(b"1379".to_vec()).unwrap();
+    s.wipe();
+    s.wipe();
+    assert!(matches!(s.profile(), Err(DuressError::Wiped)));
+    assert!(matches!(s.storage_key(), Err(DuressError::Wiped)));
+    assert!(matches!(s.blob_key(), Err(DuressError::Wiped)));
+    assert!(matches!(s.blob_name("wallet.db".into()), Err(DuressError::Wiped)));
+    assert!(matches!(s.save(prof("x")), Err(DuressError::Wiped)));
+    assert!(matches!(s.set_settings(vec![]), Err(DuressError::Wiped)));
+    assert_eq!(secret(&v, b"1379").unwrap(), b"decoy", "closing changes nothing in the file");
+
+    let admin = v.open_admin(b"482915".to_vec()).unwrap();
+    admin.wipe();
+    assert!(matches!(admin.profile(), Err(DuressError::Wiped)));
+    assert!(matches!(admin.profiles(), Err(DuressError::Wiped)));
+    assert!(matches!(admin.read_decoy(decoy), Err(DuressError::Wiped)));
+    assert!(matches!(admin.remove(decoy), Err(DuressError::Wiped)));
+    assert!(matches!(admin.add_decoy(b"5555".to_vec(), prof("x")), Err(DuressError::Wiped)));
+    assert!(matches!(admin.set_max_attempts(3), Err(DuressError::Wiped)));
+    assert!(!DuressError::Wiped.to_string().is_empty());
+    assert_eq!(secret(&v, b"1379").unwrap(), b"decoy");
+}
+
+#[test]
+fn mnemonic_bytes_match_the_string_and_heap_wiping_is_reported() {
+    let seed = vec![0x42; 64];
+    for words in [12, 18, 24] {
+        let s = bip85_mnemonic_from_seed(seed.clone(), words, 1).unwrap();
+        assert_eq!(bip85_mnemonic_bytes_from_seed(seed.clone(), words, 1).unwrap(), s.as_bytes());
+    }
+    assert!(matches!(bip85_mnemonic_bytes_from_seed(seed, 13, 0), Err(DuressError::InvalidArgument { .. })));
+    assert_eq!(heap_wiping_enabled(), cfg!(feature = "wipe-alloc"));
 }
 
 #[test]

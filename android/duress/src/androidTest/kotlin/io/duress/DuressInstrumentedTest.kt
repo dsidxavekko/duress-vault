@@ -24,7 +24,10 @@ import uniffi.duress_ffi.ProfileKind
 import uniffi.duress_ffi.Vault
 import uniffi.duress_ffi.VaultConfig
 import uniffi.duress_ffi.VaultStorage
+import uniffi.duress_ffi.bip85MnemonicBytesFromSeed
+import uniffi.duress_ffi.bip85MnemonicFromSeed
 import uniffi.duress_ffi.coldcardDecoyIndex
+import uniffi.duress_ffi.heapWipingEnabled
 import uniffi.duress_ffi.vaultFileLen
 
 /** Runs on a device or emulator: the real Android build of duress-ffi through the Kotlin bindings. */
@@ -70,6 +73,20 @@ class DuressInstrumentedTest {
             return
         }
         throw AssertionError("expected ${T::class.simpleName}")
+    }
+
+    @Test
+    fun wipeClearsTheHandle() {
+        val session = vault.unlock(b("1379"))
+        session.wipe()
+        assertThrows<DuressException.Wiped> { session.profile() }
+        val admin = vault.openAdmin(b("482915"))
+        admin.wipe()
+        assertThrows<DuressException.Wiped> { admin.profiles() }
+        assertEquals("decoy", secretOf("1379"))
+        val seed = ByteArray(64) { 0x42 }
+        assertTrue(bip85MnemonicBytesFromSeed(seed, 12u, 1u).contentEquals(bip85MnemonicFromSeed(seed, 12u, 1u).toByteArray()))
+        assertTrue(heapWipingEnabled())
     }
 
     @Test

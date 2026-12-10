@@ -55,6 +55,22 @@ final class DuressTests: XCTestCase {
         XCTAssertEqual(UInt64(st.data!.count), vaultFileLen())
     }
 
+    func testWipeClearsTheHandle() throws {
+        let session = try vault.unlock(pin: b("1379"))
+        session.wipe()
+        XCTAssertThrowsError(try session.profile()) { error in
+            guard case DuressError.Wiped = error else { return XCTFail("expected Wiped, got \(error)") }
+        }
+        let admin = try vault.openAdmin(pin: b("482915"))
+        admin.wipe()
+        XCTAssertThrowsError(try admin.profiles())
+        XCTAssertEqual(try secretOf("1379"), "decoy")
+        let seed = Data(repeating: 0x42, count: 64)
+        XCTAssertEqual(try bip85MnemonicBytesFromSeed(seed: seed, words: 12, index: 1),
+                       Data(try bip85MnemonicFromSeed(seed: seed, words: 12, index: 1).utf8))
+        XCTAssertTrue(heapWipingEnabled())
+    }
+
     func testDecoysNeedADeviceSecretUnlessAllowed() throws {
         let strict = try Vault.withStorage(storage: MemStorage(), config: VaultConfig(deviceSecret: nil, minUnlockMs: 0))
         let admin = try strict.create(config: fast, primaryPin: b("482915"), profile: prof("real"))

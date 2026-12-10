@@ -114,8 +114,12 @@ Future<void> _setup(String path, Map<String, String> v) => _withSecret(
         primaryPin: realPin,
         profile: real,
       );
-      final decoy = admin.addDecoy(pin: decoyPin, profile: fake);
-      admin.addPanic(pin: panicPin, opens: decoy, alsoWipe: []);
+      try {
+        final decoy = admin.addDecoy(pin: decoyPin, profile: fake);
+        admin.addPanic(pin: panicPin, opens: decoy, alsoWipe: []);
+      } finally {
+        admin.wipe(); // wipe the real profile and the directory on the Rust side now, not at finalisation
+      }
     } finally {
       _wipe([
         secret,
@@ -142,10 +146,16 @@ Future<UnlockOutcome> _unlock(String path, String pin) => _withSecret(
   (secret) => Isolate.run(() {
     final pinBytes = _bytes(pin);
     try {
-      final p = Vault.withFile(
+      final session = Vault.withFile(
         path: path,
         config: VaultConfig(deviceSecret: secret),
-      ).unlock(pin: pinBytes).profile();
+      ).unlock(pin: pinBytes);
+      final Profile p;
+      try {
+        p = session.profile();
+      } finally {
+        session.wipe(); // the demo keeps only what it shows, so the session is not needed any longer
+      }
       try {
         final s = jsonDecode(utf8.decode(p.settings)) as Map<String, dynamic>;
         return UnlockOutcome(
