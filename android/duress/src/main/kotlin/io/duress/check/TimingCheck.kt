@@ -22,7 +22,7 @@ import kotlin.random.Random
  *     reset = { restoreTestVault(); showLockScreen() }, // the panic wipes: start every sample from the same state
  *     unlock = { pin -> enterPinAndWaitForResult(pin) },
  * )
- * Log.i("DuressCheck", report.toReportLine(device = "android", runId = runId))
+ * Log.i("DuressCheck", report.toReportLine(device = "android", runId = runId)) // test builds only: the line names PIN roles
  * assertTrue(report.format(), report.passed)
  * ```
  */

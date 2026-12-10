@@ -17,8 +17,8 @@ otherwise one slot at a time as each PIN is used ([SPEC §10.3](docs/SPEC.md#103
 
 ### Security
 
-- Every unlock attempt now writes the vault file exactly twice — the attempt counter, then the result — whatever
-  the outcome. Before, an ordinary wrong PIN and a malformed primary or decoy slot wrote once, while an auto-wipe,
+- Every unlock attempt on a vault file that loads now writes it exactly twice — the attempt counter, then the
+  result — whatever the outcome (an empty PIN is rejected, and an unreadable file reported, before any write). Before, an ordinary wrong PIN and a malformed primary or decoy slot wrote once, while an auto-wipe,
   a malformed panic slot and every successful unlock wrote twice, so anyone who could count writes or fsyncs learnt
   that an auto-wipe or another rare edge had happened. The Python reference follows the same rule
   ([SPEC §5](docs/SPEC.md) step 7). A wrong PIN costs one more file write; no action is needed from apps.

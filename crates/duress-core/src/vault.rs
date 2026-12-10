@@ -626,7 +626,8 @@ impl Admin {
         }
     }
 
-    /// Changes the auto-wipe threshold (`0` disables it).
+    /// Changes the auto-wipe threshold (`0` disables it). `1` wipes every slot on the first wrong PIN; offer at least
+    /// 3, and only after the user has confirmed a seed backup (SPEC §10.2).
     pub fn set_max_attempts(&mut self, max_attempts: u32) -> Result<()> {
         self.mutate(|file, _, _| {
             file.header.max_attempts = max_attempts;

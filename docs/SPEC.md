@@ -167,7 +167,15 @@ write.
 ## 7. Panic (R9)
 
 - Wiping = overwriting a slot with fresh random bytes of the same size, in the same atomic write that re-encrypts
-  the decoy. An interrupted wipe is impossible: there is either the old file or the new one.
+  the decoy (§5 step 7). That write cannot be half done: there is either the old file or the new one.
+- The attempt itself is two writes (§5): the counter first, then, after one Argon2id (≈ 0.2–0.4 s on phones), the
+  result. If the process dies in between (killed, power lost), the file keeps the counted attempt and the real
+  profile — the wipe never happened. This is deliberate: counting before the KDF means killing the app mid-attempt
+  never yields a free guess. Someone who wants to stop a panic this way cannot tell a panic PIN from a decoy or real
+  one, so they must kill every attempt, and then never see a wallet either; the next panic-PIN entry wipes.
+- Panic wipes the vault file's current version, nothing else: no copy of the file elsewhere (backup, snapshot), no
+  old version still on the storage medium (§9), and no session already open in the app — a `Session` opened before
+  the panic keeps its profile until the app closes it, which it must do when the wallet locks.
 - The real profile's `storage_key` disappears with its slot — SDK files encrypted under it become unreadable
   (crypto-shredding). The application MAY physically delete such files later, in the background, after showing the
   decoy (R11).
@@ -183,7 +191,26 @@ the same number of files for every profile and a random write order (R12).
 
 - An attacker running code in the application's context (A5) or holding `D` sees the counter and can compare
   snapshots.
-- Counter: `Primary` resets it to 0, a decoy does not. Only someone holding `D` can see this.
+- Counter: `Primary` resets it to 0, a decoy does not. With `D`, only someone holding `D` can see this. **Without
+  `D` everyone can:** the outer key is a public constant, so two copies of the file, taken before and after an
+  unlock, show the counter (reset → real PIN, unchanged → decoy or panic, +1 → wrong PIN) and which inner slots
+  changed (one re-sealed slot → an unlock; slots turned to fresh random bytes → a panic). §3's whitening hides none
+  of this from someone who has read this document. This is why the library refuses decoys and panic PINs without
+  `D` unless the application opts out (`allow_without_device_secret`, below).
+- **Without `D` a copied file falls to offline guessing.** Only Argon2id stands between a copy and the profiles, and
+  the counter, auto-wipe and minimum unlock time do not apply offline. An estimate from the default parameters
+  (64 MiB, t = 3; memory bandwidth of one current high-end GPU, not measured): somewhere between 100 and 5,000 guesses
+  per second, so a 6-digit PIN in minutes to a few hours and a 4-digit PIN in seconds.
+- **`D` is the single root of trust.** The outer key and the Argon2id secret both derive from it; there is no second
+  factor and no rotation in format v1. Whoever extracts `D` (or can make the hardware compute with it at will) is
+  back to the case without `D`. Keep it in non-exportable hardware storage, never in a backup, and treat its loss as
+  the loss of the vault's protection.
+- **Old versions of the file may survive on the medium.** Every write replaces the file by rename; the blocks of the
+  previous version are released, not overwritten, and flash storage keeps old pages until it erases them on its own
+  schedule. A forensic image of the raw storage taken after a panic may therefore still hold a pre-panic version,
+  which opens with the real PIN (and needs `D` like the current one). Panic is not secure erase; full-disk
+  encryption and the phone being off (INTEGRATION.md §7) are what protect against that. A format in which the file
+  is encrypted under a key kept outside it, so one key deletion shreds every version, is left to v2.
 - Without `D` the outer key is public, so anyone who can **write** the vault file can also change `failed_attempts`
   and `max_attempts`: reset the counter (auto-wipe never triggers) or set it near the limit (the next wrong PIN
   wipes the vault). Slots stay protected by the PIN. With `D` the header cannot be changed without `D`.
@@ -221,8 +248,9 @@ change. Slot kind `4` is reserved in case a wipe-only kind is needed in v2.
   enable it only after the seed backup is confirmed.
 - There is no time-based lockout in the library: a phone has no trusted clock (the time can be changed), and a
   stored "locked until…" state is one more visible trace.
-- Guessing PINs through the application is bounded by the cost of an attempt: ≥ 750 ms + Argon2id (≈ 4,800
-  attempts per hour on any phone). Therefore the application **MUST** require PINs of at least 6 digits (10⁶
+- Guessing PINs through an unmodified application, one attempt at a time, is bounded by the cost of an attempt:
+  ≥ 750 ms + Argon2id (≈ 4,800 attempts per hour on any phone). A modified app, or a copied file guessed offline,
+  is not bound by this (§9). Therefore the application **MUST** require PINs of at least 6 digits (10⁶
   combinations ≈ 200 hours of guessing); 4 digits (≈ 2 hours) are not enough. The application MAY add its own
   delays after failures.
 - Offline guessing of a copied file is blocked by the device secret `D` (R13), not by the counter.
@@ -244,7 +272,7 @@ change. Slot kind `4` is reserved in case a wipe-only kind is needed in v2.
 | Decision | Basis |
 | --- | --- |
 | 4 slots × 4096 bytes | 1 real + up to 3 decoys/panic (Coldcard offers 3 decoys); 3948 bytes fit any seed and settings |
-| Argon2id m = 64 MiB, t = 3, p = 1 by default | Measured: 161 ms (Pixel 10 Pro) — 369 ms (Redmi Note 11/12); 128 MiB takes ≈ 750 ms on budget phones, no headroom. Above the OWASP minimums for Argon2id |
+| Argon2id m = 64 MiB, t = 3, p = 1 by default | Measured: 161 ms (Pixel 10 Pro) — 369 ms (Redmi Note 11/12) for the library's whole `unlock` with in-memory storage, no device secret and no padding (file I/O and the device-secret HMAC come on top: FORENSICS.md §7); 128 MiB takes ≈ 750 ms on budget phones, no headroom. Above the OWASP minimums for Argon2id |
 | Minimum attempt time 750 ms | ≈ 2× the slowest 64 MiB measurement, so success, decoy, panic and failure take the same time |
 | The real PIN resets the counter, a decoy returns only its own attempt | Otherwise a known decoy PIN allows unlimited guessing |
 | Panic opens the same decoy as the duress PIN | The attacker sees the same result |

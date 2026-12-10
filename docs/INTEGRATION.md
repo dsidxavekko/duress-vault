@@ -212,7 +212,10 @@ profile is open (A5, out of scope).
   profile-dependent animations or network requests *before* the home screen is shown. Check it through the app's
   own unlock path with `package:duress/timing_check.dart` (`measureUnlockTiming`: Welch's t-test across real,
   duress, panic and wrong PINs, restoring a copy of the vault before every attempt); the demo's
-  `integration_test/unlock_timing_test.dart` shows how, timed from the tap on "Unlock" to the result on screen.
+  `integration_test/unlock_timing_test.dart` shows how, timed from the tap on "Unlock" to the result on screen. A
+  pass rules out large differences, not small ones: with the default 30 samples per outcome and timestamps that
+  move in screen frames (≈ 16 ms at 60 Hz), a difference of a few milliseconds can pass. Raise `samples` for a
+  stronger check (|t| grows with the square root of the sample count).
 - **"Vault unreadable" only after a fresh unlock.** `Corrupt` from `Session.save` or an `Admin` call can mean that
   the handle is stale (its slot changed through another handle: a PIN change, a removal, a panic), not that the file
   is damaged. Drop the handle and unlock again; offer restore or reset only when that fresh `unlock` returns
@@ -254,7 +257,9 @@ sets from the same IP — which links the decoy to the real wallet. Sync only th
 - Before setting up a panic PIN — a mandatory warning: panic **destroys** the real profile on the device; recovery
   is only possible from the seed backup.
 - A BIP-85 decoy (`bip85::derive_bip39`, Coldcard indexes) can be restored from the same backup, so the decoy needs
-  no separate backup.
+  no separate backup. The price: whoever later obtains the real seed can re-derive the decoy and prove it came from
+  the real wallet. Offer an independent decoy seed (with its own backup) to users for whom that matters, and say so
+  when offering BIP-85.
 - Auto-wipe after N failed attempts (`max_attempts`) is disabled by default; enable it only after confirming a
   backup exists.
 
