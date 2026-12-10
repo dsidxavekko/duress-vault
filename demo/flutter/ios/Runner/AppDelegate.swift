@@ -98,25 +98,35 @@ enum DeviceSecret {
     rawRepresentation: Data(repeating: 0x2a, count: 32)
   ).publicKey
 
+  /// Serialises first calls in this process: two of them must not both create a key (docs/INTEGRATION.md §1).
+  private static let lock = NSLock()
+
   static func get() throws -> Data {
+    lock.lock()
+    defer { lock.unlock() }
     if SecureEnclave.isAvailable {
-      let key: SecureEnclave.P256.KeyAgreement.PrivateKey
-      if let blob = try load(account: "se") {
-        key = try SecureEnclave.P256.KeyAgreement.PrivateKey(dataRepresentation: blob)
-      } else {
-        key = try SecureEnclave.P256.KeyAgreement.PrivateKey()
-        try save(key.dataRepresentation, account: "se")
-      }
+      let blob = try loadOrAdd(account: "se") { try SecureEnclave.P256.KeyAgreement.PrivateKey().dataRepresentation }
+      let key = try SecureEnclave.P256.KeyAgreement.PrivateKey(dataRepresentation: blob)
       let shared = try key.sharedSecretFromKeyAgreement(with: appPublicKey)
       return shared.hkdfDerivedSymmetricKey(using: SHA256.self, salt: Data(), sharedInfo: info, outputByteCount: 32)
         .withUnsafeBytes { Data($0) }
     }
-    if let existing = try load(account: "kc") { return existing }
-    var bytes = Data(count: 32)
-    let status = bytes.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, 32, $0.baseAddress!) }
-    guard status == errSecSuccess else { throw KeychainError(status: status) }
-    try save(bytes, account: "kc")
-    return bytes
+    return try loadOrAdd(account: "kc") {
+      var bytes = Data(count: 32)
+      let status = bytes.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, 32, $0.baseAddress!) }
+      guard status == errSecSuccess else { throw KeychainError(status: status) }
+      return bytes
+    }
+  }
+
+  /// The stored item, or a new one from `make` if there is none. If another process stored one first
+  /// (`errSecDuplicateItem`), that one is used and the new value is dropped: every caller ends up on the same key.
+  private static func loadOrAdd(account: String, make: () throws -> Data) throws -> Data {
+    if let existing = try load(account: account) { return existing }
+    let fresh = try make()
+    if try add(fresh, account: account) { return fresh }
+    guard let existing = try load(account: account) else { throw KeychainError(status: errSecItemNotFound) }
+    return existing
   }
 
   struct KeychainError: Error { let status: OSStatus }
@@ -135,11 +145,14 @@ enum DeviceSecret {
     return out as? Data
   }
 
-  private static func save(_ data: Data, account: String) throws {
+  /// Adds the item; `false` if one already exists (never overwrites it).
+  private static func add(_ data: Data, account: String) throws -> Bool {
     var q = query(account)
     q[kSecValueData as String] = data
     q[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
     let status = SecItemAdd(q as CFDictionary, nil)
+    if status == errSecDuplicateItem { return false }
     guard status == errSecSuccess else { throw KeychainError(status: status) }
+    return true
   }
 }

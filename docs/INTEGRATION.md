@@ -31,23 +31,36 @@ secret must be 32 bytes, stable across launches and unavailable outside the devi
 **Android.** An HMAC key in the Android Keystore (StrongBox when available); the secret is an HMAC of a fixed label:
 
 ```kotlin
-val alias = "c7"  // neutral name: no "duress"/"decoy"
-val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-if (!ks.containsAlias(alias)) {
-    fun spec(strongBox: Boolean) = KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN)
-        .setKeySize(256)
-        .apply { if (strongBox && Build.VERSION.SDK_INT >= 28) setIsStrongBoxBacked(true) }
-        .build()   // no setUserAuthenticationRequired: see below
-    val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_HMAC_SHA256, "AndroidKeyStore")
-    try {
-        gen.init(spec(strongBox = true)); gen.generateKey()
-    } catch (e: ProviderException) {   // StrongBoxUnavailableException, or a StrongBox without HMAC-SHA256
-        gen.init(spec(strongBox = false)); gen.generateKey()
+object DeviceSecret {
+    private const val ALIAS = "c7"  // neutral name: no "duress"/"decoy"
+
+    // @Synchronized: generating under an alias that already exists REPLACES the key. Two first calls at once
+    // (background threads, several isolates) would each generate, and a vault created in between would be sealed
+    // to a key that no longer exists — every PIN would then return Corrupt.
+    @Synchronized
+    fun get(): ByteArray {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        if (!ks.containsAlias(ALIAS)) {
+            fun spec(strongBox: Boolean) = KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_SIGN)
+                .setKeySize(256)
+                .apply { if (strongBox && Build.VERSION.SDK_INT >= 28) setIsStrongBoxBacked(true) }
+                .build()   // no setUserAuthenticationRequired: see below
+            val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_HMAC_SHA256, "AndroidKeyStore")
+            try {
+                gen.init(spec(strongBox = true)); gen.generateKey()
+            } catch (e: ProviderException) {   // StrongBoxUnavailableException, or a StrongBox without HMAC-SHA256
+                gen.init(spec(strongBox = false)); gen.generateKey()
+            }
+        }
+        // The HMAC comes from the key that is in the Keystore now, after any generation.
+        val mac = Mac.getInstance("HmacSHA256").apply { init(ks.getKey(ALIAS, null)) }
+        return mac.doFinal("duress/v1/device-secret".toByteArray())  // 32 bytes
     }
 }
-val mac = Mac.getInstance("HmacSHA256").apply { init(ks.getKey(alias, null)) }
-val deviceSecret = mac.doFinal("duress/v1/device-secret".toByteArray())  // 32 bytes
 ```
+
+`@Synchronized` covers every thread of the process. If the app runs code in several processes (`android:process`),
+fetch the device secret in one of them only.
 
 Losing this key loses **every** profile at once: `load` returns `Corrupt` for every PIN (documented, not silent,
 but the user must restore from the seed backup). So:
@@ -71,6 +84,11 @@ let deviceSecret = shared.hkdfDerivedSymmetricKey(
 
 A simpler and weaker option is 32 random bytes in the Keychain with `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`
 (not included in backups and not moved to another device).
+
+Create either item once, under a lock (`NSLock`), and never overwrite it: if `SecItemAdd` returns
+`errSecDuplicateItem`, another caller stored one first, so load and use that one and drop the new key or bytes.
+Otherwise two first calls at once can end up with different secrets. The demo's `DeviceSecret` in
+`demo/flutter/ios/Runner/AppDelegate.swift` does both.
 
 The device secret is **the same for all profiles** and does not depend on the PIN — its existence says nothing about
 decoys.

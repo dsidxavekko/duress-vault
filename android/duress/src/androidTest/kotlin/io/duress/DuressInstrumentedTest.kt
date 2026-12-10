@@ -6,6 +6,9 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import java.security.KeyStore
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import javax.crypto.KeyGenerator
 import javax.crypto.Mac
 import org.junit.Assert.assertEquals
@@ -91,20 +94,30 @@ class DuressInstrumentedTest {
         assertEquals(setOf(ProfileKind.DECOY, ProfileKind.PANIC), kinds)
     }
 
+    /** The device-secret recipe from docs/INTEGRATION.md §1 (without the StrongBox fallback), on its own alias. */
+    private object TestDeviceSecret {
+        const val ALIAS = "c7-test"
+
+        @Synchronized
+        fun get(): ByteArray {
+            val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            if (!ks.containsAlias(ALIAS)) {
+                KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_HMAC_SHA256, "AndroidKeyStore").apply {
+                    init(KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_SIGN).setKeySize(256).build())
+                }.generateKey()
+            }
+            return Mac.getInstance("HmacSHA256").apply { init(ks.getKey(ALIAS, null)) }
+                .doFinal("duress/v1/device-secret".toByteArray())
+        }
+
+        fun delete() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(ALIAS)
+    }
+
     /** The device-secret recipe from docs/INTEGRATION.md, checked on a real Android Keystore. */
     @Test
     fun keystoreDeviceSecretBindsTheFile() {
         val ctx = InstrumentationRegistry.getInstrumentation().targetContext
-        val alias = "c7-test"
-        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        if (!ks.containsAlias(alias)) {
-            KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_HMAC_SHA256, "AndroidKeyStore").apply {
-                init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN).build())
-            }.generateKey()
-        }
-        fun deviceSecret(): ByteArray =
-            Mac.getInstance("HmacSHA256").apply { init(ks.getKey(alias, null)) }
-                .doFinal("duress/v1/device-secret".toByteArray())
+        fun deviceSecret() = TestDeviceSecret.get()
 
         val secret = deviceSecret()
         assertEquals(32, secret.size)
@@ -118,7 +131,30 @@ class DuressInstrumentedTest {
         assertThrows<DuressException.Corrupt> { Vault.withFile(file.path, noDelay).unlock(b("2580")) }
 
         file.delete()
-        ks.deleteEntry(alias)
+        TestDeviceSecret.delete()
+    }
+
+    /**
+     * Many first calls at once (threads, isolates) must agree on one key. Without the recipe's synchronisation each
+     * caller can generate, and the Keystore replaces the key under the same alias: a vault sealed in between would
+     * become unreadable.
+     */
+    @Test
+    fun concurrentFirstDeviceSecretCallsAgree() {
+        TestDeviceSecret.delete()
+        val threads = 8
+        val start = CountDownLatch(1)
+        val pool = Executors.newFixedThreadPool(threads)
+        try {
+            val results = (1..threads).map { pool.submit<ByteArray> { start.await(); TestDeviceSecret.get() } }
+            start.countDown()
+            val secrets = results.map { it.get(60, TimeUnit.SECONDS) }
+            val after = TestDeviceSecret.get()
+            for (s in secrets) assertTrue("every caller must get the surviving key's secret", s.contentEquals(after))
+        } finally {
+            pool.shutdownNow()
+            TestDeviceSecret.delete()
+        }
     }
 
     /** Real Argon2id cost on this device with the default parameters (64 MiB, t=3). */
