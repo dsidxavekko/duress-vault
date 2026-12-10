@@ -588,6 +588,53 @@ struct LockView: View {
         self.assertEqual(rules(scan(app)), [])
 
 
+class Guardrails(unittest.TestCase):
+    """Settings the library accepts but that weaken it: minUnlockMs, KdfConfig, app-implemented storage."""
+
+    def findings(self, rel, code):
+        app = good_app()
+        app[rel] = code
+        return [(f.rule, f.severity, f.line) for f in scan(app) if f.path.endswith(os.path.basename(rel))]
+
+    def test_dart(self):
+        got = self.findings("lib/cfg.dart", """\
+final a = VaultConfig(deviceSecret: s, minUnlockMs: 0);
+final b = VaultConfig(deviceSecret: s, minUnlockMs: 300);
+final c = VaultConfig(deviceSecret: s, minUnlockMs: 1_000);
+final d = VaultConfig(deviceSecret: s, minUnlockMs: slowest + 200);
+final e = KdfConfig(mCostKib: 8, tCost: 1, pCost: 1);
+final f = KdfConfig(mCostKib: 65536, tCost: 3, pCost: 1);
+final g = Vault.withStorage(storage: MyStorage(), config: VaultConfig(deviceSecret: s));
+""")
+        self.assertEqual(sorted(got), [
+            ("app-storage", "warning", 7),
+            ("unlock-padding", "error", 1),
+            ("unlock-padding", "warning", 2),
+            ("weak-kdf", "warning", 5),
+        ])
+
+    def test_kotlin_and_swift(self):
+        kt = self.findings("android/app/src/main/kotlin/w/Cfg.kt", """\
+val a = VaultConfig(deviceSecret = s, minUnlockMs = 0uL)
+val b = KdfConfig(mCostKib = 131072u, tCost = 2u, pCost = 1u)
+val c = Vault.withStorage(MyStorage(), VaultConfig(deviceSecret = s, minUnlockMs = 750uL))
+""")
+        self.assertEqual(sorted(kt), [("app-storage", "warning", 3), ("unlock-padding", "error", 1),
+                                      ("weak-kdf", "warning", 2)])
+        sw = self.findings("ios/Runner/Cfg.swift", """\
+let a = VaultConfig(deviceSecret: s, minUnlockMs: 100)
+let b = KdfConfig(mCostKib: 1024, tCost: 3, pCost: 1)
+""")
+        self.assertEqual(sorted(sw), [("unlock-padding", "warning", 1), ("weak-kdf", "warning", 2)])
+
+    def test_test_directories_are_skipped(self):
+        # Low KDF settings and no padding are normal in tests, which the scan skips by default.
+        app = good_app()
+        app["test/vault_test.dart"] = "final k = KdfConfig(mCostKib: 8, tCost: 1, pCost: 1);\n"
+        self.assertEqual(rules(scan(app)), [])
+        self.assertEqual(rules(scan(app, include_tests=True)), [("weak-kdf", "vault_test.dart", 1)])
+
+
 class Cli(unittest.TestCase):
     def run_cli(self, files, *args):
         with tempfile.TemporaryDirectory() as d:

@@ -59,6 +59,13 @@ otherwise one slot at a time as each PIN is used ([SPEC §10.3](docs/SPEC.md#103
   decoy key, so entering it later wiped the real profile and then failed with `Corrupt` instead of opening the
   decoy. Nothing is written on refusal; remove the damaged panic PIN (`profiles()` lists it without `opens`) and
   retry.
+- `duress-check` has three new rules: `unlock-padding` (`minUnlockMs: 0` is an error, a literal below 750 ms a
+  warning), `weak-kdf` (a `KdfConfig` literal below 64 MiB or 3 passes, warning) and `app-storage`
+  (`Vault.withStorage`, warning: atomic replace, no rollback and one process are then the app's job). A wallet
+  that sets these on purpose can silence the line with `// duress-check: ignore[rule]`.
+- Documentation: PIN length, KDF strength and `minUnlockMs` are the wallet's to choose and enforce; the library
+  accepts any value its bounds allow (`docs/API.md`, `docs/INTEGRATION.md` §3). `docs/API.md` also lists the new KDF
+  bounds.
 - Documentation: `Corrupt` from `Session.save` or an `Admin` call can mean a stale handle rather than a damaged
   file. Offer restore or reset only when a fresh `unlock` returns `Corrupt` (`docs/API.md`, `docs/INTEGRATION.md`
   §3).

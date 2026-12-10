@@ -167,6 +167,9 @@ profile is open (A5, out of scope).
     Apple does not document whether the system keyboard learns from such fields.
 - **PINs of at least 6 digits** for every profile (real, decoy, panic). An attempt costs ≥ 750 ms + Argon2id, so 6
   digits mean ≈ 200 hours of guessing through the app, while 4 digits mean only ≈ 2 hours (`docs/SPEC.md` §10.2).
+  The library does not enforce this (it accepts any non-empty PIN): check the length in the app before `create`,
+  `addDecoy`, `addPanic` and every PIN change. Likewise keep `KdfConfig` and `minUnlockMs` at their defaults unless
+  you measured (`docs/API.md`, "What the library leaves to the app").
 - **Manual PIN confirmation** (an "OK" button), no automatic check on the N-th digit — otherwise PIN length reveals
   the profile.
 - **The same unlock time.** The library already equalises timing (`min_unlock_duration`); do not add
