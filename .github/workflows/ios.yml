@@ -92,3 +92,9 @@ jobs:
             echo "::warning::demo e2e attempt $attempt failed"
           done
           exit 1
+      # The demo's native tests: the device-secret recipe (stable value, concurrent first calls agree). Hosted in the
+      # demo app for its Keychain entitlements; the Xcode project is ready after the demo build above.
+      - name: Demo native tests
+        if: inputs.demo
+        working-directory: demo/flutter/ios
+        run: xcodebuild test -workspace Runner.xcworkspace -scheme Runner -destination "id=$SIMULATOR" -only-testing:RunnerTests

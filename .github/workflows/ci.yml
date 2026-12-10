@@ -51,6 +51,10 @@ jobs:
       - run: cargo test --locked --workspace --features duress-core/insecure-test-rng
       # The documented build, without the deterministic test RNG.
       - run: cargo test --locked -p duress-core
+      # API docs build without warnings (broken or private intra-doc links).
+      - run: cargo doc --locked --workspace --no-deps
+        env:
+          RUSTDOCFLAGS: -D warnings
       # Every cargo command above runs with --locked; this also catches anything that rewrote the lockfile.
       - name: Cargo.lock unchanged
         run: git diff --exit-code Cargo.lock

@@ -67,7 +67,8 @@ otherwise one slot at a time as each PIN is used ([SPEC §10.3](docs/SPEC.md#103
   calls. Android: `DeviceSecret.get` is `@Synchronized` — generating under an existing alias replaces the Keystore
   key, so two first calls at once could leave a vault sealed to a key that no longer exists (every PIN `Corrupt`).
   iOS: creation under an `NSLock`, and `errSecDuplicateItem` from `SecItemAdd` loads the stored item instead of
-  failing. New instrumented test `concurrentFirstDeviceSecretCallsAgree` (fails without the synchronisation).
+  failing. New instrumented test `concurrentFirstDeviceSecretCallsAgree` and demo iOS test
+  `DeviceSecretTests.concurrentFirstCallsAgree` (both fail without the synchronisation).
 - The demo no longer keeps the device secret in widget state: each vault operation fetches its own copy, and both
   isolates wipe theirs when done. `deviceSecret()` now returns a copy, because the bytes a platform channel delivers
   can be read-only.
