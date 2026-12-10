@@ -143,19 +143,19 @@ file, the FFI layer 95 %, the build-time Dart generator 74 %). Notable changes g
 
 | Suite | What it checks | Count |
 | --- | --- | --- |
-| `crates/duress-core/tests/vault.rs` | Vault behaviour: PINs, panic, counter, tampering, timing, sizes | 26 |
+| `crates/duress-core/tests/vault.rs` | Vault behaviour: PINs, panic, counter, tampering, timing, sizes; every outcome writes the file exactly twice (wrong PIN, auto-wipe, malformed slots and a broken panic decoy included); a decoy re-sealed as primary with a forged directory gets no management; a panic slot naming itself fails safe; damaged decoys are listed, unreadable and removable; `FileStorage` reads an oversized file only up to the vault size and never reuses or follows a planted `.tmp` or `.lock` (the forged-directory and file-storage tests fail without their fixes). 5 of them need `insecure-test-rng` | 33–38 |
 | `crates/duress-core/tests/attempt_counter.rs` | The attempt counter set directly in the file: a decoy or panic unlock returns only its own attempt; a saturated counter (2³²−1) is never lowered by a wrong, decoy or panic PIN; the primary PIN resets it (fails without the fix) | 3 |
-| `crates/duress-core/tests/timing.rs` | Unlock time does not reveal the outcome: timed unlocks per outcome on fresh vaults (60 with padding, 200 without), Welch's t between every pair below 4.5 with padding; without padding the test must see the wrong-PIN difference (one file write instead of two; 200 samples because 60 once reached only |t| = 4.14 on a CI runner). The slowest 10 % of each pair is cropped first, as in dudect, so stalls on shared CI runners do not hide a constant leak (checked on synthetic data). The two measurements are ignored by default; CI runs them | 3 |
-| `crates/duress-core/tests/locking.rs` | Cross-process lock: two vaults on one file count every attempt; another process is blocked; the lock file is neutral (both lock tests fail with the lock removed) | 3 |
-| `tests/python/test_duress_check.py` | Integration checker: a clean app passes; planted leaks in Dart, Kotlin (also Jetpack Compose fields), Swift (also SwiftUI fields), manifests and layouts are reported by the right rule at the right line; comments, strings and escapes; ignores; CLI and JSON; device reports joined with the scan (missing parts with and without `--all`, failing runs, reports that claim a pass they do not have, warnings with `--strict`, timing outcomes required with `--all`, empty `--run-id`, unreadable or malformed lines, NaN/Infinity); a long qualifier chain scans in linear time (no regex backtracking). Checked with mutants (each planted checker bug fails a test) | 50 |
+| `crates/duress-core/tests/timing.rs` | Unlock time does not reveal the outcome: timed unlocks per outcome on fresh vaults (60 with padding, 200 without), Welch's t between every pair below 4.5 with padding. Every outcome writes the file twice, so the control run without padding injects one extra write into wrong-PIN unlocks and must see that difference (the size of leak the test has to catch; 200 samples because 60 once reached only |t| = 4.14 on a CI runner). The slowest 10 % of each pair is cropped first, as in dudect, so stalls on shared CI runners do not hide a constant leak (checked on synthetic data). The two measurements are ignored by default; CI runs them | 3 |
+| `crates/duress-core/tests/locking.rs` | Locking: two vaults on one file, on one `MemoryStorage` and on a custom storage with an `InProcessLock` count every attempt; another process is blocked by the file lock; the in-process lock is exclusive and released on drop, also on a panic; the lock file is neutral (the lock tests fail with the lock removed) | 6 |
+| `tests/python/test_duress_check.py` | Integration checker: a clean app passes; planted leaks in Dart, Kotlin (also Jetpack Compose fields), Swift (also SwiftUI fields), manifests and layouts are reported by the right rule at the right line; comments, strings and escapes; ignores; CLI and JSON; device reports joined with the scan (missing parts with and without `--all`, failing runs, reports that claim a pass they do not have, warnings with `--strict`, timing outcomes required with `--all`, empty `--run-id`, unreadable or malformed lines, NaN/Infinity); a long qualifier chain scans in linear time (no regex backtracking). Checked with mutants (each planted checker bug fails a test). Guardrails: `minUnlockMs` 0 or below 750, a `KdfConfig` below the defaults and `Vault.withStorage` are reported in Dart, Kotlin and Swift, not in test directories | 53 |
 | `crates/duress-core/tests/model.rs` | 256 random sequences of up to 40 actions against a reference model | 1 (property) |
-| `crates/duress-core/src/format.rs` | Slot and header parsing on random and corrupted data | 5 |
-| `crates/duress-core/tests/vectors.rs` | Test vectors; with `insecure-test-rng`, byte-for-byte regeneration | 1–2 |
+| `crates/duress-core/src/format.rs`, `src/vault.rs` | Slot and header parsing on random and corrupted data; only canonical slots decode (zero padding, no duplicate indices); a planted header above the KDF bounds is `Corrupt` before any Argon2id work and `create` refuses one | 9 |
+| `crates/duress-core/tests/vectors.rs` | Test vectors; with `insecure-test-rng`, byte-for-byte regeneration, a malformed panic slot wipes in the one final write, a damaged panic slot blocks only a decoy's PIN change | 1–5 |
 | `crates/duress-core/tests/bip85.rs` | Official BIP-85 test vectors, Coldcard indexes | 4 |
-| `crates/duress-ffi/tests/ffi.rs` | The FFI layer from Rust: every exported method, argument conversion (profile ids above one byte are unknown, not truncated; a device secret must be 32 bytes) and the mapping of every core and storage error | 7 |
+| `crates/duress-ffi/tests/ffi.rs` | The FFI layer from Rust: every exported method, argument conversion (profile ids above one byte are unknown, not truncated; a device secret must be 32 bytes) and the mapping of every core and storage error; separate `withStorage` vaults on one storage count every attempt (fails without the process-wide lock) | 8 |
 | `tests/python/test_bindings.py` | Python bindings | 7 |
 | `tests/python/test_interop.py` | Files between the Python reference and Rust, both ways; the attempt counter saturates at 2³²−1 on both sides, and a decoy or panic unlock does not lower a saturated counter | 4 |
-| `reference/python/check_vectors.py` | Independent reader against the test vectors + RFC vectors for the primitives | 4 vectors |
+| `reference/python/check_vectors.py` | Independent reader against the test vectors + RFC vectors for the primitives | 6 vectors |
 | `dart/duress/test/duress_test.dart` | Dart bindings, including storage implemented in Dart | 8 |
 | `dart/duress/test/bindings_patches_test.dart` | The `duress-dart-gen` patches in the generated code: the contract check runs before the first native call (also in a fresh isolate without the app calling it) and is memoized; diagnostic messages interpolate their values; `String` arguments round-trip and their UTF-8 copies are zeroed | 8 |
 | `android/duress/src/test/kotlin/io/duress/check/CheckTest.kt` | Kotlin PIN scenario and timing check on the JVM (`:duress:testDebugUnitTest`), the same cases as the Dart tests, `ignoreStateKeys` included | 13 |
@@ -165,15 +165,20 @@ file, the FFI layer 95 %, the build-time Dart generator 74 %). Notable changes g
 | `demo/flutter/integration_test/unlock_timing_test.dart` | App-level timing through the demo's UI: 30 attempts per outcome, every pair below 4.5 (Android and iOS) | 1 |
 | `demo/flutter/integration_test/duress_flow_test.dart` | End to end through the UI: setup (a 4-digit PIN refused), the PIN scenario (15 checks), no access without the device secret (Android and iOS); on iOS the vault directory is still excluded from backup after all the writes | 1 |
 | `fuzz/fuzz_targets/` | libFuzzer on nightly: `decode_slot`, `parse_inner` (no panics, round-trips), `vault_ops` (crafted files + action sequences: no panics, fixed file size, profile ids in range) | 3 targets |
-| `android/duress/src/androidTest/.../DuressInstrumentedTest.kt` | Android build via Kotlin: PINs, panic, management, Keystore device secret, Argon2id timing and benchmark | 7 |
+| `android/duress/src/androidTest/.../DuressInstrumentedTest.kt` | Android build via Kotlin: PINs, panic, management, Keystore device secret (also 8 concurrent first calls agreeing on one key: without `@Synchronized` the Keystore replaces the key mid-use and the test fails with `KeyPermanentlyInvalidatedException`), Argon2id timing and benchmark | 8 |
 
 App-level timing (demo, 30 attempts per outcome, default 750 ms padding and 64 MiB Argon2id): Android emulator medians
-798.4–799.4 ms, largest |t| = 1.46; iOS simulator 776.7–781.1 ms, largest |t| = 2.76. With a planted 25 ms delay
+798.4–799.4 ms, largest |t| = 1.46; iOS simulator 776.7–781.1 ms, largest |t| = 2.76. Again on 2026-12-10, after the
+demo started fetching the device secret for every unlock (emulator AVD `duress_test`, Android 16, build
+`BE2A.250530.026.D1`): medians 800.0–800.9 ms, largest |t| = 1.23. With a planted 25 ms delay
 before "Wrong PIN" is shown, the Android run fails with |t| = 15.5–17.4 against every other outcome.
 
 Library timing (local run, macOS, 120 ms padding): medians 123.5–124.4 ms for all four outcomes, largest |t| = 1.14.
-Without padding: real/duress/panic ≈ 18.0 ms, wrong PIN 10.5 ms, |t| ≈ 24. With padding skipped only for a wrong PIN
-(planted bug) the test fails with |t| = 251.
+Until 2026-12-09, without padding: real/duress/panic ≈ 18.0 ms, wrong PIN 10.5 ms (one file write less), |t| ≈ 24.
+With padding skipped only for a wrong PIN (planted bug) the test fails with |t| = 251. Since every outcome writes
+twice (2026-12-09, local run, macOS): with padding, medians 123.7–124.1 ms, largest |t| = 1.59; without padding all
+four outcomes ≈ 19 ms with no pair above |t| = 3; the control run with one write injected into wrong-PIN unlocks sees
+26.1 ms against ≈ 19 ms, |t| = 36.6–39.1.
 
 The model test was checked with "mutants": deliberately introduced bugs (panic does not wipe; stale wipe targets)
 are caught. So was `vault_ops`: a planted bug in the panic unlock path is found, and so is one in `Admin::remove`
@@ -415,6 +420,37 @@ was skipped on that phone.
     button disabled; both now show the error and allow a retry.
   - Two Python tests left files open (`ResourceWarning`).
 
+- **Independent review (2026-12-09)**, 12 findings and 3 bugs, all confirmed in the code and fixed in #15–#20
+  (details in [CHANGELOG.md](../CHANGELOG.md), "Unreleased"). Each fix has a regression test that fails without it.
+  - *Write count told rare outcomes apart* (#15): a wrong PIN and a malformed primary or decoy slot wrote the file
+    once, an auto-wipe, a malformed panic and every success twice. Every attempt now writes exactly twice.
+  - *KDF bounds still allowed 1 GiB × 64 passes* (#15), against SPEC §4's own promise: a planted no-device-secret
+    file made every attempt minutes long or an out-of-memory kill. Bounds are now 256 MiB, 8 passes, 4 lanes.
+  - *Slot kind is stored in the slot* (#15): without a device secret, a decoy PIN holder who could replace the file
+    could re-seal the decoy as a primary whose directory pointed at the real profile, and remove it through
+    management. The directory is now checked against the file; what cannot be checked without a device secret is in
+    SPEC §9 and SECURITY.md.
+  - *`FileStorage` file handling* (#16): the whole file was read before the size check; a planted `.tmp` passed on
+    its permissions or redirected the write through a symlink; a symlinked `.lock` was followed.
+  - *A decoy PIN change skipped a damaged panic slot* (#16), leaving a panic PIN that wiped and then failed instead
+    of opening the decoy. Now `InUse` until that slot is removed.
+  - *Non-canonical slots* (#17): non-zero padding survived every unlock, duplicate indices and a panic naming itself
+    as its decoy were accepted. Now `Corrupt` (a malformed panic still fails safe); new test vector
+    `06-dirty-padding`.
+  - *Only `FileStorage` locked* (#18): two `Vault`s on one `MemoryStorage` or one `withStorage` storage (for example
+    one per isolate) could lose counted attempts. New `InProcessLock`; all `withStorage` vaults share one lock.
+  - *Guardrails* (#19): `duress-check` rules `unlock-padding`, `weak-kdf`, `app-storage`; documentation that PIN
+    length, KDF strength and `minUnlockMs` are the wallet's to enforce; API.md listed stale KDF bounds.
+  - *Device-secret recipes raced* (#20): concurrent first calls could each generate a Keystore key, replacing the
+    one a vault was sealed to. The Android recipe is `@Synchronized`; the iOS demo locks and reuses an item another
+    caller stored first.
+  - *Demo secret hygiene* (#20): the device secret is fetched per operation and wiped in both isolates. Found while
+    fixing it on the emulator: the bytes a Flutter platform channel delivers are read-only, so the old demo could
+    never wipe its copy, and wiping it directly threw at start-up. `deviceSecret()` now returns a copy.
+  - Also documented: `Corrupt` from a stale `Session`/`Admin` handle must not lead to a reset (#18), how
+    `profiles()` lists a damaged decoy (#17), and what the BIP-85 helper still cannot wipe (#20; the intermediate
+    `Mnemonic` now wipes itself).
+
 ## Known limitations
 
 - iPhone is not tested; iOS only on the simulator (iOS 27.2, locally and in CI).
@@ -423,8 +459,13 @@ was skipped on that phone.
   available); the iOS variant without a Secure Enclave (Keychain) was not tested on a device.
 - Byte arrays the app receives from the bindings are its own copies and are not zeroised by the library (the Rust
   side zeroes its own copies); INTEGRATION.md §2 shows how apps wipe them.
-- Cross-process locking covers `FileStorage` only (lock file `<name>.lock`); storage provided by the app
-  (`VaultStorage` in the bindings) must serialise writers itself.
+- Cross-process locking covers `FileStorage` only (lock file `<name>.lock`). `MemoryStorage` and storage provided
+  by the app (`VaultStorage` in the bindings) are serialised within the process; across processes the app must
+  serialise writers itself.
+- Without a device secret the library cannot authenticate slot kinds against someone who can replace the file and
+  knows one PIN (SPEC §9). Wallets should always pass a device secret.
+- The iOS device-secret changes (lock, `errSecDuplicateItem`) were only syntax-checked locally; the iOS simulator
+  jobs in CI build and run the demo.
 - uniffi-dart is marked "experimental".
 - The PIN scenario's state snapshot must leave out files the system writes on its own schedule (AndroidX
   ProfileInstaller's `files/profileInstalled` appears a few seconds after the first launch and failed the first
