@@ -199,3 +199,27 @@ fn bip85_helpers() {
     assert!(coldcard_decoy_index(12, 1).is_ok());
     assert!(matches!(coldcard_decoy_index(12, 0), Err(DuressError::InvalidArgument { .. })));
 }
+
+/// Separate `withStorage` vaults on one foreign storage (several `Vault` objects, threads or isolates) are
+/// serialised inside the library, so no counted failed attempt is lost and auto-wipe fires on time.
+#[test]
+fn with_storage_vaults_count_every_attempt() {
+    const THREADS: usize = 4;
+    const PER_THREAD: usize = 6;
+    let st = Arc::new(MemStorage::default());
+    let create = CreateConfig { max_attempts: (THREADS * PER_THREAD) as u32, ..FAST() };
+    Vault::with_storage(st.clone(), cfg()).unwrap().create(create, b"482915".to_vec(), prof("real")).unwrap();
+    std::thread::scope(|s| {
+        for t in 0..THREADS {
+            let v = Vault::with_storage(st.clone(), cfg()).unwrap();
+            s.spawn(move || {
+                for i in 0..PER_THREAD {
+                    let pin = format!("9{t}{i:04}").into_bytes();
+                    assert!(matches!(v.unlock(pin), Err(DuressError::InvalidPin)));
+                }
+            });
+        }
+    });
+    let v = Vault::with_storage(st, cfg()).unwrap();
+    assert!(matches!(secret(&v, b"482915"), Err(DuressError::InvalidPin)), "the last wrong PIN must auto-wipe");
+}

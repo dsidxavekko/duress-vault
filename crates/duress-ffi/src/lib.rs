@@ -87,8 +87,11 @@ impl From<uniffi::UnexpectedUniFFICallbackError> for StorageError {
 }
 
 /// Storage implemented on the platform side (e.g. Android file API, iOS file protection classes).
-/// `store` must replace the bytes atomically. The library takes no cross-process lock on such storage: if more
-/// than one process can open the vault, serialise writers yourself, or use `Vault.withFile(path, config)`, which does.
+/// `store` must replace the bytes atomically. Within this process the library serialises every vault on such
+/// storage (all `Vault.withStorage` vaults share one lock, so several `Vault` objects, threads or isolates on the
+/// same storage cannot lose an update). It takes no cross-process lock: if more than one process can open the vault,
+/// serialise writers yourself, or use `Vault.withFile(path, config)`, which does. `load` and `store` must not call
+/// back into a vault.
 #[uniffi::export(with_foreign)]
 pub trait VaultStorage: Send + Sync {
     fn load(&self) -> std::result::Result<Option<Vec<u8>>, StorageError>;
@@ -97,7 +100,15 @@ pub trait VaultStorage: Send + Sync {
 
 struct ForeignStorage(Arc<dyn VaultStorage>);
 
+/// One lock for every foreign storage in the process: two `withStorage` vaults on the same foreign object cannot be
+/// recognised as such, so all of them are serialised together. Apps rarely have more than one vault.
+static FOREIGN_LOCK: std::sync::LazyLock<core::InProcessLock> = std::sync::LazyLock::new(core::InProcessLock::new);
+
 impl core::Storage for ForeignStorage {
+    fn lock(&self) -> std::io::Result<core::StorageLock> {
+        Ok(FOREIGN_LOCK.acquire())
+    }
+
     fn load(&self) -> std::io::Result<Option<Vec<u8>>> {
         self.0.load().map_err(std::io::Error::other)
     }
