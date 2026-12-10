@@ -127,7 +127,9 @@ overwrite them when done:
 > allocator, so if your iOS app also links a Rust static library that defines its own (`#[global_allocator]`, for
 > example mimalloc), linking fails with duplicate `__rust_alloc` symbols. Build `duress-ffi` from source with
 > `--no-default-features` (feature `wipe-alloc` off) and make the allocator you keep zero blocks on free, or the
-> library's own copies are no longer wiped.
+> library's own copies are no longer wiped. `heapWipingEnabled()` tells which build you linked; assert it in a debug
+> build if you rely on the library's allocator. It covers the heap only: values on the stack (such as the
+> device-secret array while `Vault` is built) are not reached by any allocator.
 
 | Platform | Type | How to wipe | What it cannot reach |
 | --- | --- | --- | --- |
@@ -135,6 +137,18 @@ overwrite them when done:
 | Swift | `Data` | `data.resetBytes(in: 0..<data.count)` on the only reference | Copies made by copy-on-write when the `Data` was shared; `String`s |
 | Dart | `Uint8List` | `bytes.fillRange(0, bytes.length, 0)` | Copies the garbage collector made; `String`s |
 | Python | `bytes` | Cannot be wiped (immutable) | Use the Python bindings for tools and tests, not to hold real keys |
+
+**Close sessions.** A `Session` or `Admin` keeps the profile and its key on the Rust side until the runtime
+finalises the object (garbage collection, `deinit`, a finaliser), which may be much later. Call `close()` when the
+wallet locks or management is done: it wipes the Rust side at once, and any later call on that handle fails with
+`Closed`. Dropping the reference is not a wipe. A panic or a PIN change through another handle does not close
+sessions that are already open: lock the wallet (and close its session) before showing the PIN screen, so the real
+profile is never open while someone else types a PIN.
+
+**PINs never as `String`.** A text field yields a `String`, which cannot be wiped. Read the digits into a byte array
+as they are typed (a custom keypad, or the field's change callback appending to a buffer and clearing the field),
+pass that array to `unlock`, and wipe it right after. The same for mnemonics: use `bip85MnemonicBytesFromSeed`, not
+the `String` variant, for anything you keep.
 
 Keep PINs and seeds as byte arrays, not strings: strings cannot be wiped on any of these platforms. This narrows what
 a memory dump of a running app finds; it does not protect against an attacker who can read the app's memory while a

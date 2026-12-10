@@ -71,6 +71,7 @@ What `unlock` returns. The same type for the real profile and for decoys.
 | `blobName(logical)` | `String` | Neutral, per-profile file name for an SDK file, e.g. `blobName("bdk.sqlite")` → 32 hex characters. |
 | `blobKey()` | bytes (32) | Key for encrypting this profile's SDK files. Destroyed with the slot, so files under it become unreadable after a wipe. |
 | `storageKey()` | bytes (32) | The random per-profile key that `blobName` and `blobKey` are derived from. Prefer those two. |
+| `close()` | — | Wipes the session's key and profile on the Rust side now, instead of whenever the runtime finalises the object; every later call fails with `Closed`. Call it when the wallet locks. Copies the app already took (`profile()`, keys) are still the app's to wipe. |
 
 ### Profile
 
@@ -97,13 +98,16 @@ opaque.
 | `remove(id)` | — | Removes a decoy or panic PIN and wipes its slot. `InUse` while a panic PIN still opens that decoy. |
 | `changePrimaryPin(newPin)` | — | |
 | `changeProfilePin(id, newPin)` | — | `id` may be a decoy or a panic PIN. For a decoy: panic PINs that open it keep working. For a panic PIN: only its PIN changes; it still opens the same decoy and wipes the same profiles. `PinInUse` if `newPin` opens another profile; `InUse` for a decoy while a damaged panic PIN exists (it cannot be re-pointed). |
-| `setMaxAttempts(n)` | — | `0` disables auto-wipe. |
+| `setMaxAttempts(n)` | — | `0` disables auto-wipe. `1` wipes the vault on the first wrong PIN; offer at least 3, and only after the seed backup is confirmed. |
+| `close()` | — | As on `Session`: wipes the real profile, its key and the vault directory on the Rust side now. Call it as soon as management is done. |
 
 ## Free functions
 
 | Function | Returns | Notes |
 | --- | --- | --- |
-| `bip85MnemonicFromSeed(seed, words, index)` | `String` | BIP-85 BIP-39 child (12, 18 or 24 words) of a 64-byte BIP-39 seed; `InvalidArgument` for any other length. |
+| `bip85MnemonicFromSeed(seed, words, index)` | `String` | BIP-85 BIP-39 child (12, 18 or 24 words) of a 64-byte BIP-39 seed; `InvalidArgument` for any other length. A `String` cannot be wiped: prefer the next one. |
+| `bip85MnemonicBytesFromSeed(seed, words, index)` | bytes | The same phrase as UTF-8 bytes (words separated by single spaces), which the app can wipe after use. |
+| `heapWipingEnabled()` | `bool` | Whether this build zeroes the Rust heap before freeing it (the default). `false` in a build made with `--no-default-features`, e.g. an iOS app that links another Rust static library (INTEGRATION.md §2). |
 | `coldcardDecoyIndex(words, n)` | index | Coldcard-compatible decoy index, `n` = 1…3 (1001–1003 for 24 words, 2001–2003 for 12). |
 | `vaultFileLen()` | `16637` | Size of every vault file of this format version. |
 | `maxProfileDataLen()` | `3948` | Limit for `secret` + `settings`. |
@@ -136,3 +140,4 @@ undoes counted attempts.
 | `InvalidArgument` | Bad parameters (empty PIN, device secret not 32 bytes, KDF out of bounds, panic PIN that would wipe its own decoy). | Programming error. |
 | `Kdf` | Argon2id failed (e.g. out of memory). | Retry later; report. |
 | `Io` | The file could not be read or written. | Retry; report. The previous file is intact (writes are atomic). |
+| `Closed` | A call on a `Session` or `Admin` after its `close()`. | Programming error: unlock again. |
