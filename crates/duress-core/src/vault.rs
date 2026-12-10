@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::crypto::{self, Key};
 use crate::error::{Error, Result};
@@ -260,10 +260,15 @@ pub struct Vault {
 }
 
 impl Vault {
-    pub fn new(storage: impl Storage + 'static, options: VaultOptions) -> Self {
-        let ikm = options.device_secret.unwrap_or([0u8; 32]);
-        let outer_key = crypto::hkdf32(&ikm, Some(OUTER_SALT), OUTER_INFO);
-        let kdf_secret = options.device_secret.map(|d| crypto::hkdf32(&d, Some(KDF_SALT), KDF_INFO));
+    /// The device secret in `options` is wiped once the keys are derived from it; the caller's own copies are the
+    /// caller's to wipe.
+    pub fn new(storage: impl Storage + 'static, mut options: VaultOptions) -> Self {
+        let ikm = Zeroizing::new(options.device_secret.unwrap_or([0u8; 32]));
+        let outer_key = crypto::hkdf32(ikm.as_ref(), Some(OUTER_SALT), OUTER_INFO);
+        let kdf_secret = options.device_secret.as_ref().map(|d| crypto::hkdf32(d, Some(KDF_SALT), KDF_INFO));
+        if let Some(d) = options.device_secret.as_mut() {
+            d.zeroize();
+        }
         Self {
             shared: Arc::new(Shared {
                 storage: Box::new(storage),
@@ -325,10 +330,13 @@ impl Vault {
     /// with [`Error::Corrupt`]: management is never granted on a directory the file contradicts.
     pub fn open_admin(&self, pin: &[u8]) -> Result<Admin> {
         let opened = self.padded(|| {
-            let o = self.shared.attempt(pin)?;
+            let attempt = self.shared.attempt(pin);
+            // Re-read the file for every outcome, not only for the primary, so the number of reads says nothing
+            // about which PIN was entered; only the primary's directory is then checked against it.
+            let reread = self.shared.guard().and_then(|_g| self.shared.load());
+            let o = attempt?;
             if let Some(dir) = &o.dir {
-                let _g = self.shared.guard()?;
-                check_dir(&self.shared.load()?, o.index, dir)?;
+                check_dir(&reread?, o.index, dir)?;
             }
             Ok(o)
         })?;

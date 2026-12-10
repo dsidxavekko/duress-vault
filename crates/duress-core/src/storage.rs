@@ -117,16 +117,28 @@ fn private(o: &mut OpenOptions) -> &mut OpenOptions {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        o.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        o.mode(0o600);
+    }
+    no_follow(o)
+}
+
+/// Refuses a symlink at the opened path instead of following it (Unix; elsewhere a no-op).
+fn no_follow(o: &mut OpenOptions) -> &mut OpenOptions {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.custom_flags(libc::O_NOFOLLOW);
     }
     o
 }
 
 impl Storage for FileStorage {
     /// Reads at most `FILE_LEN + 1` bytes: a vault file has a fixed size, so a longer file is corrupt whatever follows,
-    /// and a planted multi-gigabyte file must not be read into memory to find that out.
+    /// and a planted multi-gigabyte file must not be read into memory to find that out. A symlink at the vault path
+    /// is refused (`Io` error), as for the temporary and lock files: a write would replace the link, not its target,
+    /// so following it on read would let a planted link make the vault read something it never wrote.
     fn load(&self) -> io::Result<Option<Vec<u8>>> {
-        let f = match File::open(&self.path) {
+        let f = match no_follow(OpenOptions::new().read(true)).open(&self.path) {
             Ok(f) => f,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e),

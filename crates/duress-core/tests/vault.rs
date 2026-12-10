@@ -17,15 +17,17 @@ fn opts() -> VaultOptions {
     VaultOptions { device_secret: None, min_unlock_duration: Duration::ZERO }
 }
 
-/// Memory storage that counts writes, to check the I/O pattern.
+/// Memory storage that counts reads and writes, to check the I/O pattern.
 #[derive(Default)]
 struct Counting {
     inner: MemoryStorage,
+    loads: AtomicUsize,
     stores: AtomicUsize,
 }
 
 impl Storage for Counting {
     fn load(&self) -> io::Result<Option<Vec<u8>>> {
+        self.loads.fetch_add(1, Ordering::SeqCst);
         self.inner.load()
     }
     fn store(&self, b: &[u8]) -> io::Result<()> {
@@ -133,6 +135,22 @@ fn same_number_of_writes_for_every_outcome() {
     assert_eq!(count(PRIMARY), 2);
     assert_eq!(count(DECOY), 2);
     assert_eq!(count(PANIC), 2, "panic must look like a decoy unlock");
+}
+
+/// `open_admin` reads and writes the file as often for the primary PIN as for any other: the primary's directory
+/// check re-reads the file, so every other outcome re-reads it too.
+#[test]
+fn open_admin_has_the_same_io_pattern_for_every_outcome() {
+    let io = |pin: &[u8]| {
+        let (v, st, _) = setup();
+        let (l, s) = (st.loads.load(Ordering::SeqCst), st.stores.load(Ordering::SeqCst));
+        let _ = v.open_admin(pin);
+        (st.loads.load(Ordering::SeqCst) - l, st.stores.load(Ordering::SeqCst) - s)
+    };
+    let primary = io(PRIMARY);
+    assert_eq!(io(DECOY), primary, "decoy");
+    assert_eq!(io(PANIC), primary, "panic");
+    assert_eq!(io(b"9999"), primary, "wrong PIN");
 }
 
 /// The rare outcomes write as often as the common ones: an auto-wipe as an ordinary wrong PIN, a malformed slot or a
@@ -471,6 +489,23 @@ fn file_storage_does_not_follow_planted_symlinks() {
     assert!(matches!(v.create(fast(), PRIMARY, p("real")), Err(Error::Io(_))));
     assert!(!lock_target.exists(), "the lock symlink's target must not be created");
     assert!(!path.exists());
+}
+
+/// A symlink at the vault path itself is refused on read, as on write: following it would let a planted link make
+/// the vault read a file it never wrote.
+#[cfg(unix)]
+#[test]
+fn file_storage_refuses_a_symlink_at_the_vault_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real");
+    let v = Vault::new(FileStorage::new(&real), opts());
+    v.create(fast(), PRIMARY, p("real")).unwrap();
+    let link = dir.path().join("c7");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+
+    assert!(FileStorage::new(&link).load().is_err(), "load must not follow the link");
+    let v = Vault::new(FileStorage::new(&link), opts());
+    assert!(matches!(v.unlock(PRIMARY), Err(Error::Io(_))));
 }
 
 #[test]

@@ -10,8 +10,10 @@
 //! (shared CI runners do) would otherwise swamp the variance and hide a real, constant difference; a leak shifts the
 //! whole distribution and survives the crop.
 //!
-//! Two runs:
-//! - with the minimum unlock duration, every pair must stay below the threshold;
+//! Runs:
+//! - with the minimum unlock duration, every pair must stay below the threshold — for `unlock`, for `open_admin`
+//!   (which re-reads the file for the primary's directory check), and for `unlock` on a vault with auto-wipe armed,
+//!   where the wrong PIN wipes every slot;
 //! - without it, and with one extra file write injected into every wrong-PIN unlock, the test must see that
 //!   difference. Every outcome writes the file exactly twice (SPEC §5), so the library itself leaves no write-count
 //!   difference to find; the injected write is the size of leak the test has to be able to detect at all.
@@ -60,9 +62,20 @@ impl Storage for Probe {
     }
 }
 
-/// Times `samples` unlocks per outcome, interleaved in a pseudo-random order, each on a freshly created vault. With
+/// What each timed call does.
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    /// `unlock`; only the wrong PIN fails.
+    Unlock,
+    /// `open_admin`; only the primary PIN succeeds.
+    OpenAdmin,
+    /// `unlock` on a vault with `max_attempts = 1`: the wrong PIN wipes every slot.
+    AutoWipe,
+}
+
+/// Times `samples` calls per outcome, interleaved in a pseudo-random order, each on a freshly created vault. With
 /// `inject_leak`, every wrong-PIN unlock writes the file once more than the library does.
-fn measure(samples: usize, min_unlock: Duration, inject_leak: bool) -> Vec<Vec<f64>> {
+fn measure(samples: usize, min_unlock: Duration, inject_leak: bool, mode: Mode) -> Vec<Vec<f64>> {
     let kdf = KdfParams { m_cost_kib: 4 * 1024, t_cost: 1, p_cost: 1 };
     let mut order: Vec<usize> = (0..OUTCOMES.len()).flat_map(|o| std::iter::repeat_n(o, samples)).collect();
     // Fisher–Yates with a fixed LCG: the order is mixed so drift (thermal, caches, disk) hits every outcome alike.
@@ -79,7 +92,11 @@ fn measure(samples: usize, min_unlock: Duration, inject_leak: bool) -> Vec<Vec<f
         let storage = Arc::new(Probe { file: FileStorage::new(&path), extra_write: AtomicBool::new(false) });
         let v = Vault::new(storage.clone(), VaultOptions { device_secret: None, min_unlock_duration: min_unlock });
         let mut admin = v
-            .create(CreateOptions { kdf, max_attempts: 0 }, PRIMARY, Profile::new(b"real".to_vec(), b"{}".to_vec()))
+            .create(
+                CreateOptions { kdf, max_attempts: u32::from(mode == Mode::AutoWipe) },
+                PRIMARY,
+                Profile::new(b"real".to_vec(), b"{}".to_vec()),
+            )
             .unwrap();
         let decoy = admin.add_decoy(DECOY, Profile::new(b"decoy".to_vec(), b"{}".to_vec())).unwrap();
         admin.add_panic(PANIC, decoy, &[]).unwrap();
@@ -87,9 +104,16 @@ fn measure(samples: usize, min_unlock: Duration, inject_leak: bool) -> Vec<Vec<f
         storage.extra_write.store(inject_leak && o == 3, Ordering::SeqCst);
 
         let start = Instant::now();
-        let result = v.unlock(OUTCOMES[o].1);
+        let ok = match mode {
+            Mode::Unlock | Mode::AutoWipe => v.unlock(OUTCOMES[o].1).is_ok(),
+            Mode::OpenAdmin => v.open_admin(OUTCOMES[o].1).is_ok(),
+        };
         let elapsed = start.elapsed();
-        assert_eq!(result.is_ok(), o != 3, "unexpected result for {}", OUTCOMES[o].0);
+        let expected = if mode == Mode::OpenAdmin { o == 0 } else { o != 3 };
+        assert_eq!(ok, expected, "unexpected result for {}", OUTCOMES[o].0);
+        if mode == Mode::AutoWipe && o == 3 {
+            assert!(v.unlock(PRIMARY).is_err(), "the wrong PIN must have wiped the vault");
+        }
         times[o].push(elapsed.as_secs_f64() * 1e3);
     }
     times
@@ -163,15 +187,31 @@ fn report(label: &str, times: &[Vec<f64>]) -> (f64, &'static str, &'static str) 
 #[test]
 #[ignore = "slow statistical test; run with --ignored (CI does)"]
 fn padded_unlock_time_does_not_reveal_the_outcome() {
-    let times = measure(60, Duration::from_millis(120), false);
+    let times = measure(60, Duration::from_millis(120), false, Mode::Unlock);
     let (t, a, b) = report("with the minimum unlock duration (120 ms)", &times);
     assert!(t < T_THRESHOLD, "unlock time distinguishes {a} from {b}: |t| = {t:.2}");
 }
 
 #[test]
 #[ignore = "slow statistical test; run with --ignored (CI does)"]
+fn padded_open_admin_time_does_not_reveal_the_outcome() {
+    let times = measure(60, Duration::from_millis(120), false, Mode::OpenAdmin);
+    let (t, a, b) = report("open_admin with the minimum unlock duration (120 ms)", &times);
+    assert!(t < T_THRESHOLD, "open_admin time distinguishes {a} from {b}: |t| = {t:.2}");
+}
+
+#[test]
+#[ignore = "slow statistical test; run with --ignored (CI does)"]
+fn padded_auto_wipe_time_does_not_reveal_the_outcome() {
+    let times = measure(60, Duration::from_millis(120), false, Mode::AutoWipe);
+    let (t, a, b) = report("unlock with auto-wipe armed (max_attempts 1), minimum unlock duration 120 ms", &times);
+    assert!(t < T_THRESHOLD, "unlock time distinguishes {a} from {b}: |t| = {t:.2}");
+}
+
+#[test]
+#[ignore = "slow statistical test; run with --ignored (CI does)"]
 fn unpadded_injected_write_is_detectable() {
-    let times = measure(CONTROL_SAMPLES, Duration::ZERO, true);
+    let times = measure(CONTROL_SAMPLES, Duration::ZERO, true, Mode::Unlock);
     let (t, a, b) = report("without the minimum unlock duration, one write injected into wrong PINs", &times);
     assert!(
         t > T_THRESHOLD,

@@ -51,6 +51,17 @@ otherwise one slot at a time as each PIN is used ([SPEC §10.3](docs/SPEC.md#103
   vaults (for example one per thread or Flutter isolate) could interleave and lose counted failed attempts, making
   auto-wipe come late or never. All `withStorage` vaults in a process share one lock; there is still no
   cross-process lock for app storage. New public `InProcessLock` for storages implemented in Rust.
+- `FileStorage` refuses a symlink at the vault path on read as well (`Io` error), as it already did for the
+  temporary and lock files. A write replaces such a link rather than its target, so following it on read let a
+  planted link make the vault read a file it never wrote.
+- `open_admin` re-reads the vault file for every outcome, not only for the primary PIN (whose directory it checks),
+  so the number of reads no longer tells a decoy, panic or wrong PIN from the primary one.
+- `Vault::new` wipes the device secret it is given (and its own copy of it) once the keys are derived.
+- `pin-project-lite` updated from 0.2.18, which was yanked for a soundness bug, to 0.2.19 (a dependency of the
+  UniFFI runtime, used only by async exports, which the library has none of).
+- Releases: the tagged commit is scanned for known vulnerabilities before anything is built, `SHA256SUMS` is now
+  covered by the build provenance attestation, and the Rust toolchain of release and CI builds is pinned
+  (`1.100.1`) instead of following `stable`.
 
 ### Changed
 
