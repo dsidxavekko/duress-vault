@@ -119,8 +119,33 @@ pub fn scenarios() -> Vec<Scenario> {
             ],
             unlocks: vec!["1379", "0000", "482915", "1379", "0000"],
         },
+        Scenario {
+            name: "06-dirty-padding",
+            description: "The decoy slot holds a well-formed body followed by one non-zero padding byte (SPEC §3.1). \
+                          The decoy PIN returns corrupt and changes nothing; the real PIN still opens.",
+            seed: [6; 32],
+            device_secret: None,
+            kdf: KDF,
+            max_attempts: 0,
+            setup: vec![
+                Op::Create { pin: "482915", secret: b"real", settings: b"" },
+                Op::AddDecoy { pin: "1379", secret: b"decoy", settings: b"" },
+                Op::TamperSlot { pin: "1379", plaintext_prefix: DIRTY_DECOY },
+            ],
+            unlocks: vec!["1379", "482915", "1379"],
+        },
     ]
 }
+
+/// A valid `Decoy` plaintext (storage key 0x11…, secret "decoy", no settings) followed by one padding byte 0x01.
+const DIRTY_DECOY: &[u8] = &[
+    2, 45, 0, 0, 0, // kind Decoy, body_len 45
+    0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, //
+    0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, //
+    5, 0, 0, 0, b'd', b'e', b'c', b'o', b'y', // secret
+    0, 0, 0, 0, // settings
+    1, // the first padding byte
+];
 
 /// Runs the scenario with a seeded RNG and returns the test-vector JSON.
 pub fn run(s: &Scenario) -> Value {

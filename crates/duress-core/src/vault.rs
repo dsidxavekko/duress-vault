@@ -192,7 +192,12 @@ impl Shared {
             return Err(Error::InvalidPin);
         };
 
-        let content = match SlotContent::decode(&pt) {
+        // A panic slot that names itself as its decoy is malformed too: only here is the slot's own index known.
+        let decoded = SlotContent::decode(&pt).and_then(|c| match c {
+            SlotContent::Panic { decoy_index, .. } if decoy_index as usize == index => Err(Error::Corrupt),
+            c => Ok(c),
+        });
+        let content = match decoded {
             Ok(c) => c,
             Err(e) => {
                 // A panic slot that does not decode must still wipe (fail safe, never fail open): its wipe list
@@ -433,6 +438,9 @@ impl Admin {
         self.session
     }
 
+    /// The decoys and panic PINs the directory records. A decoy is listed without opening its slot: a damaged one
+    /// (only a damaged or crafted file has one) is listed like any other, [`Admin::read_decoy`] returns
+    /// [`Error::Corrupt`] for it, and it can be removed. Every listed slot has passed the directory check.
     pub fn profiles(&self) -> Result<Vec<ProfileInfo>> {
         let _g = self.session.shared.guard()?;
         let file = self.session.shared.load()?;

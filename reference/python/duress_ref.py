@@ -61,6 +61,8 @@ def decode_slot(pt):
     body_len = struct.unpack("<I", pt[1:5])[0]
     if kind not in (PRIMARY, DECOY, PANIC) or body_len > SLOT_PLAINTEXT_LEN - 5:
         raise Corrupt("bad slot header")
+    if any(pt[5 + body_len:]):
+        raise Corrupt("non-zero padding")
     r = _Reader(pt[5:5 + body_len])
 
     def profile():
@@ -80,6 +82,8 @@ def decode_slot(pt):
             index, kind_, key = r.index(), r.u8(), r.take(32)
             if kind_ not in (DECOY, PANIC):
                 raise Corrupt("bad directory kind")
+            if any(index == e[0] for e in fields["dir"]):
+                raise Corrupt("duplicate directory entry")
             fields["dir"].append((index, kind_, key))
     elif kind == DECOY:
         fields = {"profile": profile()}
@@ -89,6 +93,8 @@ def decode_slot(pt):
         if n > SLOT_COUNT:
             raise Corrupt("wipe list too long")
         fields["wipe"] = [r.index() for _ in range(n)]
+        if len(set(fields["wipe"])) != n:
+            raise Corrupt("duplicate wipe entry")
     if r.pos != len(r.b):
         raise Corrupt("trailing bytes")
     return kind, fields
@@ -164,6 +170,8 @@ class Vault:
         i, pt = match
         try:
             kind, fields = decode_slot(pt)
+            if kind == PANIC and fields["decoy_index"] == i:
+                raise Corrupt("panic slot names itself as its decoy")
         except Corrupt:
             if pt[0] == PANIC:  # step 6: a malformed panic slot still wipes every other slot (fail safe)
                 st["slots"] = [s if j == i else os.urandom(SLOT_LEN) for j, s in enumerate(st["slots"])]

@@ -266,6 +266,11 @@ impl SlotContent {
         if body_len > SLOT_PLAINTEXT_LEN - SLOT_HEADER_LEN {
             return Err(Error::Corrupt);
         }
+        // The padding is zero (SPEC §3.1). Anything else would be re-sealed verbatim on every unlock and could carry
+        // hidden data indefinitely.
+        if pt[SLOT_HEADER_LEN + body_len..].iter().any(|&b| b != 0) {
+            return Err(Error::Corrupt);
+        }
         let mut r = Reader::new(&pt[5..5 + body_len]);
         let content = match kind {
             SlotKind::Primary => {
@@ -278,7 +283,7 @@ impl SlotContent {
                 for _ in 0..n {
                     let index = r.index()?;
                     let kind = SlotKind::from_u8(r.u8()?)?;
-                    if kind == SlotKind::Primary {
+                    if kind == SlotKind::Primary || dir.iter().any(|e: &DirEntry| e.index == index) {
                         return Err(Error::Corrupt);
                     }
                     dir.push(DirEntry { index, kind, key: r.key()? });
@@ -295,7 +300,11 @@ impl SlotContent {
                 }
                 let mut wipe = Vec::with_capacity(n);
                 for _ in 0..n {
-                    wipe.push(r.index()?);
+                    let w = r.index()?;
+                    if wipe.contains(&w) {
+                        return Err(Error::Corrupt);
+                    }
+                    wipe.push(w);
                 }
                 Self::Panic { decoy_index, decoy_key, wipe }
             }
@@ -403,18 +412,28 @@ mod tests {
                 proptest::collection::vec(any::<u8>(), 0..=MAX_PROFILE_DATA_LEN - n),
             )
         });
-        let dir = proptest::collection::vec(
-            (0..SLOT_COUNT as u8, prop_oneof![Just(SlotKind::Decoy), Just(SlotKind::Panic)], any::<u8>()),
+        // Directory and wipe indices are distinct (SPEC §3.1), in any order.
+        let dir = proptest::collection::btree_map(
+            0..SLOT_COUNT as u8,
+            (prop_oneof![Just(SlotKind::Decoy), Just(SlotKind::Panic)], any::<u8>()),
             0..SLOT_COUNT,
-        );
+        )
+        .prop_map(|m| m.into_iter().map(|(index, (kind, k))| (index, kind, k)).collect::<Vec<_>>())
+        .prop_shuffle();
+        let wipe = proptest::collection::btree_set(0..SLOT_COUNT as u8, 0..=SLOT_COUNT)
+            .prop_map(|s| s.into_iter().collect::<Vec<_>>())
+            .prop_shuffle();
         prop_oneof![
             (data.clone(), dir).prop_map(|((s, t), dir)| SlotContent::Primary {
                 profile: profile(s, t),
                 dir: dir.into_iter().map(|(index, kind, k)| DirEntry { index, kind, key: key(k) }).collect(),
             }),
             data.prop_map(|(s, t)| SlotContent::Decoy { profile: profile(s, t) }),
-            (0..SLOT_COUNT as u8, any::<u8>(), proptest::collection::vec(0..SLOT_COUNT as u8, 0..=SLOT_COUNT))
-                .prop_map(|(decoy_index, k, wipe)| SlotContent::Panic { decoy_index, decoy_key: key(k), wipe }),
+            (0..SLOT_COUNT as u8, any::<u8>(), wipe).prop_map(|(decoy_index, k, wipe)| SlotContent::Panic {
+                decoy_index,
+                decoy_key: key(k),
+                wipe
+            }),
         ]
     }
 
@@ -452,6 +471,16 @@ mod tests {
             }
         }
 
+        /// A valid slot with any non-zero byte in its padding is `Corrupt`: the padding cannot carry data.
+        #[test]
+        fn dirty_padding_is_corrupt(c in content(), at in any::<prop::sample::Index>(), b in 1..=255u8) {
+            let mut pt = c.encode().unwrap().to_vec();
+            let body_end = SLOT_HEADER_LEN + u32::from_le_bytes(pt[1..5].try_into().unwrap()) as usize;
+            prop_assume!(body_end < SLOT_PLAINTEXT_LEN);
+            pt[body_end + at.index(SLOT_PLAINTEXT_LEN - body_end)] = b;
+            prop_assert!(matches!(SlotContent::decode(&pt), Err(Error::Corrupt)));
+        }
+
         /// Arbitrary inner files never panic the header parser.
         #[test]
         fn parse_arbitrary_inner(header in proptest::collection::vec(any::<u8>(), HEADER_LEN)) {
@@ -471,5 +500,17 @@ mod tests {
         pt[0] = 2;
         pt[1..5].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(matches!(SlotContent::decode(&pt), Err(Error::Corrupt)));
+    }
+
+    /// A directory or wipe list naming the same slot twice is `Corrupt` (SPEC §3.1).
+    #[test]
+    fn duplicate_indices_are_corrupt() {
+        let entry = |index| DirEntry { index, kind: SlotKind::Decoy, key: key(1) };
+        let dup_dir = SlotContent::Primary { profile: profile(vec![1], vec![]), dir: vec![entry(1), entry(1)] };
+        assert!(matches!(SlotContent::decode(&dup_dir.encode().unwrap()), Err(Error::Corrupt)));
+        let dup_wipe = SlotContent::Panic { decoy_index: 1, decoy_key: key(1), wipe: vec![0, 2, 0] };
+        assert!(matches!(SlotContent::decode(&dup_wipe.encode().unwrap()), Err(Error::Corrupt)));
+        let distinct = SlotContent::Panic { decoy_index: 1, decoy_key: key(1), wipe: vec![0, 2] };
+        assert!(SlotContent::decode(&distinct.encode().unwrap()).is_ok());
     }
 }
