@@ -25,7 +25,7 @@ every call that sets a PIN, and every call that changes the vault writes the fil
 | Method | Returns | Notes |
 | --- | --- | --- |
 | `Vault.withFile(path, config)` | `Vault` | The vault in one file. Locks `<path>.lock` for every operation, so several processes and isolates can share it. Pick a neutral name. |
-| `Vault.withStorage(storage, config)` | `Vault` | The vault in storage you implement (`VaultStorage`). No cross-process lock. |
+| `Vault.withStorage(storage, config)` | `Vault` | The vault in storage you implement (`VaultStorage`). All `withStorage` vaults in the process share one lock, so several `Vault` objects, threads or isolates on the same storage are safe; there is no cross-process lock. `load`/`store` must not call back into a vault. |
 | `isInitialized()` | `bool` | Whether the file exists. Says nothing about the number of profiles. |
 | `create(config, primaryPin, profile)` | `Admin` | Creates a vault with the real profile only. `AlreadyInitialized` if one exists. |
 | `unlock(pin)` | `Session` | Opens whichever profile `pin` belongs to. A panic PIN wipes its targets and returns the decoy it opens. Never reveals which kind was opened. |
@@ -119,7 +119,7 @@ undoes counted attempts.
 | `InvalidPin` | Wrong PIN; also `openAdmin` with a decoy or panic PIN (after behaving like `unlock`). | Show one generic "Wrong PIN". Never explain why. |
 | `NotInitialized` | No vault file yet. | Run first-launch setup. |
 | `AlreadyInitialized` | `create` on an existing vault. | Open it instead. |
-| `Corrupt` | The file is damaged, or was sealed with another device secret (app reinstalled, key lost, file copied from another phone). A panic PIN whose own slot is damaged also returns `Corrupt`, after wiping every other profile. | Treat the vault as lost on this device: offer restore from the seed backup. Do not delete the file automatically. |
+| `Corrupt` | The file is damaged, or was sealed with another device secret (app reinstalled, key lost, file copied from another phone). A panic PIN whose own slot is damaged also returns `Corrupt`, after wiping every other profile. From `Session.save` or an `Admin` call it can also mean **this handle is stale**: its slot changed through another handle (a PIN change, a removal, a panic). | From `unlock`/`openAdmin`: treat the vault as lost on this device and offer restore from the seed backup; do not delete the file automatically. From a session or admin call: drop the handle and unlock again; only if that fresh `unlock` also returns `Corrupt` is the vault unreadable. Never offer a reset on a stale handle's error. |
 | `ProfileTooLarge` | `secret` + `settings` above the limit. | Move bulky data into SDK files (`blobName`/`blobKey`). |
 | `PinInUse` | A new PIN already opens another profile. | Ask for another PIN (only reachable through `Admin`, i.e. with the real PIN). |
 | `NoFreeSlot` | Four slots already used. | Remove a decoy or panic PIN first. |

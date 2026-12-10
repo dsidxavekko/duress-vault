@@ -3,7 +3,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Condvar, Mutex};
 
 use crate::format::FILE_LEN;
 
@@ -16,8 +16,9 @@ pub trait Storage: Send + Sync {
     /// process (or another [`crate::Vault`] on the same file) cannot interleave with it and lose an update — for
     /// example a counted failed attempt. The lock is released when the returned value is dropped.
     ///
-    /// The default does nothing. Storage provided by the app must serialise writers itself if the vault can be
-    /// opened from more than one process.
+    /// The default does nothing. A storage that can be reached through more than one [`crate::Vault`] in a process
+    /// should return an [`InProcessLock`] here; one that can be opened from more than one process must also
+    /// serialise across processes itself.
     fn lock(&self) -> io::Result<StorageLock> {
         Ok(StorageLock::none())
     }
@@ -27,12 +28,53 @@ pub trait Storage: Send + Sync {
 #[must_use = "the lock is released as soon as this value is dropped"]
 pub struct StorageLock {
     _file: Option<File>,
+    held: Option<Arc<LockState>>,
 }
 
 impl StorageLock {
-    /// A lock that holds nothing, for storages that need no cross-process locking.
+    /// A lock that holds nothing, for storages that need no locking.
     pub fn none() -> Self {
-        Self { _file: None }
+        Self { _file: None, held: None }
+    }
+}
+
+impl Drop for StorageLock {
+    fn drop(&mut self) {
+        if let Some(state) = self.held.take() {
+            *state.locked.lock().unwrap_or_else(|e| e.into_inner()) = false;
+            state.released.notify_one();
+        }
+    }
+}
+
+#[derive(Default)]
+struct LockState {
+    locked: Mutex<bool>,
+    released: Condvar,
+}
+
+/// An exclusive lock shared by every [`crate::Vault`] in this process that uses the same storage: each clone
+/// refers to the same lock. [`Storage::lock`] of a storage implemented in Rust can return [`InProcessLock::acquire`]
+/// so that two `Vault` objects on it cannot interleave a read–change–write (and lose a counted failed attempt). It
+/// does not reach other processes.
+#[derive(Clone, Default)]
+pub struct InProcessLock {
+    state: Arc<LockState>,
+}
+
+impl InProcessLock {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Blocks until the lock is free, then holds it until the returned value is dropped. Not reentrant.
+    pub fn acquire(&self) -> StorageLock {
+        let mut locked = self.state.locked.lock().unwrap_or_else(|e| e.into_inner());
+        while *locked {
+            locked = self.state.released.wait(locked).unwrap_or_else(|e| e.into_inner());
+        }
+        *locked = true;
+        StorageLock { _file: None, held: Some(self.state.clone()) }
     }
 }
 
@@ -124,14 +166,16 @@ impl Storage for FileStorage {
         let f =
             private(OpenOptions::new().read(true).write(true).create(true).truncate(false)).open(self.lock_path())?;
         f.lock()?;
-        Ok(StorageLock { _file: Some(f) })
+        Ok(StorageLock { _file: Some(f), held: None })
     }
 }
 
-/// In-memory storage for tests and for platforms that persist bytes themselves.
+/// In-memory storage for tests and for platforms that persist bytes themselves. Every [`crate::Vault`] on the same
+/// `MemoryStorage` (shared through an `Arc`) is serialised by its [`InProcessLock`].
 #[derive(Default)]
 pub struct MemoryStorage {
     data: Mutex<Option<Vec<u8>>>,
+    lock: InProcessLock,
 }
 
 impl MemoryStorage {
@@ -156,6 +200,10 @@ impl Storage for MemoryStorage {
     fn store(&self, bytes: &[u8]) -> io::Result<()> {
         self.replace(Some(bytes.to_vec()));
         Ok(())
+    }
+
+    fn lock(&self) -> io::Result<StorageLock> {
+        Ok(self.lock.acquire())
     }
 }
 

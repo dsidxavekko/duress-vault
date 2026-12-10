@@ -46,6 +46,11 @@ otherwise one slot at a time as each PIN is used ([SPEC §10.3](docs/SPEC.md#103
   fails safe). Before, up to about 4 KiB of arbitrary data in a slot's padding survived every unlock, because an
   unlock re-seals the plaintext as it is. The library never writes such slots, so existing vaults are unaffected.
   The Python reference follows the same rules; new test vector `06-dirty-padding`.
+- Separate `Vault` objects on one `MemoryStorage`, or on one storage the app implements through the bindings
+  (`Vault.withStorage`), are now serialised inside the process: before, only `FileStorage` locked, so two such
+  vaults (for example one per thread or Flutter isolate) could interleave and lose counted failed attempts, making
+  auto-wipe come late or never. All `withStorage` vaults in a process share one lock; there is still no
+  cross-process lock for app storage. New public `InProcessLock` for storages implemented in Rust.
 
 ### Changed
 
@@ -54,6 +59,9 @@ otherwise one slot at a time as each PIN is used ([SPEC §10.3](docs/SPEC.md#103
   decoy key, so entering it later wiped the real profile and then failed with `Corrupt` instead of opening the
   decoy. Nothing is written on refusal; remove the damaged panic PIN (`profiles()` lists it without `opens`) and
   retry.
+- Documentation: `Corrupt` from `Session.save` or an `Admin` call can mean a stale handle rather than a damaged
+  file. Offer restore or reset only when a fresh `unlock` returns `Corrupt` (`docs/API.md`, `docs/INTEGRATION.md`
+  §3).
 
 - **Vaults created with Argon2id parameters above the new bounds no longer open** (`Corrupt`). The library's
   defaults (64 MiB, 3 passes, 1 lane) and every value the documentation suggests are well inside them; an app that

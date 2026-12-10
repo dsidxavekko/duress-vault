@@ -174,6 +174,10 @@ profile is open (A5, out of scope).
   own unlock path with `package:duress/timing_check.dart` (`measureUnlockTiming`: Welch's t-test across real,
   duress, panic and wrong PINs, restoring a copy of the vault before every attempt); the demo's
   `integration_test/unlock_timing_test.dart` shows how, timed from the tap on "Unlock" to the result on screen.
+- **"Vault unreadable" only after a fresh unlock.** `Corrupt` from `Session.save` or an `Admin` call can mean that
+  the handle is stale (its slot changed through another handle: a PIN change, a removal, a panic), not that the file
+  is damaged. Drop the handle and unlock again; offer restore or reset only when that fresh `unlock` returns
+  `Corrupt`, otherwise a user who changed a decoy PIN on one screen can be walked into deleting a healthy vault.
 - **After panic** the app shows the decoy immediately. Deleting the real profile's SDK files (already unreadable —
   the key disappeared with the slot) happens only in the background after that (R11).
 - **Biometrics.** A fingerprint can be bound to one profile only, and under coercion the attacker will press the

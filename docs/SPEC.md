@@ -104,9 +104,12 @@ can test whether a given PIN is in use. This needs the real PIN and reveals noth
 ## 5. Unlocking
 
 Every read–change–write of the file — an unlock attempt or a management call — holds an exclusive lock for its whole
-duration, across processes as well as threads, so that no update is lost (a lost failed attempt would let guesses
-go uncounted). The reference implementation uses an advisory lock on a separate empty file `<name>.lock`, since the
-vault file itself is replaced by rename on every write.
+duration, so that no update is lost (a lost failed attempt would let guesses go uncounted). The lock covers every
+thread and every vault object on the same storage in the process, and other processes wherever the storage can
+reach them. The reference implementation's file storage uses an advisory lock on a separate empty file
+`<name>.lock`, since the vault file itself is replaced by rename on every write; its in-memory storage and storage
+implemented by the application serialise within the process only, and an application whose own storage can be
+opened from several processes must serialise across them itself.
 
 1. Read the file and remove the outer layer. Any error → `Corrupt`.
 2. `failed_attempts += 1`, saturating at 2³²−1; **write the file synchronously** (atomically) before any PIN work (R4).

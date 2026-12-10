@@ -1,7 +1,8 @@
-//! Cross-process locking of `FileStorage` (`Storage::lock`): two `Vault`s on one file must not lose updates, and
-//! the lock must hold against another process.
+//! Locking (`Storage::lock`): two `Vault`s on one file or one in-memory storage must not lose updates, and the
+//! file lock must hold against another process.
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use duress_core::*;
@@ -46,6 +47,89 @@ fn two_vaults_on_one_file_count_every_attempt() {
         matches!(v.unlock(PRIMARY), Err(Error::InvalidPin)),
         "every attempt must be counted, so the last one triggers auto-wipe"
     );
+}
+
+/// Many wrong PINs, from `THREADS` separate `Vault`s on `storage`: with a shared lock every attempt is counted, so
+/// exactly `THREADS * PER_THREAD` of them trigger auto-wipe.
+fn every_attempt_counts<S: Storage + Clone + 'static>(storage: S) {
+    const THREADS: usize = 4;
+    const PER_THREAD: usize = 6;
+    let create = CreateOptions {
+        kdf: KdfParams { m_cost_kib: 64, t_cost: 1, p_cost: 1 },
+        max_attempts: (THREADS * PER_THREAD) as u32,
+    };
+    Vault::new(storage.clone(), opts())
+        .create(create, PRIMARY, Profile::new(b"real".to_vec(), b"{}".to_vec()))
+        .unwrap();
+    std::thread::scope(|s| {
+        for t in 0..THREADS {
+            let v = Vault::new(storage.clone(), opts());
+            s.spawn(move || {
+                for i in 0..PER_THREAD {
+                    let pin = format!("9{t}{i:04}");
+                    assert!(matches!(v.unlock(pin.as_bytes()), Err(Error::InvalidPin)));
+                }
+            });
+        }
+    });
+    let v = Vault::new(storage, opts());
+    assert!(
+        matches!(v.unlock(PRIMARY), Err(Error::InvalidPin)),
+        "every attempt must be counted, so the last one triggers auto-wipe"
+    );
+}
+
+/// `MemoryStorage` shared through an `Arc` locks like a file: separate `Vault`s on it cannot lose attempts.
+#[test]
+fn two_vaults_on_one_memory_storage_count_every_attempt() {
+    every_attempt_counts(Arc::new(MemoryStorage::new()));
+}
+
+/// A storage implemented in Rust gets the same guarantee by returning an `InProcessLock` from `lock`.
+#[test]
+fn custom_storage_with_an_in_process_lock_counts_every_attempt() {
+    #[derive(Default)]
+    struct Custom {
+        bytes: std::sync::Mutex<Option<Vec<u8>>>,
+        lock: InProcessLock,
+    }
+    impl Storage for Custom {
+        fn load(&self) -> std::io::Result<Option<Vec<u8>>> {
+            Ok(self.bytes.lock().unwrap().clone())
+        }
+        fn store(&self, b: &[u8]) -> std::io::Result<()> {
+            *self.bytes.lock().unwrap() = Some(b.to_vec());
+            Ok(())
+        }
+        fn lock(&self) -> std::io::Result<StorageLock> {
+            Ok(self.lock.acquire())
+        }
+    }
+    every_attempt_counts(Arc::new(Custom::default()));
+}
+
+/// The in-process lock is released when its holder is dropped, including on a panic, and is exclusive meanwhile.
+#[test]
+fn in_process_lock_is_exclusive_and_released_on_drop() {
+    let lock = InProcessLock::new();
+    let held = lock.acquire();
+    let other = lock.clone();
+    let waiter = std::thread::spawn(move || {
+        let t = Instant::now();
+        let _l = other.acquire();
+        t.elapsed()
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    drop(held);
+    assert!(waiter.join().unwrap() >= Duration::from_millis(250), "the second holder did not wait");
+
+    let l = lock.clone();
+    let _ = std::thread::spawn(move || {
+        let _held = l.acquire();
+        panic!("holder panics");
+    })
+    .join();
+    let _again = lock.acquire(); // would block forever if the panicking holder kept it
 }
 
 /// The lock blocks another process until it is released.
