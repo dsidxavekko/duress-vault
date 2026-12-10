@@ -21,8 +21,9 @@ jobs:
   # A tag runs no CI of its own: release only a commit that already passed CI, Mobile and the short fuzz run (push
   # it to main first). The Apple Silicon iOS workflow is left out: its runners are often unavailable. These workflows
   # skip commits that change only documentation, so walk back to the newest commit they ran on and
-  # require every commit after it to be documentation only. The OSV-Scanner workflow is left out too: it runs only
-  # when a lockfile changes and weekly, so most commits have no run of it; its findings show in code scanning.
+  # require every commit after it to be documentation only. The OSV-Scanner workflow is left out of the gate (it runs
+  # only when a lockfile changes and weekly, so most commits have no run of it); instead the osv job below scans the
+  # tagged commit itself, so an advisory published since the last weekly run stops the release.
   gate:
     name: CI passed on this commit
     runs-on: ubuntu-latest
@@ -38,9 +39,22 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: scripts/release-gate.sh "$GITHUB_SHA" ci.yml mobile.yml fuzz.yml
 
+  osv:
+    name: Known vulnerabilities in the tagged commit
+    uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1
+    permissions:
+      actions: read
+      contents: read
+      security-events: write # requested by the reusable workflow; nothing is uploaded (upload-sarif: false)
+    with:
+      scan-args: |-
+        --recursive
+        ./
+      upload-sarif: false
+
   android:
     name: Build Android and Linux
-    needs: gate
+    needs: [gate, osv]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -54,7 +68,7 @@ jobs:
           case "$tag" in "$crate"|"$crate"-*) ;; *) echo "tag $GITHUB_REF_NAME does not match version $crate" >&2; exit 1 ;; esac
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
-          toolchain: stable
+          toolchain: "1.100.1" # pinned: bump by hand together with the other workflows (DEVELOPMENT.md)
           targets: aarch64-linux-android, armv7-linux-androideabi, x86_64-linux-android
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
@@ -82,7 +96,7 @@ jobs:
 
   apple:
     name: Build iOS and macOS
-    needs: gate
+    needs: [gate, osv]
     runs-on: macos-latest
     timeout-minutes: 45
     steps:
@@ -91,7 +105,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
-          toolchain: stable
+          toolchain: "1.100.1" # pinned: bump by hand together with the other workflows (DEVELOPMENT.md)
           targets: aarch64-apple-ios, aarch64-apple-ios-sim, x86_64-apple-ios
       - run: scripts/build-ios.sh
       - run: PROFILE=release LANGUAGES=dart scripts/gen-bindings.sh
@@ -146,10 +160,13 @@ jobs:
           name: release-dist
           path: dist
       # Same subjects as before the split: the attestation names each file by its base name.
+      # SHA256SUMS is a subject too, so the checksum list itself is covered by the signed provenance.
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         id: attest
         with:
-          subject-path: dist/duress-*
+          subject-path: |
+            dist/duress-*
+            dist/SHA256SUMS
       # Ship the signed provenance with the release too, so it can be checked offline and found by tools that look
       # at release assets (OpenSSF Scorecard). One Sigstore bundle per line.
       - name: Add the provenance bundle to the release files

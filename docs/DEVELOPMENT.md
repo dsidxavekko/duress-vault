@@ -81,7 +81,15 @@ generation depends on it; `duress-core` and `duress-ffi` build without it.
 - `--locked` on every cargo build, test and lint, in CI and in `scripts/`; CI also fails if `Cargo.lock` changed.
   Tools installed with `cargo install` are pinned by version (`cargo-ndk` 4.1.2, `cargo-fuzz` 0.13.2,
   `cargo-llvm-cov` 0.9.4); Dependabot
-  cannot bump these, so update them by hand.
+  cannot bump these, so update them by hand. The same goes for the Rust toolchain: every workflow that used
+  `stable` pins one version (`1.100.1`; the MSRV job keeps `1.89`, fuzzing keeps `nightly`), so a new Rust release
+  cannot change a release build or CI result unnoticed. Bump it in all workflows in one pull request. Still
+  floating: the Android NDK (the newest one on the runner) and, outside release builds, Python and the Dart SDK.
+- Dependabot (monthly, grouped): GitHub Actions, Cargo, Gradle (`android/`) and pub (`dart/duress`,
+  `demo/flutter`). A Gradle update must regenerate `android/gradle/verification-metadata.xml` (below) on its branch
+  before it can pass. `dart/duress` commits no `pubspec.lock` (a library package; Dart's own advice), the demo does.
+- `cargo update` does not warn about yanked crates and OSV has no record of them; check with
+  `cargo install cargo-audit && cargo audit` (reports yanked versions) before a release.
 - `osv-scanner.yml` scans `Cargo.lock`, `fuzz/Cargo.lock`, the committed `pubspec.lock` files and
   `android/gradle/verification-metadata.xml` against the OSV database weekly and on every change to one of them.
   Reviewed exemptions live in the `osv-scanner.toml` next to each file (Rust: the root one; Android:
@@ -89,7 +97,8 @@ generation depends on it; `duress-core` and `duress-ffi` build without it.
   OpenSSF Scorecard's Vulnerabilities check scans the same way, without `--config`, so an exemption in the wrong
   directory still counts against the score. Check with `osv-scanner scan source -r ./` (no `--config`): it must
   report no issues. It is not part of the release gate, because most commits have no run of it; its findings go to
-  code scanning. The Android advisories are in the Gradle build tooling (AGP, lint, the Kotlin Gradle plugin), on
+  code scanning. The release workflow runs its own scan of the tagged commit (job `osv`), and the builds wait for
+  it, so an advisory published after the last weekly run still stops a release. The Android advisories are in the Gradle build tooling (AGP, lint, the Kotlin Gradle plugin), on
   the build classpath only, not in the AAR's runtime classpath; they carry a review date and are removed with the
   next AGP or Kotlin upgrade.
 - Every `actions/checkout` sets `persist-credentials: false`. The release packs its files in a job with a

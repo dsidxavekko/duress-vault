@@ -22,3 +22,23 @@ updates:
     ignore:
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]
+
+  # The Android library's Gradle build. Gradle verifies every artifact against android/gradle/verification-metadata.xml,
+  # which Dependabot does not update: regenerate it on the update branch (DEVELOPMENT.md, "Supply chain")
+  # before merging.
+  - package-ecosystem: gradle
+    directory: /android
+    schedule:
+      interval: monthly
+    groups:
+      gradle:
+        update-types: [minor, patch]
+
+  # The Dart package and the Flutter demo (whose pubspec.lock is committed).
+  - package-ecosystem: pub
+    directories: [/dart/duress, /demo/flutter]
+    schedule:
+      interval: monthly
+    groups:
+      pub:
+        update-types: [minor, patch]

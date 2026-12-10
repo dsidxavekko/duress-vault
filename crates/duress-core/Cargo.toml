@@ -6,6 +6,8 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
+# Not published on crates.io: the library ships as release assets (Android, iOS, Dart) built from this repository.
+publish = false
 
 [features]
 default = ["bip85"]
