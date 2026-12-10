@@ -13,7 +13,11 @@ vault files open unchanged. Changes that need action from an app are listed unde
 take. A future format change will come with a migration in the library: the whole file during a management session,
 otherwise one slot at a time as each PIN is used ([SPEC §10.3](docs/SPEC.md#103-format-migration-full-only-in-a-management-session-otherwise-per-slot)).
 
-## Unreleased
+## 0.1.0-alpha.7 — 2026-12-10
+
+**Three changes need action from some apps** (details under Changed): vaults created with Argon2id parameters
+above the new bounds no longer open; `addDecoy` and `addPanic` need a device secret unless the app opts out;
+Swift code needs `try` on the `Session` and `Admin` getters. The vault format stays v1.
 
 ### Security
 
@@ -64,7 +68,9 @@ otherwise one slot at a time as each PIN is used ([SPEC §10.3](docs/SPEC.md#103
   (`1.100.1`) instead of following `stable`.
 
 ### Changed
-
+- **Vaults created with Argon2id parameters above the new bounds no longer open** (`Corrupt`). The library's
+  defaults (64 MiB, 3 passes, 1 lane) and every value the documentation suggests are well inside them; an app that
+  set higher values in `KdfConfig` must recreate those vaults with lower ones before upgrading.
 - **`Session` and `Admin` have `wipe()`**, which wipes the open profile, its key and (for `Admin`) the vault
   directory on the Rust side at once instead of whenever the runtime finalises the object; later calls fail with
   the new error `Wiped`. To report that, `Session.profile()`, `storageKey()`, `blobKey()`, `blobName()` and the
@@ -105,9 +111,18 @@ otherwise one slot at a time as each PIN is used ([SPEC §10.3](docs/SPEC.md#103
   file. Offer restore or reset only when a fresh `unlock` returns `Corrupt` (`docs/API.md`, `docs/INTEGRATION.md`
   §3).
 
-- **Vaults created with Argon2id parameters above the new bounds no longer open** (`Corrupt`). The library's
-  defaults (64 MiB, 3 passes, 1 lane) and every value the documentation suggests are well inside them; an app that
-  set higher values in `KdfConfig` must recreate those vaults with lower ones before upgrading.
+### Project
+
+- Documentation of the limits found by two independent reviews (2026-12-09 and 2026-12-10): an unlock killed
+  between its two writes leaves the real profile in place ([SPEC §7](docs/SPEC.md)); what two copies of a vault
+  without a device secret reveal, and the device secret as the single root of trust ([SPEC §9](docs/SPEC.md));
+  BIP-85 decoys are linkable to the master seed by anyone who holds it ([INTEGRATION.md §6](docs/INTEGRATION.md));
+  the README's claims about atomicity, BIP-85 and wiping are qualified.
+- New tests: the iOS device-secret recipe in the demo (stable secret, concurrent first calls agree); API docs build
+  with `RUSTDOCFLAGS=-D warnings` in CI.
+- Release tags `v*` can no longer be deleted or moved.
+- `docs/DEVELOPMENT.md`: bugs found by the reviews, current test counts and timing numbers, and Argon2id timing on
+  a slow desktop CPU (Intel Celeron B830: 433 ms per attempt at the defaults).
 
 ## 0.1.0-alpha.6 — 2026-12-08
 
