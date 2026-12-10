@@ -476,8 +476,8 @@ was skipped on that phone.
   - *Decoys without a device secret were allowed by default* (#24), although without one they are provable from two
     copies of the file and guessable offline. `addDecoy`/`addPanic` now refuse unless the app sets
     `allowWithoutDeviceSecret`.
-  - *No deterministic wipe of an open profile* (#25): `Session`/`Admin` lived until finalisation. New `close()`,
-    error `Closed`; the BIP-85 mnemonic is also available as wipeable bytes; `heapWipingEnabled()` reports whether
+  - *No deterministic wipe of an open profile* (#25): `Session`/`Admin` lived until finalisation. New `wipe()`,
+    error `Wiped`; the BIP-85 mnemonic is also available as wipeable bytes; `heapWipingEnabled()` reports whether
     the zeroing allocator is in the build.
   - *`FileStorage::load` followed a symlink at the vault path* (#23) while writes refused one. Now refused.
   - *`open_admin` read the file once more only for the primary PIN* (#23). Every outcome now re-reads it; the
