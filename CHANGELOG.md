@@ -65,9 +65,9 @@ otherwise one slot at a time as each PIN is used ([SPEC §10.3](docs/SPEC.md#103
 
 ### Changed
 
-- **`Session` and `Admin` have `close()`**, which wipes the open profile, its key and (for `Admin`) the vault
+- **`Session` and `Admin` have `wipe()`**, which wipes the open profile, its key and (for `Admin`) the vault
   directory on the Rust side at once instead of whenever the runtime finalises the object; later calls fail with
-  the new error `Closed`. To report that, `Session.profile()`, `storageKey()`, `blobKey()`, `blobName()` and the
+  the new error `Wiped`. To report that, `Session.profile()`, `storageKey()`, `blobKey()`, `blobName()` and the
   same `Admin` methods now throw: Kotlin, Dart and Python code is unchanged, Swift needs `try` on calls that had none.
 - New `bip85MnemonicBytesFromSeed` returns the BIP-85 mnemonic as bytes the app can wipe; the `String` variant
   stays for compatibility. New `heapWipingEnabled()` tells whether the build zeroes the Rust heap (`wipe-alloc`).

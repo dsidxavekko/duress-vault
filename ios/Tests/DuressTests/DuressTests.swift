@@ -55,14 +55,14 @@ final class DuressTests: XCTestCase {
         XCTAssertEqual(UInt64(st.data!.count), vaultFileLen())
     }
 
-    func testCloseWipesTheHandle() throws {
+    func testWipeClearsTheHandle() throws {
         let session = try vault.unlock(pin: b("1379"))
-        session.close()
+        session.wipe()
         XCTAssertThrowsError(try session.profile()) { error in
-            guard case DuressError.Closed = error else { return XCTFail("expected Closed, got \(error)") }
+            guard case DuressError.Wiped = error else { return XCTFail("expected Wiped, got \(error)") }
         }
         let admin = try vault.openAdmin(pin: b("482915"))
-        admin.close()
+        admin.wipe()
         XCTAssertThrowsError(try admin.profiles())
         XCTAssertEqual(try secretOf("1379"), "decoy")
         let seed = Data(repeating: 0x42, count: 64)

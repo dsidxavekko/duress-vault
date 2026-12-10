@@ -83,14 +83,14 @@ class Bindings(unittest.TestCase):
         v = d.Vault.with_storage(MemStorage(), d.VaultConfig(device_secret=b"\x07" * 32, min_unlock_ms=0))
         v.create(FAST, b"1", prof("x")).add_decoy(b"2", prof("decoy"))
 
-    def test_close_wipes_the_handle(self):
+    def test_wipe_clears_the_handle(self):
         s = self.v.unlock(b"1379")
-        s.close()
-        with self.assertRaises(d.DuressError.Closed):
+        s.wipe()
+        with self.assertRaises(d.DuressError.Wiped):
             s.profile()
         admin = self.v.open_admin(b"482915")
-        admin.close()
-        with self.assertRaises(d.DuressError.Closed):
+        admin.wipe()
+        with self.assertRaises(d.DuressError.Wiped):
             admin.profiles()
         self.assertEqual(self.secret(b"1379"), "decoy")
         seed = b"\x42" * 64

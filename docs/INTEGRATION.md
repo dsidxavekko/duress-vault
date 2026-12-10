@@ -138,12 +138,14 @@ overwrite them when done:
 | Dart | `Uint8List` | `bytes.fillRange(0, bytes.length, 0)` | Copies the garbage collector made; `String`s |
 | Python | `bytes` | Cannot be wiped (immutable) | Use the Python bindings for tools and tests, not to hold real keys |
 
-**Close sessions.** A `Session` or `Admin` keeps the profile and its key on the Rust side until the runtime
-finalises the object (garbage collection, `deinit`, a finaliser), which may be much later. Call `close()` when the
-wallet locks or management is done: it wipes the Rust side at once, and any later call on that handle fails with
-`Closed`. Dropping the reference is not a wipe. A panic or a PIN change through another handle does not close
-sessions that are already open: lock the wallet (and close its session) before showing the PIN screen, so the real
-profile is never open while someone else types a PIN.
+**Wipe sessions.** A `Session` or `Admin` keeps the profile and its key on the Rust side until the runtime
+finalises the object (garbage collection, `deinit`, a finaliser), which may be much later. Call `wipe()` when the
+wallet locks or management is done: it wipes the Rust side at once, in every language, and any later call on that
+handle fails with `Wiped`. Dropping the reference is not a wipe. (Kotlin's generated `close()` and Dart's
+`dispose()` release the handle too, but `wipe()` is the one that works the same everywhere and does not depend on
+other references to the object.) A panic or a PIN change through another handle does not end sessions that are
+already open: lock the wallet (and wipe its session) before showing the PIN screen, so the real profile is never
+open while someone else types a PIN.
 
 **PINs never as `String`.** A text field yields a `String`, which cannot be wiped. Read the digits into a byte array
 as they are typed (a custom keypad, or the field's change callback appending to a buffer and clearing the field),

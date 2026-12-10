@@ -118,7 +118,7 @@ Future<void> _setup(String path, Map<String, String> v) => _withSecret(
         final decoy = admin.addDecoy(pin: decoyPin, profile: fake);
         admin.addPanic(pin: panicPin, opens: decoy, alsoWipe: []);
       } finally {
-        admin.close(); // wipe the real profile and the directory on the Rust side now, not at finalisation
+        admin.wipe(); // wipe the real profile and the directory on the Rust side now, not at finalisation
       }
     } finally {
       _wipe([
@@ -154,7 +154,7 @@ Future<UnlockOutcome> _unlock(String path, String pin) => _withSecret(
       try {
         p = session.profile();
       } finally {
-        session.close(); // the demo keeps only what it shows, so the session is not needed any longer
+        session.wipe(); // the demo keeps only what it shows, so the session is not needed any longer
       }
       try {
         final s = jsonDecode(utf8.decode(p.settings)) as Map<String, dynamic>;

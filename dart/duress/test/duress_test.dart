@@ -116,15 +116,15 @@ void main() {
     );
   });
 
-  test('close wipes the handle; mnemonic as bytes', () {
+  test('wipe clears the handle; mnemonic as bytes', () {
     final v = Vault.withStorage(storage: MemStorage(), config: noDelay);
     v.create(config: fast, primaryPin: b('1'), profile: prof('x'));
     final s = v.unlock(pin: b('1'));
-    s.close();
-    expect(() => s.profile(), throwsA(isA<ClosedDuressException>()));
+    s.wipe();
+    expect(() => s.profile(), throwsA(isA<WipedDuressException>()));
     final admin = v.openAdmin(pin: b('1'));
-    admin.close();
-    expect(() => admin.profiles(), throwsA(isA<ClosedDuressException>()));
+    admin.wipe();
+    expect(() => admin.profiles(), throwsA(isA<WipedDuressException>()));
     final seed = Uint8List(64)..fillRange(0, 64, 0x42);
     expect(
       bip85MnemonicBytesFromSeed(seed: seed, words: 12, index: 1),

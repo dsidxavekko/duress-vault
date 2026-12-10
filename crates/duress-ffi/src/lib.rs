@@ -5,7 +5,7 @@
 //! makes of PINs, `secret`, `settings` and keys. The byte arrays the foreign side receives are its own copies and
 //! are **not** zeroed by the library: wipe them in the app when done (`docs/INTEGRATION.md`).
 //!
-//! `Session.close()` and `Admin.close()` wipe the Rust side of an open profile at once, instead of whenever the
+//! `Session.wipe()` and `Admin.wipe()` wipe the Rust side of an open profile at once, instead of whenever the
 //! foreign runtime finalises the object.
 
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -51,8 +51,8 @@ pub enum DuressError {
     Kdf,
     #[error("storage error: {msg}")]
     Io { msg: String },
-    #[error("the session or admin handle was closed")]
-    Closed,
+    #[error("the session or admin handle was wiped")]
+    Wiped,
 }
 
 impl From<core::Error> for DuressError {
@@ -262,13 +262,13 @@ impl Vault {
 
 // ---------------------------------------------------------------- session
 
-/// `Some` until `close()`; dropping the core value wipes its key and profile.
+/// `Some` until `wipe()`; dropping the core value wipes its key and profile.
 type Handle<T> = Mutex<Option<T>>;
 
 fn open<T, R>(h: &Handle<T>, f: impl FnOnce(&mut T) -> Result<R>) -> Result<R> {
     match lock(h).as_mut() {
         Some(inner) => f(inner),
-        None => Err(DuressError::Closed),
+        None => Err(DuressError::Wiped),
     }
 }
 
@@ -303,9 +303,9 @@ impl Session {
         open(&self.inner, |s| Ok(s.set_settings(settings)?))
     }
 
-    /// Wipes this session's key and profile on the Rust side now; every later call fails with `Closed`. Closing
+    /// Wipes this session's key and profile on the Rust side now; every later call fails with `Wiped`. Closing
     /// twice is harmless. Copies the app already received (`profile()`, keys) are the app's to wipe.
-    pub fn close(&self) {
+    pub fn wipe(&self) {
         lock(&self.inner).take();
     }
 }
@@ -391,8 +391,8 @@ impl Admin {
     }
 
     /// Wipes the primary profile, its key and the vault directory on the Rust side now; every later call fails with
-    /// `Closed`. Closing twice is harmless.
-    pub fn close(&self) {
+    /// `Wiped`. Wiping twice is harmless.
+    pub fn wipe(&self) {
         lock(&self.inner).take();
     }
 }

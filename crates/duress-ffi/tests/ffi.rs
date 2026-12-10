@@ -207,31 +207,31 @@ fn decoys_need_a_device_secret_unless_allowed() {
     admin.add_panic(b"0000".to_vec(), d, vec![]).unwrap();
 }
 
-/// `close()` wipes the Rust side at once: every later call fails with `Closed`, closing twice is harmless, and the
+/// `wipe()` wipes the Rust side at once: every later call fails with `Wiped`, wiping twice is harmless, and the
 /// vault itself keeps working.
 #[test]
-fn closed_handles_refuse_every_call() {
+fn wiped_handles_refuse_every_call() {
     let (_, v, decoy, _) = setup();
     let s = v.unlock(b"1379".to_vec()).unwrap();
-    s.close();
-    s.close();
-    assert!(matches!(s.profile(), Err(DuressError::Closed)));
-    assert!(matches!(s.storage_key(), Err(DuressError::Closed)));
-    assert!(matches!(s.blob_key(), Err(DuressError::Closed)));
-    assert!(matches!(s.blob_name("wallet.db".into()), Err(DuressError::Closed)));
-    assert!(matches!(s.save(prof("x")), Err(DuressError::Closed)));
-    assert!(matches!(s.set_settings(vec![]), Err(DuressError::Closed)));
+    s.wipe();
+    s.wipe();
+    assert!(matches!(s.profile(), Err(DuressError::Wiped)));
+    assert!(matches!(s.storage_key(), Err(DuressError::Wiped)));
+    assert!(matches!(s.blob_key(), Err(DuressError::Wiped)));
+    assert!(matches!(s.blob_name("wallet.db".into()), Err(DuressError::Wiped)));
+    assert!(matches!(s.save(prof("x")), Err(DuressError::Wiped)));
+    assert!(matches!(s.set_settings(vec![]), Err(DuressError::Wiped)));
     assert_eq!(secret(&v, b"1379").unwrap(), b"decoy", "closing changes nothing in the file");
 
     let admin = v.open_admin(b"482915".to_vec()).unwrap();
-    admin.close();
-    assert!(matches!(admin.profile(), Err(DuressError::Closed)));
-    assert!(matches!(admin.profiles(), Err(DuressError::Closed)));
-    assert!(matches!(admin.read_decoy(decoy), Err(DuressError::Closed)));
-    assert!(matches!(admin.remove(decoy), Err(DuressError::Closed)));
-    assert!(matches!(admin.add_decoy(b"5555".to_vec(), prof("x")), Err(DuressError::Closed)));
-    assert!(matches!(admin.set_max_attempts(3), Err(DuressError::Closed)));
-    assert!(!DuressError::Closed.to_string().is_empty());
+    admin.wipe();
+    assert!(matches!(admin.profile(), Err(DuressError::Wiped)));
+    assert!(matches!(admin.profiles(), Err(DuressError::Wiped)));
+    assert!(matches!(admin.read_decoy(decoy), Err(DuressError::Wiped)));
+    assert!(matches!(admin.remove(decoy), Err(DuressError::Wiped)));
+    assert!(matches!(admin.add_decoy(b"5555".to_vec(), prof("x")), Err(DuressError::Wiped)));
+    assert!(matches!(admin.set_max_attempts(3), Err(DuressError::Wiped)));
+    assert!(!DuressError::Wiped.to_string().is_empty());
     assert_eq!(secret(&v, b"1379").unwrap(), b"decoy");
 }
 

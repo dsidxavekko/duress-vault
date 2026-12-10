@@ -76,13 +76,13 @@ class DuressInstrumentedTest {
     }
 
     @Test
-    fun closeWipesTheHandle() {
+    fun wipeClearsTheHandle() {
         val session = vault.unlock(b("1379"))
-        session.close()
-        assertThrows<DuressException.Closed> { session.profile() }
+        session.wipe()
+        assertThrows<DuressException.Wiped> { session.profile() }
         val admin = vault.openAdmin(b("482915"))
-        admin.close()
-        assertThrows<DuressException.Closed> { admin.profiles() }
+        admin.wipe()
+        assertThrows<DuressException.Wiped> { admin.profiles() }
         assertEquals("decoy", secretOf("1379"))
         val seed = ByteArray(64) { 0x42 }
         assertTrue(bip85MnemonicBytesFromSeed(seed, 12u, 1u).contentEquals(bip85MnemonicFromSeed(seed, 12u, 1u).toByteArray()))
