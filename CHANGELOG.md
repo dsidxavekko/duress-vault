@@ -65,6 +65,13 @@ otherwise one slot at a time as each PIN is used ([SPEC §10.3](docs/SPEC.md#103
 
 ### Changed
 
+- **`addDecoy` and `addPanic` now need a device secret.** On a vault opened without `deviceSecret` they fail with
+  `InvalidArgument`, unless the new `VaultConfig.allowWithoutDeviceSecret` (Rust:
+  `VaultOptions::allow_without_device_secret`) is set. Without a device secret the outer key is public, so a copied
+  file can be guessed offline and two copies of it show whether an unlock was real, decoy, panic or wrong; decoys and
+  panic PINs made that way were never deniable. Apps that pass a device secret need no change; tests and demos
+  without one set the flag. Existing vaults open and are managed as before; `duress-check` reports the flag set to
+  `true` as an error.
 - **Changing a decoy's PIN returns `InUse` while a damaged panic slot exists** (one that decrypts but does not
   decode; only a damaged or crafted file has one). Before, the change succeeded and that panic PIN kept the old
   decoy key, so entering it later wiped the real profile and then failed with `Corrupt` instead of opening the

@@ -49,7 +49,10 @@ fn stored_files_unlock_as_recorded() {
         let device_secret = v["device_secret"].as_str().map(|h| <[u8; 32]>::try_from(hex::decode(h).unwrap()).unwrap());
         let st = Arc::new(MemoryStorage::new());
         st.replace(Some(file));
-        let vault = Vault::new(st, VaultOptions { device_secret, min_unlock_duration: Duration::ZERO });
+        let vault = Vault::new(
+            st,
+            VaultOptions { device_secret, min_unlock_duration: Duration::ZERO, allow_without_device_secret: true },
+        );
         for expected in v["unlocks"].as_array().unwrap() {
             let pin = expected["pin"].as_str().unwrap();
             assert_eq!(&result(&vault, pin), expected, "{} pin {pin}", path.display());
@@ -89,7 +92,10 @@ fn malformed_panic_slot_wipes_in_one_write() {
     }
     let kdf = KdfParams { m_cost_kib: 64, t_cost: 1, p_cost: 1 };
     let st = Arc::new(Counting::default());
-    let v = Vault::new(st.clone(), VaultOptions { device_secret: None, min_unlock_duration: Duration::ZERO });
+    let v = Vault::new(
+        st.clone(),
+        VaultOptions { device_secret: None, min_unlock_duration: Duration::ZERO, allow_without_device_secret: true },
+    );
     let mut a =
         v.create(CreateOptions { kdf, max_attempts: 0 }, b"482915", Profile::new(b"real".to_vec(), vec![])).unwrap();
     let d = a.add_decoy(b"1379", Profile::new(b"decoy".to_vec(), vec![])).unwrap();
@@ -112,7 +118,10 @@ fn malformed_panic_slot_wipes_in_one_write() {
 fn damaged_panic_slot_does_not_block_admin() {
     let kdf = KdfParams { m_cost_kib: 64, t_cost: 1, p_cost: 1 };
     let st = Arc::new(MemoryStorage::default());
-    let v = Vault::new(st.clone(), VaultOptions { device_secret: None, min_unlock_duration: Duration::ZERO });
+    let v = Vault::new(
+        st.clone(),
+        VaultOptions { device_secret: None, min_unlock_duration: Duration::ZERO, allow_without_device_secret: true },
+    );
     let mut a =
         v.create(CreateOptions { kdf, max_attempts: 0 }, b"482915", Profile::new(b"real".to_vec(), vec![])).unwrap();
     let da = a.add_decoy(b"1379", Profile::new(b"a".to_vec(), vec![])).unwrap();
@@ -156,7 +165,10 @@ fn damaged_panic_slot_does_not_block_admin() {
 fn decoy_pin_change_works_again_after_the_damaged_panic_slot_is_removed() {
     let kdf = KdfParams { m_cost_kib: 64, t_cost: 1, p_cost: 1 };
     let st = Arc::new(MemoryStorage::default());
-    let v = Vault::new(st.clone(), VaultOptions { device_secret: None, min_unlock_duration: Duration::ZERO });
+    let v = Vault::new(
+        st.clone(),
+        VaultOptions { device_secret: None, min_unlock_duration: Duration::ZERO, allow_without_device_secret: true },
+    );
     let mut a =
         v.create(CreateOptions { kdf, max_attempts: 0 }, b"482915", Profile::new(b"real".to_vec(), vec![])).unwrap();
     let d = a.add_decoy(b"1379", Profile::new(b"decoy".to_vec(), vec![])).unwrap();

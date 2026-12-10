@@ -8,7 +8,7 @@ import XCTest
 /// Runs the iOS build of duress-ffi (simulator or device) through the Swift bindings.
 final class DuressTests: XCTestCase {
     let fast = CreateConfig(kdf: KdfConfig(mCostKib: 64, tCost: 1, pCost: 1), maxAttempts: 0)
-    let noDelay = VaultConfig(deviceSecret: nil, minUnlockMs: 0)
+    let noDelay = VaultConfig(deviceSecret: nil, minUnlockMs: 0, allowWithoutDeviceSecret: true)
 
     func b(_ s: String) -> Data { Data(s.utf8) }
     func prof(_ s: String) -> Profile { Profile(secret: b(s), settings: b("{}")) }
@@ -53,6 +53,14 @@ final class DuressTests: XCTestCase {
         XCTAssertEqual(try secretOf("1379"), "decoy")
         assertInvalidPin { _ = try vault.unlock(pin: b("9999")) }
         XCTAssertEqual(UInt64(st.data!.count), vaultFileLen())
+    }
+
+    func testDecoysNeedADeviceSecretUnlessAllowed() throws {
+        let strict = try Vault.withStorage(storage: MemStorage(), config: VaultConfig(deviceSecret: nil, minUnlockMs: 0))
+        let admin = try strict.create(config: fast, primaryPin: b("482915"), profile: prof("real"))
+        XCTAssertThrowsError(try admin.addDecoy(pin: b("1379"), profile: prof("decoy"))) { error in
+            guard case DuressError.InvalidArgument = error else { return XCTFail("expected InvalidArgument, got \(error)") }
+        }
     }
 
     func testPanicWipesRealProfile() throws {

@@ -90,7 +90,10 @@ fn measure(samples: usize, min_unlock: Duration, inject_leak: bool, mode: Mode) 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("c7");
         let storage = Arc::new(Probe { file: FileStorage::new(&path), extra_write: AtomicBool::new(false) });
-        let v = Vault::new(storage.clone(), VaultOptions { device_secret: None, min_unlock_duration: min_unlock });
+        let v = Vault::new(
+            storage.clone(),
+            VaultOptions { device_secret: None, min_unlock_duration: min_unlock, allow_without_device_secret: true },
+        );
         let mut admin = v
             .create(
                 CreateOptions { kdf, max_attempts: u32::from(mode == Mode::AutoWipe) },

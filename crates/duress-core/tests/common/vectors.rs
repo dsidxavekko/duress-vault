@@ -153,7 +153,11 @@ pub fn run(s: &Scenario) -> Value {
         let st = Arc::new(MemoryStorage::new());
         let v = Vault::new(
             st.clone(),
-            VaultOptions { device_secret: s.device_secret, min_unlock_duration: Duration::ZERO },
+            VaultOptions {
+                device_secret: s.device_secret,
+                min_unlock_duration: Duration::ZERO,
+                allow_without_device_secret: true,
+            },
         );
         let mut admin = None;
         let mut ids: Vec<Option<ProfileId>> = Vec::new();

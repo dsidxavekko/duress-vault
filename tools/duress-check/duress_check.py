@@ -79,7 +79,8 @@ RULES = {
         "error",
         "Vault opened without a device secret",
         "Pass a 32-byte device secret from Android Keystore / iOS Secure Enclave in VaultConfig, otherwise a copied "
-        "vault file can be brute-forced offline.",
+        "vault file can be brute-forced offline. Do not set allowWithoutDeviceSecret in a release build: without a "
+        "device secret decoys and panic PINs are not deniable.",
         "§1",
     ),
     "unlock-padding": (
@@ -568,6 +569,10 @@ class Scanner:
                     self.add_at("device-secret", src, start, "VaultConfig(…) without deviceSecret")
                 elif ds is not None and ds in ("null", "nil", "None"):
                     self.add_at("device-secret", src, start, f"VaultConfig(…) with deviceSecret {ds}")
+                allow = self._named(args, "allowWithoutDeviceSecret") or self._named(args, "allow_without_device_secret")
+                if allow in ("true", "True"):
+                    self.add_at("device-secret", src, start,
+                                "VaultConfig(…) allows decoys and panic PINs without a device secret")
                 ms = _int_literal(self._named(args, "minUnlockMs") or self._named(args, "min_unlock_ms"))
                 if ms is not None and ms < MIN_UNLOCK_MS:
                     self.add_at("unlock-padding", src, start,

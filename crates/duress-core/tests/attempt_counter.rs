@@ -53,7 +53,10 @@ fn set_counter(st: &MemoryStorage, value: u32) {
 /// Primary, one decoy and a panic PIN that opens the decoy; no attempt limit.
 fn setup() -> (Vault, Arc<MemoryStorage>) {
     let st = Arc::new(MemoryStorage::new());
-    let v = Vault::new(st.clone(), VaultOptions { device_secret: None, min_unlock_duration: Duration::ZERO });
+    let v = Vault::new(
+        st.clone(),
+        VaultOptions { device_secret: None, min_unlock_duration: Duration::ZERO, allow_without_device_secret: true },
+    );
     let opts = CreateOptions { kdf: KdfParams { m_cost_kib: 64, t_cost: 1, p_cost: 1 }, max_attempts: 0 };
     let mut admin = v.create(opts, PRIMARY, Profile::new(b"real".to_vec(), Vec::new())).unwrap();
     let d = admin.add_decoy(DECOY, Profile::new(b"decoy".to_vec(), Vec::new())).unwrap();

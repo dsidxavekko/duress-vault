@@ -31,7 +31,7 @@ import uniffi.duress_ffi.vaultFileLen
 @RunWith(AndroidJUnit4::class)
 class DuressInstrumentedTest {
     private val fast = CreateConfig(KdfConfig(64u, 1u, 1u), 0u)
-    private val noDelay = VaultConfig(null, 0uL)
+    private val noDelay = VaultConfig(null, 0uL, allowWithoutDeviceSecret = true)
 
     private fun b(s: String) = s.toByteArray()
     private fun prof(s: String) = Profile(b(s), b("{}"))
@@ -70,6 +70,12 @@ class DuressInstrumentedTest {
             return
         }
         throw AssertionError("expected ${T::class.simpleName}")
+    }
+
+    @Test
+    fun decoysNeedADeviceSecretUnlessAllowed() {
+        val admin = Vault.withStorage(MemStorage(), VaultConfig(null, 0uL)).create(fast, b("482915"), prof("real"))
+        assertThrows<DuressException.InvalidArgument> { admin.addDecoy(b("1379"), prof("decoy")) }
     }
 
     @Test

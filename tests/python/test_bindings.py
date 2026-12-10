@@ -9,7 +9,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "bindings
 import duress_ffi as d  # noqa: E402
 
 FAST = d.CreateConfig(kdf=d.KdfConfig(m_cost_kib=64, t_cost=1, p_cost=1), max_attempts=0)
-CFG = d.VaultConfig(device_secret=None, min_unlock_ms=0)
+CFG = d.VaultConfig(device_secret=None, min_unlock_ms=0, allow_without_device_secret=True)
 
 
 def prof(s):
@@ -74,6 +74,14 @@ class Bindings(unittest.TestCase):
                 other.unlock(b"1")
         with self.assertRaises(d.DuressError.InvalidArgument):
             d.Vault.with_file("x", d.VaultConfig(device_secret=b"short", min_unlock_ms=0))
+
+    def test_decoys_need_a_device_secret_unless_allowed(self):
+        v = d.Vault.with_storage(MemStorage(), d.VaultConfig(device_secret=None, min_unlock_ms=0))
+        admin = v.create(FAST, b"1", prof("x"))
+        with self.assertRaises(d.DuressError.InvalidArgument):
+            admin.add_decoy(b"2", prof("decoy"))
+        v = d.Vault.with_storage(MemStorage(), d.VaultConfig(device_secret=b"\x07" * 32, min_unlock_ms=0))
+        v.create(FAST, b"1", prof("x")).add_decoy(b"2", prof("decoy"))
 
     def test_min_unlock(self):
         v = d.Vault.with_storage(MemStorage(), d.VaultConfig(device_secret=None, min_unlock_ms=100))

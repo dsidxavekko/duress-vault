@@ -10,7 +10,7 @@ use duress_core::*;
 const PRIMARY: &[u8] = b"482915";
 
 fn opts() -> VaultOptions {
-    VaultOptions { device_secret: None, min_unlock_duration: Duration::ZERO }
+    VaultOptions { device_secret: None, min_unlock_duration: Duration::ZERO, allow_without_device_secret: true }
 }
 
 /// Without a shared lock, two vaults on one file interleave read–change–write and lose counted attempts, so
