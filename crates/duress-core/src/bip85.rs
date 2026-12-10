@@ -5,10 +5,10 @@
 //!
 //! Key material: the `bitcoin` crate's `Xpriv` is `Copy` and has no `Zeroize`/`Drop`, so it cannot wipe itself.
 //! Every `Xpriv` this module creates (the master from a seed, the derived child) lives in one function and is wiped
-//! in place with [`wipe_xpriv`] before that function returns, on the error path too. The derived entropy and the
+//! in place with `wipe_xpriv` before that function returns, on the error path too. The derived entropy and the
 //! returned phrase are `Zeroizing`, and the intermediate `bip39::Mnemonic` wipes its word indices when dropped (the
 //! crate's `zeroize` feature). What this cannot reach, all of it short-lived: the intermediate keys and HMAC-SHA512
-//! states inside `bitcoin`'s `new_master`/`derive_priv`, the HMAC-SHA512 state of [`hmac_sha512`] (the `hmac`
+//! states inside `bitcoin`'s `new_master`/`derive_priv`, the HMAC-SHA512 state of `hmac_sha512` (the `hmac`
 //! crate does not wipe it; the tag is wiped), the buffers `Mnemonic::to_string` grows while it builds the phrase,
 //! and by-value stack temporaries the compiler makes when values move. Heap copies are covered by `duress-ffi`'s
 //! `wipe_alloc` in FFI builds only: a Rust app that calls this module directly gets no such cover. Stack residue is

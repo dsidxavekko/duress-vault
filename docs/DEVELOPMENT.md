@@ -116,11 +116,11 @@ that fails these checks is not merged.
 
 | Language | Where | Style guide | Enforced in CI |
 | --- | --- | --- | --- |
-| Rust (primary) | `crates/`, `fuzz/` | [Rust Style Guide](https://doc.rust-lang.org/style-guide/), [Rust API Guidelines](https://rust-lang.github.io/api-guidelines/) | `cargo fmt --check` (`rustfmt.toml`, width 120); `cargo clippy -- -D warnings`; `RUSTFLAGS=-D warnings` |
+| Rust (primary) | `crates/`, `fuzz/` | [Rust Style Guide](https://doc.rust-lang.org/style-guide/), [Rust API Guidelines](https://rust-lang.github.io/api-guidelines/) | `cargo fmt --check` (`rustfmt.toml`, width 120); `cargo clippy -- -D warnings`; `RUSTFLAGS=-D warnings`; `RUSTDOCFLAGS=-D warnings cargo doc` |
 | Dart | `dart/duress` (hand-written code; `lib/src` is generated) | [Effective Dart](https://dart.dev/effective-dart) | `dart format --set-exit-if-changed`; `dart analyze --fatal-infos` |
 | Kotlin | `android/duress/src` (hand-written code; the bindings are generated) | [Kotlin coding conventions](https://kotlinlang.org/docs/coding-conventions.html) | compiled and tested; style checked in review |
 | Python | `reference/python`, `tools/duress-check`, `tests/python` | [PEP 8](https://peps.python.org/pep-0008/); standard library only | tested; style checked in review |
-| Swift | `ios/Tests` | [Swift API Design Guidelines](https://www.swift.org/documentation/api-design-guidelines/) | compiled and tested |
+| Swift | `ios/Tests`, `demo/flutter/ios` | [Swift API Design Guidelines](https://www.swift.org/documentation/api-design-guidelines/) | compiled and tested |
 
 Generated code (UniFFI bindings in every language) is not edited by hand: change the generator or its patches.
 
@@ -164,6 +164,7 @@ file, the FFI layer 95 %, the build-time Dart generator 74 %). Notable changes g
 | `dart/duress/test/timing_check_test.dart` | Timing harness with a fake clock: Welch's t against a hand-computed value, cropping of stalled samples before it (as in timing.rs; a leak hidden by stalls fails, equal samples with stalls pass), medians, a planted +8 ms leak fails, reset and PIN entry are not timed, shuffled and reproducible order, argument errors. Checked with mutants. Also the report line (medians, pairs, no raw samples); constant samples with different means fail | 35 |
 | `demo/flutter/integration_test/unlock_timing_test.dart` | App-level timing through the demo's UI: 30 attempts per outcome, every pair below 4.5 (Android and iOS) | 1 |
 | `demo/flutter/integration_test/duress_flow_test.dart` | End to end through the UI: setup (a 4-digit PIN refused), the PIN scenario (15 checks), no access without the device secret (Android and iOS); on iOS the vault directory is still excluded from backup after all the writes | 1 |
+| `demo/flutter/ios/RunnerTests/RunnerTests.swift` | The demo's iOS device-secret recipe in the app as host (Keychain path on the simulator): the secret is 32 bytes and stable; 8 concurrent first calls agree on one secret, five rounds (fails on the recipe without the lock and `errSecDuplicateItem` handling) | 2 |
 | `fuzz/fuzz_targets/` | libFuzzer on nightly: `decode_slot`, `parse_inner` (no panics, round-trips), `vault_ops` (crafted files + action sequences: no panics, fixed file size, profile ids in range) | 3 targets |
 | `android/duress/src/androidTest/.../DuressInstrumentedTest.kt` | Android build via Kotlin: PINs, panic, management, Keystore device secret (also 8 concurrent first calls agreeing on one key: without `@Synchronized` the Keystore replaces the key mid-use and the test fails with `KeyPermanentlyInvalidatedException`), Argon2id timing and benchmark | 8 |
 
@@ -219,7 +220,7 @@ these workflows. The required iOS checks (`ios.yml`, called from `mobile.yml`) r
 workflow, even with `continue-on-error`. The same checks on Apple Silicon run separately and optionally
 (`ios-arm64.yml`, on pushes and daily). Intel runners are supported by GitHub until August 2027. The Intel job
 runs only the Swift tests: Flutter is dropping Intel Macs and the demo took ~30 minutes there. The iOS demo end to
-end runs on Apple Silicon daily and on manual runs (`gh workflow run ios-arm64.yml`, e.g. before a release); the
+end and its native tests (`RunnerTests`) run on Apple Silicon daily and on manual runs (`gh workflow run ios-arm64.yml`, e.g. before a release); the
 Android demo runs on every push. Flutter sometimes loses the app's VM service on CI machines, so the iOS demo
 (`ios.yml`) gets one retry with a 15-minute limit per attempt. On Android, adb drops the emulator instead ("device
 offline"), so `scripts/ci-android-demo.sh` builds the app once first, retries only when an attempt's output shows a
@@ -464,8 +465,9 @@ was skipped on that phone.
   serialise writers itself.
 - Without a device secret the library cannot authenticate slot kinds against someone who can replace the file and
   knows one PIN (SPEC §9). Wallets should always pass a device secret.
-- The iOS device-secret changes (lock, `errSecDuplicateItem`) were only syntax-checked locally; the iOS simulator
-  jobs in CI build and run the demo.
+- The iOS device-secret recipe is tested on the simulator only (demo `RunnerTests`, Keychain path; the simulator
+  has no Secure Enclave). Its concurrency test fails on the recipe before the lock and `errSecDuplicateItem`
+  handling (8 parallel first calls get different secrets).
 - uniffi-dart is marked "experimental".
 - The PIN scenario's state snapshot must leave out files the system writes on its own schedule (AndroidX
   ProfileInstaller's `files/profileInstalled` appears a few seconds after the first launch and failed the first
