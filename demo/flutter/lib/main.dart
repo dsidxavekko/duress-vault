@@ -69,48 +69,67 @@ Future<void> resetDemo() async {
 const _device = MethodChannel('duress/device');
 
 /// 32 bytes from the platform's hardware-backed key store; the same for every profile.
+///
+/// Returns a copy the caller owns and can wipe: the bytes the platform channel delivers may be a read-only view of
+/// the message, which the Dart runtime frees on its own.
 Future<Uint8List> deviceSecret() async {
   final secret = await _device.invokeMethod<Uint8List>('deviceSecret');
   if (secret == null || secret.length != 32) {
     throw StateError('device secret unavailable');
   }
-  return secret;
+  return Uint8List.fromList(secret);
 }
 
 // Vault work (Argon2id, 64 MiB) runs in a background isolate so the UI never freezes; only plain data
 // crosses the isolate boundary.
+//
+// The device secret is fetched for each operation and never kept in widget state: the main isolate wipes its copy
+// once the work is done, and the background isolate wipes the copy it received. The copy in the message between the
+// isolates is the Dart runtime's and cannot be wiped (docs/INTEGRATION.md §2).
 
-Future<void> _setup(String path, Uint8List secret, Map<String, String> v) =>
-    Isolate.run(() {
-      final realPin = _bytes(v['realPin']!);
-      final decoyPin = _bytes(v['decoyPin']!);
-      final panicPin = _bytes(v['panicPin']!);
-      final real = _profile(v['realName']!, v['realBalance']!);
-      final fake = _profile(v['decoyName']!, v['decoyBalance']!);
-      try {
-        final vault = Vault.withFile(
-          path: path,
-          config: VaultConfig(deviceSecret: secret),
-        );
-        final admin = vault.create(
-          config: CreateConfig(kdf: KdfConfig()),
-          primaryPin: realPin,
-          profile: real,
-        );
-        final decoy = admin.addDecoy(pin: decoyPin, profile: fake);
-        admin.addPanic(pin: panicPin, opens: decoy, alsoWipe: []);
-      } finally {
-        _wipe([
-          realPin,
-          decoyPin,
-          panicPin,
-          real.secret,
-          real.settings,
-          fake.secret,
-          fake.settings,
-        ]);
-      }
-    });
+/// Runs [work] with a freshly fetched device secret and wipes this isolate's copy afterwards.
+Future<T> _withSecret<T>(Future<T> Function(Uint8List secret) work) async {
+  final secret = await deviceSecret();
+  try {
+    return await work(secret);
+  } finally {
+    _wipe([secret]);
+  }
+}
+
+Future<void> _setup(String path, Map<String, String> v) => _withSecret(
+  (secret) => Isolate.run(() {
+    final realPin = _bytes(v['realPin']!);
+    final decoyPin = _bytes(v['decoyPin']!);
+    final panicPin = _bytes(v['panicPin']!);
+    final real = _profile(v['realName']!, v['realBalance']!);
+    final fake = _profile(v['decoyName']!, v['decoyBalance']!);
+    try {
+      final vault = Vault.withFile(
+        path: path,
+        config: VaultConfig(deviceSecret: secret),
+      );
+      final admin = vault.create(
+        config: CreateConfig(kdf: KdfConfig()),
+        primaryPin: realPin,
+        profile: real,
+      );
+      final decoy = admin.addDecoy(pin: decoyPin, profile: fake);
+      admin.addPanic(pin: panicPin, opens: decoy, alsoWipe: []);
+    } finally {
+      _wipe([
+        secret,
+        realPin,
+        decoyPin,
+        panicPin,
+        real.secret,
+        real.settings,
+        fake.secret,
+        fake.settings,
+      ]);
+    }
+  }),
+);
 
 class UnlockOutcome {
   final WalletView? wallet; // null: wrong PIN
@@ -119,30 +138,31 @@ class UnlockOutcome {
 }
 
 /// Opens whichever profile the PIN belongs to. Never says which kind of profile was opened.
-Future<UnlockOutcome> _unlock(String path, Uint8List secret, String pin) =>
-    Isolate.run(() {
-      final pinBytes = _bytes(pin);
+Future<UnlockOutcome> _unlock(String path, String pin) => _withSecret(
+  (secret) => Isolate.run(() {
+    final pinBytes = _bytes(pin);
+    try {
+      final p = Vault.withFile(
+        path: path,
+        config: VaultConfig(deviceSecret: secret),
+      ).unlock(pin: pinBytes).profile();
       try {
-        final p = Vault.withFile(
-          path: path,
-          config: VaultConfig(deviceSecret: secret),
-        ).unlock(pin: pinBytes).profile();
-        try {
-          final s = jsonDecode(utf8.decode(p.settings)) as Map<String, dynamic>;
-          return UnlockOutcome(
-            WalletView(s['name'] as String, s['balance'] as String),
-          );
-        } finally {
-          _wipe([p.secret, p.settings]);
-        }
-      } on InvalidPinDuressException {
-        return const UnlockOutcome(null);
-      } on CorruptDuressException {
-        return const UnlockOutcome(null, unreadable: true);
+        final s = jsonDecode(utf8.decode(p.settings)) as Map<String, dynamic>;
+        return UnlockOutcome(
+          WalletView(s['name'] as String, s['balance'] as String),
+        );
       } finally {
-        _wipe([pinBytes]);
+        _wipe([p.secret, p.settings]);
       }
-    });
+    } on InvalidPinDuressException {
+      return const UnlockOutcome(null);
+    } on CorruptDuressException {
+      return const UnlockOutcome(null, unreadable: true);
+    } finally {
+      _wipe([secret, pinBytes]);
+    }
+  }),
+);
 
 class DemoApp extends StatelessWidget {
   const DemoApp({super.key});
@@ -164,7 +184,6 @@ class Root extends StatefulWidget {
 
 class _RootState extends State<Root> {
   String? _path;
-  Uint8List? _secret;
   bool? _exists;
   String? _loadError;
   bool _unreadable = false;
@@ -181,11 +200,11 @@ class _RootState extends State<Root> {
     if (_loadError != null) setState(() => _loadError = null);
     try {
       final path = await vaultPath();
-      final secret = await deviceSecret();
+      // Only checks that the platform can provide the secret; each vault operation fetches its own copy.
+      _wipe([await deviceSecret()]);
       if (!mounted) return;
       setState(() {
         _path = path;
-        _secret = secret;
         _exists = File(path).existsSync();
       });
     } catch (e) {
@@ -225,7 +244,7 @@ class _RootState extends State<Root> {
     if (!_exists!) {
       return SetupScreen(
         onCreate: (values) async {
-          await _setup(_path!, _secret!, values);
+          await _setup(_path!, values);
           setState(() => _exists = true);
         },
       );
@@ -249,7 +268,7 @@ class _RootState extends State<Root> {
     }
     return LockScreen(
       onUnlock: (pin) async {
-        final r = await _unlock(_path!, _secret!, pin);
+        final r = await _unlock(_path!, pin);
         setState(() {
           _open = r.wallet;
           _unreadable = r.unreadable;

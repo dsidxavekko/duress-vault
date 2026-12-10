@@ -63,6 +63,16 @@ otherwise one slot at a time as each PIN is used ([SPEC §10.3](docs/SPEC.md#103
   warning), `weak-kdf` (a `KdfConfig` literal below 64 MiB or 3 passes, warning) and `app-storage`
   (`Vault.withStorage`, warning: atomic replace, no rollback and one process are then the app's job). A wallet
   that sets these on purpose can silence the line with `// duress-check: ignore[rule]`.
+- Device-secret recipes (`docs/INTEGRATION.md` §1, the demo, the instrumented test) are safe for concurrent first
+  calls. Android: `DeviceSecret.get` is `@Synchronized` — generating under an existing alias replaces the Keystore
+  key, so two first calls at once could leave a vault sealed to a key that no longer exists (every PIN `Corrupt`).
+  iOS: creation under an `NSLock`, and `errSecDuplicateItem` from `SecItemAdd` loads the stored item instead of
+  failing. New instrumented test `concurrentFirstDeviceSecretCallsAgree` (fails without the synchronisation).
+- The demo no longer keeps the device secret in widget state: each vault operation fetches its own copy, and both
+  isolates wipe theirs when done. `deviceSecret()` now returns a copy, because the bytes a platform channel delivers
+  can be read-only.
+- `bip39::Mnemonic` is built with the crate's `zeroize` feature, so the BIP-85 helper's intermediate mnemonic wipes
+  its word indices when dropped; the module notes now list what is still not wiped.
 - Documentation: PIN length, KDF strength and `minUnlockMs` are the wallet's to choose and enforce; the library
   accepts any value its bounds allow (`docs/API.md`, `docs/INTEGRATION.md` §3). `docs/API.md` also lists the new KDF
   bounds.

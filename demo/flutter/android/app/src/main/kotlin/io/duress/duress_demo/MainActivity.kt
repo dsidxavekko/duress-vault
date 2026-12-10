@@ -45,6 +45,12 @@ object DeviceSecret {
     private const val ALIAS = "c7" // neutral: nothing about duress or profiles
     private val LABEL = "duress/v1/device-secret".toByteArray()
 
+    /**
+     * Synchronized: generating a key under an alias that already exists replaces it, so two first calls at once
+     * (background threads, several Flutter isolates) could each generate, and a vault created in between would be
+     * sealed to a key that no longer exists. The HMAC is taken from whatever key is in the Keystore afterwards.
+     */
+    @Synchronized
     fun get(@Suppress("UNUSED_PARAMETER") context: Context): ByteArray {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         if (!ks.containsAlias(ALIAS)) generate()
