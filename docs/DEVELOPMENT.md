@@ -101,6 +101,9 @@ generation depends on it; `duress-core` and `duress-ffi` build without it.
   it, so an advisory published after the last weekly run still stops a release. The Android advisories are in the Gradle build tooling (AGP, lint, the Kotlin Gradle plugin), on
   the build classpath only, not in the AAR's runtime classpath; they carry a review date and are removed with the
   next AGP or Kotlin upgrade.
+- Every action is pinned to a full commit SHA; the repository setting "Require actions to be pinned to a full-length
+  commit SHA" rejects a workflow that is not. Dependabot alerts and Dependabot security updates are on, so a
+  vulnerable dependency gets its own pull request outside the monthly schedule.
 - Every `actions/checkout` sets `persist-credentials: false`. The release packs its files in a job with a
   read-only token; only the `publish` job holds write permissions, and it runs no repository code.
 - Gradle: both wrappers pin the distribution's SHA-256 (`distributionSha256Sum`), and `android/` verifies every
@@ -136,15 +139,20 @@ Generated code (UniFFI bindings in every language) is not edited by hand: change
 ## Changes to main
 
 Every change goes through a pull request: the repository ruleset "Protect main" rejects direct pushes,
-force-pushes and deleting the branch, and nobody can bypass it. A pull request needs no approving review while the
-project has one maintainer, and it is merged only after CI passes (documentation-only changes skip CI by design, see
-[How to run everything](#how-to-run-everything)). Work on a branch, open the pull request with `gh pr create`, and
-merge it with `gh pr merge --squash` once the checks are green.
+force-pushes and deleting the branch, and nobody can bypass it. It also requires a linear history (only squash
+merges are enabled) and these status checks: `CI result` (`ci.yml`) and CodeQL's `Analyze (rust)`,
+`Analyze (python)` and `Analyze (actions)`. A pull request needs no approving review while the project has one
+maintainer. On a documentation-only pull request the CI jobs are skipped by design (job `changes` in `ci.yml`, see
+[How to run everything](#how-to-run-everything)) and `CI result` still passes; a push of documentation only to
+`main` skips `ci.yml` entirely. Work on a branch, open the pull request with `gh pr create`, and merge it with
+`gh pr merge --squash` once the checks are green.
 
 Release tags (`v*`) are protected by the ruleset "Protect release tags": once pushed, a tag cannot be deleted or
 moved, by anyone. Creating one is still a maintainer's right, and tags are not yet signed: until a signing key is set
 up, a tag is trusted because only the maintainer can push it, and the release workflow builds it only after CI
 passed on that commit (the release gate) and an OSV scan of it is clean.
+The `publish` job runs in the environment `release`, which admits only `v*` tags and waits for the maintainer to
+approve the deployment in the Actions run; a pushed tag builds the files but publishes nothing until then.
 
 ## Tests
 

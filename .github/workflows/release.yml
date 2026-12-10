@@ -149,6 +149,9 @@ jobs:
   publish:
     name: Publish pre-release
     needs: package
+    # The "release" environment admits only v* tags and waits for the maintainer to approve the deployment, so a
+    # pushed tag alone cannot publish a release.
+    environment: release
     runs-on: ubuntu-latest
     permissions:
       contents: write

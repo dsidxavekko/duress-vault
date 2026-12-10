@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a vulnerability
+    url: https://github.com/dsidxavekko/duress-vault/security/advisories/new
+    about: Report security issues privately, never in a public issue (see SECURITY.md).
+  - name: Questions and wallet integration
+    url: https://github.com/dsidxavekko/duress-vault/discussions
+    about: Ask how to integrate the library or discuss the design.

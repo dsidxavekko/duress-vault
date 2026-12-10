@@ -52,12 +52,24 @@ jobs:
       - name: Swift tests
         working-directory: ios
         run: xcodebuild test -scheme Duress -destination "id=$SIMULATOR" -derivedDataPath DerivedData
-      - if: inputs.demo
-        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+      # The Flutter SDK from its release tag. subosito/flutter-action is not used: it calls actions/cache by tag, and
+      # the repository requires every action, nested ones included, to be pinned to a full commit SHA.
+      - name: Cache the Flutter SDK
+        if: inputs.demo
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          channel: stable
-          cache: true
+          path: ${{ runner.tool_cache }}/flutter-${{ env.FLUTTER_VERSION }}
+          key: flutter-${{ runner.os }}-${{ runner.arch }}-${{ env.FLUTTER_VERSION }}
+      - name: Install Flutter
+        if: inputs.demo
+        env:
+          FLUTTER_DIR: ${{ runner.tool_cache }}/flutter-${{ env.FLUTTER_VERSION }}
+        run: |
+          if [ ! -x "$FLUTTER_DIR/bin/flutter" ]; then
+            git clone --depth 1 --branch "$FLUTTER_VERSION" https://github.com/flutter/flutter.git "$FLUTTER_DIR"
+          fi
+          echo "$FLUTTER_DIR/bin" >> "$GITHUB_PATH"
+          "$FLUTTER_DIR/bin/flutter" --version
       - name: Demo end to end
         if: inputs.demo
         working-directory: demo/flutter

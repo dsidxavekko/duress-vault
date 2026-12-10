@@ -4,16 +4,17 @@
 name: CI
 
 on:
-  # Documentation-only changes need no build: skip them (most of the wait is for macOS runners).
+  # Documentation-only changes need no build: pushes to main skip the whole workflow (the release gate relies on
+  # this). Pull requests always run it, because the "CI result" job is a required check; there the jobs below are
+  # skipped instead (job "changes").
   push:
     branches: [main]
-    paths-ignore: &docs
+    paths-ignore:
       - "**.md"
       - "docs/**"
       - "LICENSE"
       - "LICENSE-*"
   pull_request:
-    paths-ignore: *docs
   workflow_dispatch:
 
 permissions:
@@ -28,9 +29,34 @@ env:
   RUSTFLAGS: -D warnings
 
 jobs:
+  # Same rule as paths-ignore above, for pull requests: does the change touch anything besides documentation?
+  changes:
+    name: Code changed
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2 # the pull request's merge commit and its first parent, the base branch
+          persist-credentials: false
+      - id: diff
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" != pull_request ]; then
+            echo code=true >> "$GITHUB_OUTPUT"
+          elif git diff --name-only HEAD^1 HEAD | grep -qvE '\.md$|^docs/|^LICENSE(-.*)?$'; then
+            echo code=true >> "$GITHUB_OUTPUT"
+          else
+            echo code=false >> "$GITHUB_OUTPUT"
+          fi
+
   rust:
     # Linux only: Apple builds and tests run in mobile.yml (iOS job), and macOS runners are often scarce.
     name: Rust
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -61,6 +87,8 @@ jobs:
 
   timing:
     name: Unlock timing (statistical)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -77,6 +105,8 @@ jobs:
     # Statement (line) coverage of the Rust workspace by its own tests; fails below 80 %. The bindings' tests in
     # other languages are not counted here.
     name: Rust test coverage
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -93,6 +123,8 @@ jobs:
 
   msrv:
     name: Minimum supported Rust
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -106,6 +138,8 @@ jobs:
 
   reference:
     name: Independent Python reader
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -118,6 +152,8 @@ jobs:
 
   checker:
     name: Integration checker (Python ${{ matrix.python }})
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -135,6 +171,8 @@ jobs:
 
   bindings:
     name: Python and Dart bindings
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -161,3 +199,19 @@ jobs:
           dart format --output=none --set-exit-if-changed lib/*.dart test hook
           dart analyze --fatal-infos
           dart test
+
+  # The one required check for this workflow (ruleset "Protect main"): passes when every job above passed or was
+  # skipped for a documentation-only change, fails otherwise.
+  result:
+    name: CI result
+    needs: [changes, rust, timing, coverage, msrv, reference, checker, bindings]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Job results: $RESULTS"
+          for r in $RESULTS; do
+            case "$r" in success|skipped) ;; *) exit 1 ;; esac
+          done
