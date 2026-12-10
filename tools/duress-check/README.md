@@ -113,6 +113,9 @@ is a UI string, not a setting.
 | `log-leak` | error | Logs, crash reports and analytics (`print`, `debugPrint`, `debugPrintSynchronously`, `Log.d`, `Timber` (also `Timber.tag(…)`), `NSLog`, `logger.*`, `log?.call`, `logEvent`, Crashlytics, Sentry, …) that name a profile |
 | `clipboard-seed` | error | A seed phrase, mnemonic or private key copied to the clipboard: by name (`mnemonic`, `secret`, `words`, `keyBytes`, …, also inside string interpolation) or through a local variable assigned from one; values named as public (`address`, `xpub`, …) pass |
 | `device-secret` | error | `VaultConfig` without a device secret, or with `null`/`nil` |
+| `unlock-padding` | error | `VaultConfig(minUnlockMs: 0)` (the padding that hides which PIN was entered is off); a literal below the default 750 ms is a warning |
+| `weak-kdf` | warning | `KdfConfig` with a literal `mCostKib` below 65536 (64 MiB) or `tCost` below 3: every PIN becomes cheaper to guess |
+| `app-storage` | warning | `Vault.withStorage(…)`: the app's storage must replace bytes atomically, never go back to an older copy, and be opened from one process only; `Vault.withFile` does all of this |
 | `pin-keyboard` | error | Flutter `TextField`s (also `TextFormField`, `CupertinoTextField`, `EditableText`) for PINs or seeds (obscured, or named pin/password/seed/mnemonic) without `enableIMEPersonalizedLearning: false`; Android password `EditText`s without `flagNoPersonalizedLearning`; Jetpack Compose fields (`TextField`, `OutlinedTextField`, `BasicTextField`, the `SecureTextField`s) for PINs or seeds when no `InterceptPlatformTextInput` in the app sets `IME_FLAG_NO_PERSONALIZED_LEARNING`. Only `enableSuggestions`/`autocorrect`/`autoCorrectEnabled` missing is a warning. SwiftUI `TextField`s for PINs or seeds are warnings: use `SecureField` for a PIN, `.autocorrectionDisabled()` on a seed field, and reject custom keyboards (`shouldAllowExtensionPointIdentifier`) |
 | `pin-auto-submit` | warning | `onCompleted:` handlers and `onChanged` that compare the input length (inline, or in the function a tear-off such as `onChanged: _onPinChanged` names in the same file): a PIN checked at a fixed length reveals which PIN is which |
 | `android-backup` | error | The app manifest leaves backup on without rules that exclude the vault from cloud backup, device-to-device transfer and Android ≤ 11 backup. `allowBackup="false"` without `<device-transfer>` rules is a warning (Android 12+ still transfers) |
@@ -140,11 +143,14 @@ reported.
 - UIKit `UITextField`s and React Native `TextInput` keyboard options. For Compose, an interceptor anywhere in the app
   counts for every field (the scan does not follow which fields it wraps).
 - Notifications, network sync of several profiles, biometrics and PIN length policy (`docs/INTEGRATION.md` §3, §5).
+  The library accepts any non-empty PIN: requiring 6 or more digits is the wallet's job, and the scan cannot see a
+  length rule in UI code.
 - Whether the files excluded from backup are actually the vault and SDK databases.
 - Data flow beyond one step inside a file: a file name or log message built in another function or file, a value
   passed through fields or parameters, or a device secret cleared after construction
-  (`config.copyWith(deviceSecret: null)`). Names are judged by their words, so a secret held in a variable with a
-  neutral name is not seen.
+  (`config.copyWith(deviceSecret: null)`) or one taken from a helper that can return null. Names are judged by
+  their words, so a secret held in a variable with a neutral name is not seen. `minUnlockMs` and `KdfConfig` are
+  judged only when written as integer literals in the call.
 - Anything that happens at run time: that is what the PIN scenario and the timing check are for (above).
 
 Tests: `python3 tests/python/test_duress_check.py`.

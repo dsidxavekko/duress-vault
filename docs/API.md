@@ -38,18 +38,25 @@ Both `unlock` and `openAdmin` take at least `minUnlockMs`, whatever the outcome.
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `deviceSecret` | `null` | 32 bytes from hardware-backed storage (INTEGRATION.md §1). Without it a copied file can be brute-forced offline. Must be the same on every launch. |
-| `minUnlockMs` | `750` | Minimum duration of every `unlock`/`openAdmin`. Keep it above the slowest unlock on your users' devices. |
+| `minUnlockMs` | `750` | Minimum duration of every `unlock`/`openAdmin`. Keep it above the slowest unlock on your users' devices. `0` turns the padding off and lets timing tell the PINs apart; the library accepts it (tests need it), so keeping it is the app's job. |
 
 ### CreateConfig and KdfConfig
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `kdf.mCostKib` | `65536` | Argon2id memory, KiB (64 MiB). Allowed 8·p … 1,048,576. |
-| `kdf.tCost` | `3` | Argon2id passes. Allowed 1 … 64. |
-| `kdf.pCost` | `1` | Argon2id lanes. Allowed 1 … 16. |
+| `kdf.mCostKib` | `65536` | Argon2id memory, KiB (64 MiB). Allowed 8·p … 262,144 (256 MiB). |
+| `kdf.tCost` | `3` | Argon2id passes. Allowed 1 … 8. |
+| `kdf.pCost` | `1` | Argon2id lanes. Allowed 1 … 4. |
 | `maxAttempts` | `0` | Wipe every slot after this many consecutive wrong PINs; `0` disables it. Offer only after a backup check. |
 
 The KDF parameters are stored in the file and fixed at creation.
+
+**What the library leaves to the app.** It accepts any non-empty PIN, any KDF inside the bounds above and any
+`minUnlockMs`, because tests and measurements need low values. The wallet chooses and enforces them: PINs of at least
+6 digits for every profile (`INTEGRATION.md` §3), the KDF defaults unless measured on the slowest supported phone,
+and `minUnlockMs` above the slowest unlock. `duress-check` reports `minUnlockMs: 0` as an error and lower literals,
+a `KdfConfig` below the defaults and `Vault.withStorage` as warnings (`tools/duress-check/README.md`); a PIN length
+rule in UI code it cannot see.
 
 ## Session
 

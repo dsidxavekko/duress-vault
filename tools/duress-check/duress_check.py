@@ -82,6 +82,30 @@ RULES = {
         "vault file can be brute-forced offline.",
         "§1",
     ),
+    "unlock-padding": (
+        "error",
+        "Minimum unlock time turned off or lowered",
+        "Keep VaultConfig.minUnlockMs at its default (750 ms) or above the slowest unlock measured on your users' "
+        "phones. 0 turns the padding off, and below the slowest unlock the time again tells real, duress, panic and "
+        "wrong PINs apart.",
+        "§3",
+    ),
+    "weak-kdf": (
+        "warning",
+        "KdfConfig weaker than the defaults",
+        "Keep KdfConfig at its defaults (64 MiB, 3 passes, 1 lane) unless you measured on your slowest supported "
+        "phone; lower values make every PIN cheaper to guess. Low values are for tests only.",
+        "§3",
+    ),
+    "app-storage": (
+        "warning",
+        "Vault in storage the app implements",
+        "Vault.withStorage leaves part of the guarantees to your storage: store must replace the bytes atomically, the "
+        "storage must never go back to an older copy (a restored copy brings back the attempt counter and, after a "
+        "panic, the real profile), and only one process may open it (the library serialises within the process "
+        "only). Prefer Vault.withFile, which does all of this.",
+        "§2",
+    ),
     "pin-keyboard": (
         "error",
         "PIN or seed field lets the keyboard learn what is typed",
@@ -129,6 +153,19 @@ RULES = {
         "§3",
     ),
 }
+
+# Library defaults (docs/API.md): below them a setting weakens R11 (timing) or makes PINs cheaper to guess.
+MIN_UNLOCK_MS = 750
+KDF_DEFAULT_M = 64 * 1024
+KDF_DEFAULT_T = 3
+
+
+def _int_literal(value: str | None) -> int | None:
+    """An integer literal as Dart, Kotlin (`750u`, `750UL`), Swift or Python write it; None for anything else, which
+    the scan cannot evaluate."""
+    m = re.fullmatch(r"(\d[\d_]*)(?:[uU]?[lL]?)", value or "")
+    return int(m.group(1).replace("_", "")) if m else None
+
 
 CODE_EXT = {
     ".dart": "dart",
@@ -531,6 +568,26 @@ class Scanner:
                     self.add_at("device-secret", src, start, "VaultConfig(…) without deviceSecret")
                 elif ds is not None and ds in ("null", "nil", "None"):
                     self.add_at("device-secret", src, start, f"VaultConfig(…) with deviceSecret {ds}")
+                ms = _int_literal(self._named(args, "minUnlockMs") or self._named(args, "min_unlock_ms"))
+                if ms is not None and ms < MIN_UNLOCK_MS:
+                    self.add_at("unlock-padding", src, start,
+                                "VaultConfig(…) turns the minimum unlock time off (minUnlockMs 0)" if ms == 0 else
+                                f"VaultConfig(…) lowers minUnlockMs to {ms} ms (default {MIN_UNLOCK_MS})",
+                                severity=None if ms == 0 else "warning")
+                continue
+            if name == "KdfConfig":
+                m = _int_literal(self._named(args, "mCostKib") or self._named(args, "m_cost_kib"))
+                t = _int_literal(self._named(args, "tCost") or self._named(args, "t_cost"))
+                weak = []
+                if m is not None and m < KDF_DEFAULT_M:
+                    weak.append(f"mCostKib {m} < {KDF_DEFAULT_M}")
+                if t is not None and t < KDF_DEFAULT_T:
+                    weak.append(f"tCost {t} < {KDF_DEFAULT_T}")
+                if weak:
+                    self.add_at("weak-kdf", src, start, f"KdfConfig(…) below the defaults: {', '.join(weak)}")
+                continue
+            if name in ("withStorage", "with_storage") and (not qual or qual.endswith("Vault.")):
+                self.add_at("app-storage", src, start, f"{full}(…) keeps the vault in storage the app implements")
                 continue
             if name in self.TEXT_FIELDS and src.lang == "dart":
                 self._check_dart_field(src, name, start, args)
