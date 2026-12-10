@@ -14,7 +14,7 @@ fn fast() -> CreateOptions {
 }
 
 fn opts() -> VaultOptions {
-    VaultOptions { device_secret: None, min_unlock_duration: Duration::ZERO }
+    VaultOptions { device_secret: None, min_unlock_duration: Duration::ZERO, allow_without_device_secret: true }
 }
 
 /// Memory storage that counts reads and writes, to check the I/O pattern.
@@ -420,7 +420,10 @@ fn profile_size_limit_is_the_same_for_all_profiles() {
 fn minimum_unlock_duration_applies_to_every_outcome() {
     let st = Arc::new(MemoryStorage::new());
     let min = Duration::from_millis(150);
-    let v = Vault::new(st, VaultOptions { device_secret: None, min_unlock_duration: min });
+    let v = Vault::new(
+        st,
+        VaultOptions { device_secret: None, min_unlock_duration: min, allow_without_device_secret: true },
+    );
     let mut a = v.create(fast(), PRIMARY, p("real")).unwrap();
     let d = a.add_decoy(DECOY, p("decoy")).unwrap();
     a.add_panic(PANIC, d, &[]).unwrap();
@@ -704,4 +707,33 @@ fn damaged_decoy_is_listed_unreadable_and_removable() {
     assert_eq!(a.read_decoy(d).unwrap().secret.as_slice(), b"decoy");
     drop(a);
     assert!(matches!(v.unlock(b"2468"), Err(Error::InvalidPin)));
+}
+
+/// Without a device secret, decoys and panic PINs are refused unless the app opts in: they would not be deniable
+/// (SPEC §9). Unlocking and managing an existing vault keep working either way.
+#[test]
+fn decoys_and_panic_pins_need_a_device_secret_unless_allowed() {
+    let strict = VaultOptions { allow_without_device_secret: false, ..opts() };
+    let v = Vault::new(MemoryStorage::new(), strict.clone());
+    let mut admin = v.create(fast(), PRIMARY, p("real")).unwrap();
+    assert!(matches!(admin.add_decoy(DECOY, p("decoy")), Err(Error::InvalidArgument(_))));
+    assert!(admin.profiles().unwrap().is_empty(), "nothing was added");
+
+    // A vault that already holds a decoy (made with the opt-in) still opens and is managed without it.
+    let st = Arc::new(MemoryStorage::new());
+    let mut admin = Vault::new(st.clone(), opts()).create(fast(), PRIMARY, p("real")).unwrap();
+    let d = admin.add_decoy(DECOY, p("decoy")).unwrap();
+    let v = Vault::new(st.clone(), strict.clone());
+    assert_eq!(secret(&v, DECOY).unwrap(), "decoy");
+    let mut admin = v.open_admin(PRIMARY).unwrap();
+    assert!(matches!(admin.add_panic(PANIC, d, &[]), Err(Error::InvalidArgument(_))));
+    admin.remove(d).unwrap();
+
+    // With a device secret no opt-in is needed.
+    let with_d = VaultOptions { device_secret: Some([9; 32]), ..strict };
+    let mut admin = Vault::new(MemoryStorage::new(), with_d).create(fast(), PRIMARY, p("real")).unwrap();
+    let d = admin.add_decoy(DECOY, p("decoy")).unwrap();
+    admin.add_panic(PANIC, d, &[]).unwrap();
+
+    assert!(!VaultOptions::default().allow_without_device_secret, "the default must be the safe one");
 }

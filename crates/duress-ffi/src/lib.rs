@@ -145,6 +145,11 @@ pub struct VaultConfig {
     pub device_secret: Option<Vec<u8>>,
     #[uniffi(default = 750)]
     pub min_unlock_ms: u64,
+    /// Lets `addDecoy`/`addPanic` work without a device secret. Off by default: without one a decoy and a panic PIN
+    /// are not deniable (a copied file can be guessed offline and compared). For tests, demos and platforms with no
+    /// hardware-backed storage only.
+    #[uniffi(default = false)]
+    pub allow_without_device_secret: bool,
 }
 
 #[derive(uniffi::Record)]
@@ -186,7 +191,11 @@ fn options(config: VaultConfig) -> Result<core::VaultOptions> {
                 .map_err(|_| DuressError::InvalidArgument { msg: "device_secret must be 32 bytes".into() })?,
         ),
     };
-    Ok(core::VaultOptions { device_secret, min_unlock_duration: Duration::from_millis(config.min_unlock_ms) })
+    Ok(core::VaultOptions {
+        device_secret,
+        min_unlock_duration: Duration::from_millis(config.min_unlock_ms),
+        allow_without_device_secret: config.allow_without_device_secret,
+    })
 }
 
 fn id(raw: u32) -> Result<ProfileId> {

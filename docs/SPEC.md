@@ -198,7 +198,8 @@ the same number of files for every profile and a random write order (R12).
   adds little to what writing the file already allows — without `D` the outer key is public, so the same attacker can
   overwrite any slot with random bytes directly — but `open_admin`'s guarantee "only the primary PIN manages the
   vault" holds only **with `D`**, where the file cannot be re-sealed without it. Wallets should supply `D`
-  (`docs/INTEGRATION.md` §1).
+  (`docs/INTEGRATION.md` §1); the library refuses to add a decoy or panic PIN without `D` unless the application
+  explicitly allows it (`allow_without_device_secret`).
 - PIN length is not hidden by the library — the UI must require manual confirmation (R14).
 - `SLOT_COUNT = 4` limits a vault to 1 real profile + up to 3 decoys/panic PINs.
 

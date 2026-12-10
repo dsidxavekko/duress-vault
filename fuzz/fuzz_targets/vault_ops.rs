@@ -145,7 +145,7 @@ fn run(input: &Input) {
 
     let storage = Arc::new(MemoryStorage::new());
     storage.replace(Some(file));
-    let vault = Vault::new(storage.clone(), VaultOptions { device_secret, min_unlock_duration: Duration::ZERO });
+    let vault = Vault::new(storage.clone(), VaultOptions { device_secret, min_unlock_duration: Duration::ZERO, allow_without_device_secret: true });
 
     let mut session = None;
     let mut admin = None;

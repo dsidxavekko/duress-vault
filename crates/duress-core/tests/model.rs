@@ -110,7 +110,11 @@ fn pin(i: usize) -> String {
 fn run(ops: Vec<Op>) -> std::result::Result<(), TestCaseError> {
     let v = Vault::new(
         MemoryStorage::new(),
-        VaultOptions { device_secret: Some([5; 32]), min_unlock_duration: Duration::ZERO },
+        VaultOptions {
+            device_secret: Some([5; 32]),
+            min_unlock_duration: Duration::ZERO,
+            allow_without_device_secret: false,
+        },
     );
     let fast = CreateOptions { kdf: KdfParams { m_cost_kib: 8, t_cost: 1, p_cost: 1 }, max_attempts: 0 };
     let mut admin = v.create(fast, b"primary", Profile::new(b"REAL".to_vec(), vec![])).unwrap();

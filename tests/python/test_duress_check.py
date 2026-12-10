@@ -605,9 +605,12 @@ final d = VaultConfig(deviceSecret: s, minUnlockMs: slowest + 200);
 final e = KdfConfig(mCostKib: 8, tCost: 1, pCost: 1);
 final f = KdfConfig(mCostKib: 65536, tCost: 3, pCost: 1);
 final g = Vault.withStorage(storage: MyStorage(), config: VaultConfig(deviceSecret: s));
+final h = VaultConfig(deviceSecret: s, allowWithoutDeviceSecret: true);
+final i = VaultConfig(deviceSecret: s, allowWithoutDeviceSecret: false);
 """)
         self.assertEqual(sorted(got), [
             ("app-storage", "warning", 7),
+            ("device-secret", "error", 8),
             ("unlock-padding", "error", 1),
             ("unlock-padding", "warning", 2),
             ("weak-kdf", "warning", 5),

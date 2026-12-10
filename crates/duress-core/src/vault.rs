@@ -44,11 +44,21 @@ pub struct VaultOptions {
     pub device_secret: Option<[u8; 32]>,
     /// Every unlock attempt — success, decoy, panic or failure — takes at least this long (R11).
     pub min_unlock_duration: Duration,
+    /// Lets [`Admin::add_decoy`] and [`Admin::add_panic`] work without a device secret. Off by default: without one
+    /// the outer key is public, so a copied file falls to offline PIN guessing, two copies of it show which outcome
+    /// an unlock had, and anyone who can write it can forge slot kinds (SPEC §9) — the decoy and the panic PIN stop
+    /// being deniable. Turn it on only for tests, demos, or a platform with no hardware-backed storage, and say so
+    /// to the user.
+    pub allow_without_device_secret: bool,
 }
 
 impl Default for VaultOptions {
     fn default() -> Self {
-        Self { device_secret: None, min_unlock_duration: Duration::from_millis(750) }
+        Self {
+            device_secret: None,
+            min_unlock_duration: Duration::from_millis(750),
+            allow_without_device_secret: false,
+        }
     }
 }
 
@@ -102,6 +112,8 @@ struct Shared {
     outer_key: Key,
     kdf_secret: Option<Key>,
     min_unlock: Duration,
+    /// Decoys and panic PINs may be added although `kdf_secret` is `None` ([`VaultOptions`]).
+    allow_without_device_secret: bool,
     lock: Mutex<()>,
 }
 
@@ -275,6 +287,7 @@ impl Vault {
                 outer_key,
                 kdf_secret,
                 min_unlock: options.min_unlock_duration,
+                allow_without_device_secret: options.allow_without_device_secret,
                 lock: Mutex::new(()),
             }),
         }
@@ -470,8 +483,10 @@ impl Admin {
             .collect()
     }
 
-    /// Adds a decoy profile opened by `pin`.
+    /// Adds a decoy profile opened by `pin`. Without a device secret this fails with [`Error::InvalidArgument`]
+    /// unless [`VaultOptions::allow_without_device_secret`] is set.
     pub fn add_decoy(&mut self, pin: &[u8], profile: Profile) -> Result<ProfileId> {
+        self.ensure_device_secret()?;
         check_profile_size(profile.secret.len(), profile.settings.len())?;
         let key = self.new_pin_key(pin)?;
         self.mutate(|file, dir, primary| {
@@ -485,8 +500,10 @@ impl Admin {
         })
     }
 
-    /// Adds a panic PIN: wipes the real profile (plus `also_wipe`) and opens the decoy `opens`.
+    /// Adds a panic PIN: wipes the real profile (plus `also_wipe`) and opens the decoy `opens`. Needs a device secret,
+    /// as [`Admin::add_decoy`] does.
     pub fn add_panic(&mut self, pin: &[u8], opens: ProfileId, also_wipe: &[ProfileId]) -> Result<ProfileId> {
+        self.ensure_device_secret()?;
         let key = self.new_pin_key(pin)?;
         self.mutate(|file, dir, primary| {
             ensure_pin_free(file, &key)?;
@@ -629,6 +646,17 @@ impl Admin {
     }
 
     /// Argon2id for a new PIN, done outside the lock.
+    /// Decoys and panic PINs are deniable only with a device secret ([`VaultOptions::allow_without_device_secret`]).
+    fn ensure_device_secret(&self) -> Result<()> {
+        let shared = &self.session.shared;
+        if shared.kdf_secret.is_none() && !shared.allow_without_device_secret {
+            return Err(Error::InvalidArgument(
+                "decoy and panic PINs need a device secret (or allow_without_device_secret)",
+            ));
+        }
+        Ok(())
+    }
+
     fn new_pin_key(&self, pin: &[u8]) -> Result<Key> {
         let file = {
             let _g = self.session.shared.guard()?;
@@ -694,8 +722,10 @@ fn ensure_pin_free(file: &VaultFile, key: &[u8; 32]) -> Result<()> {
 
 #[cfg(feature = "fuzzing")]
 pub(crate) fn slot_key_for(device_secret: Option<[u8; 32]>, kdf: KdfParams, salt: &[u8; 32], pin: &[u8]) -> [u8; 32] {
-    let vault =
-        Vault::new(crate::MemoryStorage::new(), VaultOptions { device_secret, min_unlock_duration: Duration::ZERO });
+    let vault = Vault::new(
+        crate::MemoryStorage::new(),
+        VaultOptions { device_secret, min_unlock_duration: Duration::ZERO, allow_without_device_secret: true },
+    );
     let file = VaultFile {
         header: crate::format::Header { kdf, max_attempts: 0, failed_attempts: 0, salt: *salt },
         slots: Vec::new(),
@@ -713,7 +743,10 @@ pub(crate) fn seal_file_for(
     slots: &[Option<([u8; 32], Vec<u8>)>; SLOT_COUNT],
 ) -> Vec<u8> {
     let storage = Arc::new(crate::MemoryStorage::new());
-    let vault = Vault::new(storage.clone(), VaultOptions { device_secret, min_unlock_duration: Duration::ZERO });
+    let vault = Vault::new(
+        storage.clone(),
+        VaultOptions { device_secret, min_unlock_duration: Duration::ZERO, allow_without_device_secret: true },
+    );
     let mut file = VaultFile {
         header: crate::format::Header { kdf, max_attempts, failed_attempts, salt },
         slots: vec![vec![0u8; crate::format::SLOT_LEN]; SLOT_COUNT],
@@ -733,7 +766,10 @@ pub(crate) fn tamper_slot_for(file: &[u8], device_secret: Option<[u8; 32]>, pin:
     assert!(prefix.len() <= crate::format::SLOT_PLAINTEXT_LEN);
     let storage = Arc::new(crate::MemoryStorage::new());
     storage.replace(Some(file.to_vec()));
-    let vault = Vault::new(storage.clone(), VaultOptions { device_secret, min_unlock_duration: Duration::ZERO });
+    let vault = Vault::new(
+        storage.clone(),
+        VaultOptions { device_secret, min_unlock_duration: Duration::ZERO, allow_without_device_secret: true },
+    );
     let mut f = vault.shared.load().expect("a valid vault file");
     let key = vault.shared.slot_key(pin, &f).expect("valid PIN and KDF parameters");
     let index = (0..SLOT_COUNT).find(|&i| f.try_open(i, &key).is_some()).expect("the PIN opens a slot");
@@ -754,8 +790,14 @@ mod tests {
     #[test]
     fn planted_heavy_kdf_header_is_corrupt_before_any_kdf_work() {
         let storage = Arc::new(MemoryStorage::new());
-        let vault =
-            Vault::new(storage.clone(), VaultOptions { device_secret: None, min_unlock_duration: Duration::ZERO });
+        let vault = Vault::new(
+            storage.clone(),
+            VaultOptions {
+                device_secret: None,
+                min_unlock_duration: Duration::ZERO,
+                allow_without_device_secret: true,
+            },
+        );
         let heavy = [
             KdfParams { m_cost_kib: 1024 * 1024, t_cost: 64, p_cost: 16 }, // the bounds before the fix
             KdfParams { m_cost_kib: KdfParams::MAX_M_COST_KIB + 1, t_cost: 1, p_cost: 1 },

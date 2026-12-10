@@ -10,7 +10,7 @@ const FAST: fn() -> CreateConfig =
     || CreateConfig { kdf: KdfConfig { m_cost_kib: 64, t_cost: 1, p_cost: 1 }, max_attempts: 0 };
 
 fn cfg() -> VaultConfig {
-    VaultConfig { device_secret: None, min_unlock_ms: 0 }
+    VaultConfig { device_secret: None, min_unlock_ms: 0, allow_without_device_secret: true }
 }
 
 fn prof(s: &str) -> Profile {
@@ -155,7 +155,7 @@ fn errors_from_storage_and_arguments_are_mapped() {
     // Bad KDF parameters and a device secret of the wrong length.
     let bad_kdf = CreateConfig { kdf: KdfConfig { m_cost_kib: 1, t_cost: 1, p_cost: 1 }, max_attempts: 0 };
     assert!(matches!(empty.create(bad_kdf, b"111111".to_vec(), prof("x")), Err(DuressError::InvalidArgument { .. })));
-    let short = VaultConfig { device_secret: Some(vec![1; 31]), min_unlock_ms: 0 };
+    let short = VaultConfig { device_secret: Some(vec![1; 31]), min_unlock_ms: 0, allow_without_device_secret: false };
     assert!(matches!(
         Vault::with_storage(Arc::new(MemStorage::default()), short),
         Err(DuressError::InvalidArgument { .. })
@@ -177,7 +177,11 @@ fn errors_from_storage_and_arguments_are_mapped() {
 fn file_vault_and_device_secret() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("cache.bin").to_string_lossy().into_owned();
-    let with = |secret: u8| VaultConfig { device_secret: Some(vec![secret; 32]), min_unlock_ms: 0 };
+    let with = |secret: u8| VaultConfig {
+        device_secret: Some(vec![secret; 32]),
+        min_unlock_ms: 0,
+        allow_without_device_secret: false,
+    };
 
     let v = Vault::with_file(path.clone(), with(7)).unwrap();
     v.create(FAST(), b"482915".to_vec(), prof("real")).unwrap();
@@ -186,6 +190,21 @@ fn file_vault_and_device_secret() {
 
     let other = Vault::with_file(path, with(8)).unwrap();
     assert!(matches!(secret(&other, b"482915"), Err(DuressError::Corrupt)));
+}
+
+/// `allow_without_device_secret` reaches the core: off, a vault without a device secret refuses decoys.
+#[test]
+fn decoys_need_a_device_secret_unless_allowed() {
+    let strict = VaultConfig { device_secret: None, min_unlock_ms: 0, allow_without_device_secret: false };
+    let v = Vault::with_storage(Arc::new(MemStorage::default()), strict).unwrap();
+    let admin = v.create(FAST(), b"482915".to_vec(), prof("real")).unwrap();
+    assert!(matches!(admin.add_decoy(b"1379".to_vec(), prof("decoy")), Err(DuressError::InvalidArgument { .. })));
+
+    let with_d = VaultConfig { device_secret: Some(vec![7; 32]), min_unlock_ms: 0, allow_without_device_secret: false };
+    let v = Vault::with_storage(Arc::new(MemStorage::default()), with_d).unwrap();
+    let admin = v.create(FAST(), b"482915".to_vec(), prof("real")).unwrap();
+    let d = admin.add_decoy(b"1379".to_vec(), prof("decoy")).unwrap();
+    admin.add_panic(b"0000".to_vec(), d, vec![]).unwrap();
 }
 
 #[test]

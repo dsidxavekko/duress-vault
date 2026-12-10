@@ -39,6 +39,7 @@ Both `unlock` and `openAdmin` take at least `minUnlockMs`, whatever the outcome.
 | --- | --- | --- |
 | `deviceSecret` | `null` | 32 bytes from hardware-backed storage (INTEGRATION.md §1). Without it a copied file can be brute-forced offline. Must be the same on every launch. |
 | `minUnlockMs` | `750` | Minimum duration of every `unlock`/`openAdmin`. Keep it above the slowest unlock on your users' devices. `0` turns the padding off and lets timing tell the PINs apart; the library accepts it (tests need it), so keeping it is the app's job. |
+| `allowWithoutDeviceSecret` | `false` | Lets `addDecoy`/`addPanic` work without `deviceSecret`; otherwise they fail with `InvalidArgument`. Without a device secret a decoy and a panic PIN are not deniable: a copied file can be guessed offline, two copies show which outcome an unlock had, and anyone who can write the file can re-seal a slot whose PIN they know (SPEC §9). For tests, demos and platforms with no hardware-backed storage only; `duress-check` reports it as an error. Existing vaults keep opening either way. |
 
 ### CreateConfig and KdfConfig
 

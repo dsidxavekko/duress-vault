@@ -10,7 +10,7 @@ String s(Uint8List b) => utf8.decode(b);
 Profile prof(String secret) => Profile(secret: b(secret), settings: b('{}'));
 
 final fast = CreateConfig(kdf: KdfConfig(mCostKib: 64, tCost: 1, pCost: 1));
-final noDelay = VaultConfig(minUnlockMs: 0);
+final noDelay = VaultConfig(minUnlockMs: 0, allowWithoutDeviceSecret: true);
 
 /// Storage implemented in Dart and called back from Rust.
 class MemStorage implements VaultStorage {
@@ -112,6 +112,22 @@ void main() {
         path: path,
         config: VaultConfig(deviceSecret: Uint8List(5)),
       ),
+      throwsA(isA<InvalidArgumentDuressException>()),
+    );
+  });
+
+  test('decoys need a device secret unless allowed', () {
+    final strict = Vault.withStorage(
+      storage: MemStorage(),
+      config: VaultConfig(minUnlockMs: 0),
+    );
+    final admin = strict.create(
+      config: fast,
+      primaryPin: b('1'),
+      profile: prof('x'),
+    );
+    expect(
+      () => admin.addDecoy(pin: b('2'), profile: prof('decoy')),
       throwsA(isA<InvalidArgumentDuressException>()),
     );
   });

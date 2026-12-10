@@ -26,7 +26,9 @@ Keychain-only fallback has not been tested on a device.
 ## 1. Device secret (R13)
 
 Without `device_secret` a copy of the file can be brute-forced offline, and the outer layer is only whitening. The
-secret must be 32 bytes, stable across launches and unavailable outside the device.
+secret must be 32 bytes, stable across launches and unavailable outside the device. The library therefore refuses
+`addDecoy` and `addPanic` on a vault opened without one, unless `VaultConfig.allowWithoutDeviceSecret` is set
+(tests, demos, platforms with no hardware-backed storage — then tell the user that decoys are not deniable).
 
 **Android.** An HMAC key in the Android Keystore (StrongBox when available); the secret is an HMAC of a fixed label:
 
