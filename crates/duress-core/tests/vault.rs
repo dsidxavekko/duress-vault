@@ -536,7 +536,7 @@ fn file_storage_reads_an_oversized_file_only_up_to_the_vault_size() {
     std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_len(1 << 30).unwrap();
 
     let read = FileStorage::new(&path).load().unwrap().unwrap();
-    assert_eq!(read.len(), FILE_LEN + 1);
+    assert_eq!(read.len(), V2_FILE_LEN + 1);
     assert!(matches!(v.unlock(PRIMARY), Err(Error::Corrupt)));
     assert!(v.is_initialized().unwrap());
     assert_eq!(std::fs::metadata(&path).unwrap().len(), 1 << 30, "a file that does not parse is not written");
@@ -820,4 +820,129 @@ fn old_handle_cannot_write_a_replacement_profile_with_the_same_pin() {
     assert!(matches!(stale.set_settings(b"old"), Err(Error::Corrupt)));
     assert!(matches!(stale.save(p("old")), Err(Error::Corrupt)));
     assert_eq!(secret(&v, b"third").unwrap(), "replacement");
+}
+
+#[test]
+fn v2_rotation_preserves_admin_panic_settings_and_blob_keys() {
+    let (v, st, id) = setup();
+    let mut legacy = v.unlock(DECOY).unwrap();
+    let name = legacy.blob_name("db");
+    let key = legacy.blob_key();
+    assert!(legacy.upgrade_to_v2().is_err());
+    assert!(legacy.change_pin(b"2468").is_err());
+    assert_eq!(st.inner.snapshot().unwrap().len(), FILE_LEN);
+    let mut admin = v.open_admin(PRIMARY).unwrap();
+    admin.session_mut().upgrade_to_v2().unwrap();
+    admin.session_mut().upgrade_to_v2().unwrap();
+    assert_eq!(st.inner.snapshot().unwrap().len(), V2_FILE_LEN);
+    assert!(legacy.save(p("stale")).is_err());
+    let mut stale = v.unlock(DECOY).unwrap();
+    let mut session = v.unlock(DECOY).unwrap();
+    for pin in [PRIMARY, PANIC, DECOY] {
+        assert!(matches!(session.change_pin(pin), Err(Error::PinInUse)));
+    }
+    session.change_pin(b"2468").unwrap();
+    assert!(stale.change_pin(b"8642").is_err());
+    assert!(stale.set_settings(b"bad").is_err());
+    session.set_settings(b"latest").unwrap();
+    assert!(matches!(v.unlock(DECOY), Err(Error::InvalidPin)));
+    let next = v.unlock(b"2468").unwrap();
+    assert_eq!(next.blob_key(), key);
+    assert_eq!(next.blob_name("db"), name);
+    assert_eq!(next.settings(), b"latest");
+    assert_eq!(&*admin.read_decoy(id).unwrap().secret, b"decoy");
+    admin.change_pin(PinTarget::Profile(id), b"8642").unwrap();
+    assert!(v.unlock(b"2468").is_err());
+    assert_eq!(secret(&v, b"8642").unwrap(), "decoy");
+    admin.change_pin(PinTarget::Primary, b"new").unwrap();
+    assert!(v.open_admin(PRIMARY).is_err());
+    assert!(v.open_admin(b"new").is_ok());
+    let mut panic = v.unlock(PANIC).unwrap();
+    assert_eq!(panic.secret(), b"decoy");
+    assert!(panic.change_pin(b"another").is_err());
+    assert!(v.unlock(b"new").is_err());
+    assert_eq!(secret(&v, b"8642").unwrap(), "decoy");
+}
+
+#[test]
+fn v2_new_profiles_and_reuse() {
+    let st = Arc::new(MemoryStorage::new());
+    let v = Vault::new(st.clone(), opts());
+    let mut admin = v.create(fast(), PRIMARY, p("real")).unwrap();
+    admin.session_mut().upgrade_to_v2().unwrap();
+    let id = admin.add_decoy(DECOY, p("first")).unwrap();
+    let mut old = v.unlock(DECOY).unwrap();
+    admin.remove(id).unwrap();
+    let id = admin.add_decoy(DECOY, p("second")).unwrap();
+    assert!(old.change_pin(b"evil").is_err());
+    let panic = admin.add_panic(PANIC, id, &[]).unwrap();
+    admin.change_pin(PinTarget::Profile(panic), b"wipe").unwrap();
+    let reopened = Vault::new(st, opts());
+    assert!(reopened.unlock(PANIC).is_err());
+    reopened.unlock(DECOY).unwrap().change_pin(b"next").unwrap();
+    assert_eq!(secret(&reopened, b"wipe").unwrap(), "second");
+    assert_eq!(secret(&reopened, b"next").unwrap(), "second");
+}
+
+#[test]
+fn v2_device_bound_file_reopens_and_preserves_attempt_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("vault");
+    let open = |byte| {
+        Vault::new(
+            FileStorage::new(&path),
+            VaultOptions { device_secret: Some([byte; 32]), min_unlock_duration: Duration::ZERO, ..Default::default() },
+        )
+    };
+    let vault = open(1);
+    let mut admin = vault.create(CreateOptions { max_attempts: 2, ..fast() }, PRIMARY, p("real")).unwrap();
+    admin.add_decoy(DECOY, p("other")).unwrap();
+    let mut primary = vault.unlock(PRIMARY).unwrap();
+    assert!(vault.unlock(b"wrong").is_err());
+    primary.upgrade_to_v2().unwrap();
+    assert!(open(2).unlock(PRIMARY).is_err());
+    let mut other = open(1).unlock(DECOY).unwrap();
+    other.change_pin(b"2468").unwrap();
+    assert_eq!(secret(&open(1), b"2468").unwrap(), "other");
+    assert!(open(1).unlock(DECOY).is_err());
+    assert!(open(1).unlock(PRIMARY).is_err());
+    assert!(open(1).unlock(b"2468").is_err());
+}
+
+#[test]
+fn failed_v2_writes_leave_the_previous_credentials_usable() {
+    #[derive(Default)]
+    struct Fault {
+        inner: MemoryStorage,
+        fail: std::sync::atomic::AtomicBool,
+    }
+    impl Storage for Fault {
+        fn load(&self) -> io::Result<Option<Vec<u8>>> {
+            self.inner.load()
+        }
+        fn store(&self, bytes: &[u8]) -> io::Result<()> {
+            if self.fail.swap(false, Ordering::SeqCst) {
+                return Err(io::Error::other("write refused"));
+            }
+            self.inner.store(bytes)
+        }
+    }
+    let st = Arc::new(Fault::default());
+    let v = Vault::new(st.clone(), opts());
+    let mut admin = v.create(fast(), PRIMARY, p("real")).unwrap();
+    admin.add_decoy(DECOY, p("other")).unwrap();
+    let before = st.inner.snapshot();
+    st.fail.store(true, Ordering::SeqCst);
+    assert!(admin.session_mut().upgrade_to_v2().is_err());
+    assert_eq!(before, st.inner.snapshot());
+    assert_eq!(secret(&v, DECOY).unwrap(), "other");
+    admin.session_mut().upgrade_to_v2().unwrap();
+    let mut session = v.unlock(DECOY).unwrap();
+    let before = st.inner.snapshot();
+    st.fail.store(true, Ordering::SeqCst);
+    assert!(session.change_pin(b"next").is_err());
+    assert_eq!(before, st.inner.snapshot());
+    assert!(v.unlock(b"next").is_err());
+    assert_eq!(secret(&v, DECOY).unwrap(), "other");
+    assert_eq!(secret(&v, PRIMARY).unwrap(), "real");
 }
