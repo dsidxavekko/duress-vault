@@ -737,3 +737,87 @@ fn decoys_and_panic_pins_need_a_device_secret_unless_allowed() {
 
     assert!(!VaultOptions::default().allow_without_device_secret, "the default must be the safe one");
 }
+
+#[test]
+fn settings_merge_with_the_current_profile_under_lock() {
+    let (v, _, id) = setup();
+    for pin in [PRIMARY, DECOY] {
+        let mut stale = v.unlock(pin).unwrap();
+        let key = *stale.storage_key();
+        v.unlock(pin).unwrap().save(p("new secret")).unwrap();
+        stale.set_settings(b"changed").unwrap();
+        assert_eq!(stale.secret(), b"new secret");
+        let current = v.unlock(pin).unwrap();
+        assert_eq!(current.secret(), b"new secret");
+        assert_eq!(current.settings(), b"changed");
+        assert_eq!(current.storage_key(), &key);
+    }
+    let mut stale = v.unlock(DECOY).unwrap();
+    v.open_admin(PRIMARY).unwrap().update_decoy(id, p("admin edit")).unwrap();
+    stale.set_settings(b"last").unwrap();
+    assert_eq!(secret(&v, DECOY).unwrap(), "admin edit");
+    assert_eq!(v.open_admin(PRIMARY).unwrap().read_decoy(id).unwrap().settings.as_slice(), b"last");
+}
+
+#[test]
+fn settings_limit_uses_current_secret_and_failure_preserves_both_views() {
+    let (v, st, _) = setup();
+    let mut stale = v.unlock(PRIMARY).unwrap();
+    let mut current = v.unlock(PRIMARY).unwrap();
+    current.save(Profile::new(vec![1; MAX_PROFILE_DATA_LEN], vec![])).unwrap();
+    let writes = st.stores.load(Ordering::SeqCst);
+    assert!(matches!(stale.set_settings(b"x"), Err(Error::ProfileTooLarge { .. })));
+    assert_eq!(st.stores.load(Ordering::SeqCst), writes);
+    assert_eq!(stale.secret(), b"real");
+    assert_eq!(v.unlock(PRIMARY).unwrap().secret(), current.secret());
+}
+
+#[test]
+fn io_error_can_precede_or_follow_replacement() {
+    struct Fault {
+        inner: MemoryStorage,
+        calls: AtomicUsize,
+        fail_on: usize,
+        after: bool,
+    }
+    impl Storage for Fault {
+        fn load(&self) -> io::Result<Option<Vec<u8>>> {
+            self.inner.load()
+        }
+        fn store(&self, bytes: &[u8]) -> io::Result<()> {
+            let fail = self.calls.fetch_add(1, Ordering::SeqCst) + 1 == self.fail_on;
+            if !fail || self.after {
+                self.inner.store(bytes)?;
+            }
+            if fail {
+                return Err(io::Error::other("simulated storage error"));
+            }
+            Ok(())
+        }
+    }
+
+    // Creation is write 1. A successful unlock persists its counter then the outcome.
+    for (fail_on, after, changed) in [(2, false, false), (2, true, true), (3, false, true), (3, true, true)] {
+        let st = Arc::new(Fault { inner: MemoryStorage::default(), calls: AtomicUsize::new(0), fail_on, after });
+        let v = Vault::new(st.clone(), opts());
+        v.create(fast(), PRIMARY, p("real")).unwrap();
+        let before = st.load().unwrap();
+        assert!(matches!(v.unlock(PRIMARY), Err(Error::Io(_))));
+        assert_eq!(st.load().unwrap() != before, changed);
+        assert_eq!(secret(&v, PRIMARY).unwrap(), "real");
+    }
+}
+
+#[test]
+fn old_handle_cannot_write_a_replacement_profile_with_the_same_pin() {
+    let (v, _, _) = setup();
+    let mut admin = v.open_admin(PRIMARY).unwrap();
+    // Only one free slot, so the replacement necessarily occupies the original index.
+    let id = admin.add_decoy(b"third", p("old")).unwrap();
+    let mut stale = v.unlock(b"third").unwrap();
+    admin.remove(id).unwrap();
+    assert_eq!(admin.add_decoy(b"third", p("replacement")).unwrap(), id);
+    assert!(matches!(stale.set_settings(b"old"), Err(Error::Corrupt)));
+    assert!(matches!(stale.save(p("old")), Err(Error::Corrupt)));
+    assert_eq!(secret(&v, b"third").unwrap(), "replacement");
+}

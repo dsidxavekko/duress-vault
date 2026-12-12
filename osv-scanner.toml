@@ -7,14 +7,14 @@
 
 [[IgnoredVulns]]
 id = "RUSTSEC-2024-0436"
-ignoreUntil = 2027-06-30
+effectiveUntil = 2027-06-30
 reason = """`paste` is unmaintained (no known vulnerability). It is a proc-macro used only by uniffi-dart in \
 duress-dart-gen, the build-time Dart binding generator; it is not part of the library or any released package. \
 Remove when uniffi-dart drops it."""
 
 [[IgnoredVulns]]
 id = "RUSTSEC-2026-0374"
-ignoreUntil = 2027-06-30
+effectiveUntil = 2027-06-30
 reason = """`basic-toml` is unmaintained (no known vulnerability). It is used only at build time by askama_derive \
 inside uniffi_bindgen to read template configuration from this repository; it is not part of the library or any \
 released package. Remove when uniffi moves off it."""

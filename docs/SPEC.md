@@ -134,7 +134,8 @@ opened from several processes must serialise across them itself.
 7. Write the file in **one** atomic write — the same I/O pattern for duress and panic (R9, R11, R12). **Every**
    attempt that reached step 2 writes here exactly once, whatever its outcome: a wrong PIN (with or without an
    auto-wipe), a malformed slot and a broken panic decoy included, even when nothing changed but the outer nonce.
-   So every attempt writes the file exactly twice, and the number of writes says nothing about the outcome.
+   A completed attempt writes twice regardless of outcome. A storage error can interrupt either write.
+   Earlier writes may already be visible (see [I/O recovery](API.md#recovery-after-an-io-error)).
 8. Wait until `min_unlock_duration` (default 750 ms) has passed since the attempt started — for success and failure
    alike (R11).
 9. Return a session. The session **does not reveal** which slot kind was opened (R7).
@@ -158,11 +159,15 @@ slots its forger has no keys for (see §9 for what it cannot stop).
 
 ## 6. Writing during a session (R8)
 
-A session writes only its own slot: read the file, check the slot still decrypts under the session key (otherwise
-`Corrupt`, no write), re-encrypt the slot with a fresh nonce, re-encrypt the outer layer, write atomically
+A session writes only its own slot: read the file, check that the slot still decrypts under the session key
+and has the same profile storage key (otherwise `Corrupt`, no write), re-encrypt the slot with a fresh nonce,
+re-encrypt the outer layer, write atomically
 (temporary file → fsync → rename → fsync directory). The temporary file is created anew on every write, never
 reused or followed through a symlink, so nothing planted in its place passes on its permissions or redirects the
 write.
+
+A settings-only update preserves the secret from the current slot under the same lock. A full profile save
+replaces both secret and settings. The session refreshes its cached profile after a successful write.
 
 ## 7. Panic (R9)
 
@@ -249,7 +254,7 @@ change. Slot kind `4` is reserved in case a wipe-only kind is needed in v2.
 - There is no time-based lockout in the library: a phone has no trusted clock (the time can be changed), and a
   stored "locked until…" state is one more visible trace.
 - Guessing PINs through an unmodified application, one attempt at a time, is bounded by the cost of an attempt:
-  ≥ 750 ms + Argon2id (≈ 4,800 attempts per hour on any phone). A modified app, or a copied file guessed offline,
+  at least 750 ms by default, including Argon2id and storage work. A modified app, or a copied file guessed offline,
   is not bound by this (§9). Therefore the application **MUST** require PINs of at least 6 digits (10⁶
   combinations ≈ 200 hours of guessing); 4 digits (≈ 2 hours) are not enough. The application MAY add its own
   delays after failures.
@@ -333,19 +338,21 @@ It passes all test vectors, and files it rewrites (including after a panic) are 
    files outside the encrypted contents.
 2. **R2** One memory-hard KDF (Argon2id) per attempt, then a check of every slot in a fixed order.
 3. **R3** The PIN is stored only as a KDF verifier, never reversibly.
-4. **R4** A shared attempt counter, written synchronously before the check; unlocking any profile returns only its
-   own attempt.
+4. **R4** A shared attempt counter, written synchronously before the check. Primary success resets it to zero.
+   Decoded decoy and valid panic entries restore the preceding count. Malformed slots keep the attempt (§5).
 5. **R5** Fail closed: any decryption error means "locked", never "no PIN set".
 6. **R6** Decoys via BIP-85, compatible with Coldcard indexes; optionally a separate seed.
 7. **R7** A decoy is a complete profile with its own settings; the library does not tell the application which
    profile is open and does not store a "duress now" state.
 8. **R8** During a session, writes go only to the open slot, atomically, and only after full initialisation.
-9. **R9** Panic: overwrite the slot with random bytes of the same size, and complete an interrupted wipe.
+9. **R9** Panic replaces the targeted slots with random bytes in one atomic outcome write. Interruption before
+   that write can leave only the counted attempt. A fresh panic entry is then required (§7).
 10. **R10** Encrypted file storage for third-party SDKs with neutral names, so wallet databases do not reveal
     profiles.
 11. **R11** The same minimum unlock time for every outcome; heavy work (cleanup after panic) only after the profile is
     shown.
-12. **R12** Random order and the same number of file writes on every save.
+12. **R12** Use the same two ordered vault writes for every completed attempt (§5). A session save replaces
+    the vault once (§6). For separate SDK files the app should keep the write count fixed and randomize order (§8).
 13. **R13** The vault key is sealed by hardware (Android StrongBox / Keystore, iOS Secure Enclave), so a copy of the
     files cannot be brute-forced offline.
 14. **R14** UI recommendations: manual PIN confirmation; biometrics behaviour; recent-apps screenshots, clipboard,

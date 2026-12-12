@@ -414,29 +414,38 @@ impl Session {
     /// Replaces this profile's secret and settings.
     pub fn save(&mut self, profile: Profile) -> Result<()> {
         check_profile_size(profile.secret.len(), profile.settings.len())?;
-        let new = StoredProfile {
-            storage_key: self.profile.storage_key.clone(),
-            secret: profile.secret,
-            settings: profile.settings,
-        };
+        self.update_profile(|current| {
+            current.secret = profile.secret;
+            current.settings = profile.settings;
+        })
+    }
+
+    /// Preserves the latest stored secret even if another handle changed it since unlock.
+    pub fn set_settings(&mut self, settings: impl Into<Vec<u8>>) -> Result<()> {
+        let settings = Zeroizing::new(settings.into());
+        self.update_profile(|current| current.settings = settings)
+    }
+
+    fn update_profile(&mut self, update: impl FnOnce(&mut StoredProfile)) -> Result<()> {
         let _g = self.shared.guard()?;
         let mut file = self.shared.load()?;
         let i = self.index as usize;
-        let content = match file.read_slot(i, &self.key)? {
-            SlotContent::Primary { dir, .. } => SlotContent::Primary { profile: new.clone(), dir },
-            SlotContent::Decoy { .. } => SlotContent::Decoy { profile: new.clone() },
+        let mut content = file.read_slot(i, &self.key)?;
+        let current = match &mut content {
+            SlotContent::Primary { profile, .. } | SlotContent::Decoy { profile } => profile,
             SlotContent::Panic { .. } => return Err(Error::Corrupt),
         };
+        // A removed slot may have been reused with the same PIN.
+        if current.storage_key != self.profile.storage_key {
+            return Err(Error::Corrupt);
+        }
+        update(current);
+        check_profile_size(current.secret.len(), current.settings.len())?;
+        let new = current.clone();
         file.write_slot(i, &self.key, &content)?;
         self.shared.store(&file)?;
         self.profile = new;
         Ok(())
-    }
-
-    pub fn set_settings(&mut self, settings: impl Into<Vec<u8>>) -> Result<()> {
-        let mut p = self.profile();
-        p.settings = Zeroizing::new(settings.into());
-        self.save(p)
     }
 }
 

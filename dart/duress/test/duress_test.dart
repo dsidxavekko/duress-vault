@@ -88,7 +88,11 @@ void main() {
   });
 
   test('session writes only its own profile', () {
+    final older = v.unlock(pin: b('1379'));
     v.unlock(pin: b('1379')).save(profile: prof('decoy-2'));
+    older.setSettings(settings: b('updated'));
+    expect(s(older.profile().secret), 'decoy-2');
+    expect(s(v.unlock(pin: b('1379')).profile().settings), 'updated');
     expect(secretOf('1379'), 'decoy-2');
     expect(secretOf('482915'), 'real');
     expect(v.unlock(pin: b('1379')).blobName(logical: 'bdk.sqlite').length, 32);

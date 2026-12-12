@@ -130,9 +130,9 @@ final class DuressTests: XCTestCase {
     }
 
     /// Secure Enclave variant: P-256 key in the enclave, ECDH with a fixed app public key, HKDF to 32 bytes.
-    /// The simulator has no Secure Enclave, so this only runs on a device.
+    /// Run when available. Record the test destination separately to distinguish simulator and device results.
     func testSecureEnclaveDeviceSecretIsStable() throws {
-        try XCTSkipUnless(SecureEnclave.isAvailable, "no Secure Enclave (simulator)")
+        try XCTSkipUnless(SecureEnclave.isAvailable, "Secure Enclave unavailable on this target")
         let enclaveKey = try SecureEnclave.P256.KeyAgreement.PrivateKey()
         let fixedPeer = P256.KeyAgreement.PrivateKey().publicKey  // in an app: a constant public key
         func derive() throws -> Data {

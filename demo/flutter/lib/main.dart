@@ -17,6 +17,8 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
 
+import 'setup_files.dart';
+
 void main() => runApp(const DemoApp());
 
 class WalletView {
@@ -59,6 +61,7 @@ Future<String> vaultPath() async {
 /// Deletes the demo vault (used by the integration test and the "reset demo" action).
 Future<void> resetDemo() async {
   final path = await vaultPath();
+  SetupFiles(path).discardDraft();
   // The vault, its lock file and a temporary file left by an interrupted write.
   for (final name in [path, '$path.lock', '$path.tmp']) {
     final f = File(name);
@@ -105,21 +108,29 @@ Future<void> _setup(String path, Map<String, String> v) => _withSecret(
     final real = _profile(v['realName']!, v['realBalance']!);
     final fake = _profile(v['decoyName']!, v['decoyBalance']!);
     try {
-      final vault = Vault.withFile(
-        path: path,
-        config: VaultConfig(deviceSecret: secret),
-      );
-      final admin = vault.create(
-        config: CreateConfig(kdf: KdfConfig()),
-        primaryPin: realPin,
-        profile: real,
-      );
-      try {
-        final decoy = admin.addDecoy(pin: decoyPin, profile: fake);
-        admin.addPanic(pin: panicPin, opens: decoy, alsoWipe: []);
-      } finally {
-        admin.wipe(); // wipe the real profile and the directory on the Rust side now, not at finalisation
+      final limit = maxProfileDataLen();
+      for (final profile in [real, fake]) {
+        if (profile.secret.length + profile.settings.length > limit) {
+          throw ArgumentError('Wallet name or balance is too long.');
+        }
       }
+      SetupFiles(path).create((draft) {
+        final vault = Vault.withFile(
+          path: draft,
+          config: VaultConfig(deviceSecret: secret),
+        );
+        final admin = vault.create(
+          config: CreateConfig(kdf: KdfConfig()),
+          primaryPin: realPin,
+          profile: real,
+        );
+        try {
+          final decoy = admin.addDecoy(pin: decoyPin, profile: fake);
+          admin.addPanic(pin: panicPin, opens: decoy, alsoWipe: []);
+        } finally {
+          admin.wipe(); // wipe the real profile and the directory on the Rust side now, not at finalisation
+        }
+      });
     } finally {
       _wipe([
         secret,
@@ -194,7 +205,7 @@ class Root extends StatefulWidget {
 
 class _RootState extends State<Root> {
   String? _path;
-  bool? _exists;
+  SetupState? _setupState;
   String? _loadError;
   bool _unreadable = false;
   WalletView? _open;
@@ -215,7 +226,7 @@ class _RootState extends State<Root> {
       if (!mounted) return;
       setState(() {
         _path = path;
-        _exists = File(path).existsSync();
+        _setupState = SetupFiles(path).state;
       });
     } catch (e) {
       // Without the device secret the vault cannot be opened or created: say so instead of spinning forever.
@@ -248,14 +259,45 @@ class _RootState extends State<Root> {
         ),
       );
     }
-    if (_exists == null) {
+    if (_setupState == null) {
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
-    if (!_exists!) {
+    if (_setupState == SetupState.interrupted) {
+      return Scaffold(
+        body: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text('Demo setup was interrupted.'),
+              OutlinedButton(
+                onPressed: () async {
+                  try {
+                    SetupFiles(_path!).discardDraft();
+                    await _load();
+                  } on FileSystemException {
+                    if (!mounted) return;
+                    setState(() {
+                      _loadError = 'Could not discard unfinished setup.';
+                    });
+                  }
+                },
+                child: const Text('Discard unfinished setup'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    if (_setupState == SetupState.empty) {
       return SetupScreen(
         onCreate: (values) async {
-          await _setup(_path!, values);
-          setState(() => _exists = true);
+          try {
+            await _setup(_path!, values);
+          } finally {
+            if (mounted) {
+              setState(() => _setupState = SetupFiles(_path!).state);
+            }
+          }
         },
       );
     }
@@ -271,7 +313,7 @@ class _RootState extends State<Root> {
           await resetDemo();
           setState(() {
             _unreadable = false;
-            _exists = false;
+            _setupState = SetupState.empty;
           });
         },
       );
@@ -287,7 +329,7 @@ class _RootState extends State<Root> {
       },
       onReset: () async {
         await resetDemo();
-        setState(() => _exists = false);
+        setState(() => _setupState = SetupState.empty);
       },
     );
   }
@@ -336,6 +378,7 @@ class _SetupScreenState extends State<SetupScreen> {
   );
 
   Future<void> _submit() async {
+    if (_busy) return;
     final v = {for (final e in _c.entries) e.key: e.value.text.trim()};
     final pins = [v['realPin']!, v['decoyPin']!, v['panicPin']!];
     if (v.values.any((s) => s.isEmpty)) {
