@@ -116,7 +116,7 @@ is a UI string, not a setting.
 | `unlock-padding` | error | `VaultConfig(minUnlockMs: 0)` (the padding that hides which PIN was entered is off); a literal below the default 750 ms is a warning |
 | `weak-kdf` | warning | `KdfConfig` with a literal `mCostKib` below 65536 (64 MiB) or `tCost` below 3: every PIN becomes cheaper to guess |
 | `app-storage` | warning | `Vault.withStorage(…)`: the app's storage must replace bytes atomically, never go back to an older copy, and be opened from one process only; `Vault.withFile` does all of this |
-| `pin-keyboard` | error | Flutter `TextField`s (also `TextFormField`, `CupertinoTextField`, `EditableText`) for PINs or seeds (obscured, or named pin/password/seed/mnemonic) without `enableIMEPersonalizedLearning: false`; Android password `EditText`s without `flagNoPersonalizedLearning`; Jetpack Compose fields (`TextField`, `OutlinedTextField`, `BasicTextField`, the `SecureTextField`s) for PINs or seeds when no `InterceptPlatformTextInput` in the app sets `IME_FLAG_NO_PERSONALIZED_LEARNING`. Only `enableSuggestions`/`autocorrect`/`autoCorrectEnabled` missing is a warning. SwiftUI `TextField`s for PINs or seeds are warnings: use `SecureField` for a PIN, `.autocorrectionDisabled()` on a seed field, and reject custom keyboards (`shouldAllowExtensionPointIdentifier`) |
+| `pin-keyboard` | error | Flutter `TextField`s (also `TextFormField`, `CupertinoTextField`, `EditableText`) for PINs or seeds (obscured, or named pin/password/seed/mnemonic) without `enableIMEPersonalizedLearning: false`; Android password `EditText`s without `flagNoPersonalizedLearning`; Jetpack Compose fields (`TextField`, `OutlinedTextField`, `BasicTextField`, the `SecureTextField`s) for PINs or seeds when no `InterceptPlatformTextInput` in the app sets `IME_FLAG_NO_PERSONALIZED_LEARNING`. If the scanner finds an interceptor but cannot verify that it wraps the field, it warns. See [Keyboard warnings](#keyboard-warnings) for UIKit and React Native. Only `enableSuggestions`/`autocorrect`/`autoCorrectEnabled` missing is a warning. SwiftUI `TextField`s for PINs or seeds are warnings: use `SecureField` for a PIN, `.autocorrectionDisabled()` on a seed field, and reject custom keyboards (`shouldAllowExtensionPointIdentifier`) |
 | `pin-auto-submit` | warning | `onCompleted:` handlers and `onChanged` that compare the input length (inline, or in the function a tear-off such as `onChanged: _onPinChanged` names in the same file): a PIN checked at a fixed length reveals which PIN is which |
 | `android-backup` | error | The app manifest leaves backup on without rules that exclude the vault from cloud backup, device-to-device transfer and Android ≤ 11 backup. `allowBackup="false"` without `<device-transfer>` rules is a warning (Android 12+ still transfers) |
 | `ios-backup` | error | Nothing in the code sets `isExcludedFromBackup` (a line that sets it to `false` or `@NO` does not count). Set it on the vault's directory, not the file: the library replaces the file by rename on every write |
@@ -138,10 +138,21 @@ A comment on a line of its own covers the next line; `duress-check: ignore` with
 on that line. Comments and string contents are parsed, so a commented-out `prefs.setBool('decoy', …)` is not
 reported.
 
+## Keyboard warnings
+
+- For Compose, the scanner recognizes trailing lambdas on a direct interceptor and on the expression-bodied
+  wrapper shown in [INTEGRATION §3](../../docs/INTEGRATION.md#3-ui-behaviour-r14). When it cannot confirm the
+  scope, check that the interceptor actually wraps the field, including across screen and function boundaries.
+- For Swift UIKit, a named `UITextField` for a PIN should set `isSecureTextEntry = true`. A visible seed field
+  should set `autocorrectionType = .no`. Review the app's custom keyboard policy separately.
+- For React Native JSX, use `secureTextEntry` for PINs and explicitly disable `autoCorrect` and `spellCheck`
+  for visible seeds. These options alone do not guarantee that a keyboard cannot retain input.
+
 ## Not covered yet
 
-- UIKit `UITextField`s and React Native `TextInput` keyboard options. For Compose, an interceptor anywhere in the app
-  counts for every field (the scan does not follow which fields it wraps).
+- Compose call graphs, name resolution and arbitrary wrappers. UIKit checks only cover direct Swift constructor
+  assignments and nearby property assignments. JSX checks look for literal `<TextInput>` tags and explicit
+  props. Aliases, prop spreads, dynamic values and indirect setup need manual review.
 - Notifications, network sync of several profiles, biometrics and PIN length policy (`docs/INTEGRATION.md` §3, §5).
   The library accepts any non-empty PIN: requiring 6 or more digits is the wallet's job, and the scan cannot see a
   length rule in UI code.
