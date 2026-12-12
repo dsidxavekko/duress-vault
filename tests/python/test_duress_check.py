@@ -481,14 +481,74 @@ fun NoLearning(content: @Composable () -> Unit) = InterceptPlatformTextInput(
 
     def test_compose_interceptor_turns_learning_off(self):
         app = good_app()
-        app["android/app/src/main/kotlin/w/Lock.kt"] = self.COMPOSE_LOCK
+        app["android/app/src/main/kotlin/w/Lock.kt"] = self.COMPOSE_LOCK.replace("{", "{ NoLearning {", 1) + "}\n"
         app["android/app/src/main/kotlin/w/NoLearning.kt"] = self.NO_LEARNING
         f = scan(app)
         self.assertEqual([(x.rule, x.severity, x.line) for x in f], [("pin-keyboard", "warning", 5)])
         self.assertIn("autoCorrectEnabled = false", f[0].message)
+        self.assertNotIn("verify", f[0].message)
+
+    def test_compose_scope_ends_at_closing_brace(self):
+        app = good_app()
+        app["Lock.kt"] = """\
+fun Lock() {
+    NoLearning { SecureTextField(state = first) }
+    SecureTextField(state = second)
+    InterceptPlatformTextInput(interceptor = { it.imeOptions = IME_FLAG_NO_PERSONALIZED_LEARNING }) {
+        SecureTextField(state = third)
+    }
+    SecureTextField(state = fourth)
+}
+"""
+        app["NoLearning.kt"] = self.NO_LEARNING
+        f = scan(app)
+        self.assertEqual([(x.severity, x.line) for x in f], [("warning", 3), ("warning", 7)])
+        self.assertTrue(all("verify the interceptor" in x.message for x in f))
+
+    def test_compose_strings_do_not_protect_fields(self):
+        app = good_app()
+        app["Lock.kt"] = 'val s = "InterceptPlatformTextInput(IME_FLAG_NO_PERSONALIZED_LEARNING)"\nSecureTextField()'
+        self.assertEqual([(x.severity, x.line) for x in scan(app)], [("error", 2)])
+
+
+class ReactNativeLeaks(unittest.TestCase):
+    def test_text_inputs(self):
+        app = good_app()
+        app["Lock.tsx"] = """\
+<TextInput value={pin} onChangeText={t => setPin(t)} secureTextEntry={false} />
+<TextInput value={pin} secureTextEntry />
+<TextInput value={password} secureTextEntry={true} />
+<TextInput placeholder="Recovery seed" autoCorrect={false} />
+<TextInput value={mnemonic} spellCheck={false} autoCorrect={false} />
+<TextInput value={name} />
+// <TextInput value={pin} />
+"""
+        f = scan(app)
+        self.assertEqual([(x.rule, x.severity, x.line) for x in f],
+                         [("pin-keyboard", "warning", 1), ("pin-keyboard", "warning", 4)])
+        self.assertIn("secureTextEntry", f[0].message)
+        self.assertIn("spellCheck", f[1].message)
 
 
 class IosLeaks(unittest.TestCase):
+    def test_uikit_fields(self):
+        app = good_app()
+        app["ios/Runner/Lock.swift"] = """\
+let pinField = UITextField()
+other.isSecureTextEntry = true
+let password: UITextField = UITextField(frame: .zero)
+password.isSecureTextEntry = true
+let seed = UITextField()
+seed.autocorrectionType = .no
+let mnemonic = UITextField()
+let name = UITextField()
+"""
+        f = scan(app)
+        self.assertEqual([(x.rule, x.severity, x.line) for x in f],
+                         [("pin-keyboard", "warning", 1), ("pin-keyboard", "warning", 7)])
+        self.assertIn("isSecureTextEntry", f[0].message)
+        self.assertIn("autocorrectionType", f[1].message)
+
     def test_swift_leaks(self):
         app = good_app()
         app["ios/Runner/Leaks.swift"] = """\

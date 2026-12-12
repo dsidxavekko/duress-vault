@@ -109,12 +109,14 @@ RULES = {
     ),
     "pin-keyboard": (
         "error",
-        "PIN or seed field lets the keyboard learn what is typed",
+        "Check keyboard protection for a PIN or seed field",
         "Flutter: enableIMEPersonalizedLearning: false, enableSuggestions: false, autocorrect: false. Android: "
         "imeOptions flagNoPersonalizedLearning (IME_FLAG_NO_PERSONALIZED_LEARNING); Jetpack Compose has no "
         "KeyboardOptions switch for it: add it to EditorInfo.imeOptions in an InterceptPlatformTextInput "
         "interceptor. SwiftUI: SecureField for PINs, .autocorrectionDisabled() on seed fields, and reject custom "
-        "keyboards in application(_:shouldAllowExtensionPointIdentifier:).",
+        "keyboards in application(_:shouldAllowExtensionPointIdentifier:). UIKit: isSecureTextEntry for PINs, "
+        "autocorrectionType = .no for visible seeds. React Native: secureTextEntry for PINs, autoCorrect={false} "
+        "and spellCheck={false} for visible seeds.",
         "§3",
     ),
     "pin-auto-submit": (
@@ -493,7 +495,10 @@ class Scanner:
     TEXT_FIELDS = {"TextField", "TextFormField", "CupertinoTextField", "EditableText"}
 
     def scan_sources(self) -> None:
+        self._compose_scopes()
         for src in self.sources:
+            if src.lang == "js":
+                self._scan_text_inputs(src)
             self._scan_calls(src)
             self._scan_keychain(src)
             self._scan_misc(src)
@@ -598,6 +603,8 @@ class Scanner:
                 self._check_dart_field(src, name, start, args)
             elif name in self.COMPOSE_FIELDS and src.lang == "kt":
                 self._check_compose_field(src, name, start, args)
+            elif name == "UITextField" and src.lang == "swift":
+                self._check_uikit_field(src, start, b)
             elif name == "TextField" and src.lang == "swift":
                 self._check_swiftui_field(src, start, args, b)
 
@@ -691,13 +698,88 @@ class Scanner:
                       "OutlinedSecureTextField", "BasicSecureTextField"}
     COMPOSE_PASSWORD = re.compile(r"PasswordVisualTransformation|KeyboardType\s*\.\s*\w*Password\b")
 
-    def _compose_no_learning(self) -> bool:
-        """Compose has no KeyboardOptions switch for IME_FLAG_NO_PERSONALIZED_LEARNING: the only way is to add it
-        to EditorInfo in an InterceptPlatformTextInput interceptor. As in the layout check, any such code counts."""
-        if not hasattr(self, "_compose_flag"):
-            self._compose_flag = any("InterceptPlatformTextInput" in s.code and "IME_FLAG_NO_PERSONALIZED_LEARNING"
-                                     in s.code for s in self.sources if s.lang in ("kt", "java"))
-        return self._compose_flag
+    def _compose_scopes(self) -> None:
+        """Recognize direct trailing lambdas and the expression-bodied wrapper in INTEGRATION §3."""
+        self._compose_ranges = {}
+        self._compose_flag = False
+        wrappers = set()
+        kotlin = [s for s in self.sources if s.lang == "kt"]
+        for src in kotlin:
+            if "InterceptPlatformTextInput" not in src.skel:
+                continue
+            for name, _, start, a, b in src.calls():
+                if name != "InterceptPlatformTextInput":
+                    continue
+                args = src.skel[a:b]
+                if not re.search(r"\bIME_FLAG_NO_PERSONALIZED_LEARNING\b", args):
+                    continue
+                self._compose_flag = True
+                self._record_content(src, b + 1)
+                before = src.skel[max(0, start - 500):start]
+                wrapper = re.search(r"\bfun\s+(\w+)\s*\([^{}=]*\)\s*=\s*$", before)
+                if wrapper and re.search(r"\bcontent\s*=\s*content\b", args):
+                    wrappers.add(wrapper[1])
+        if not wrappers:
+            return
+        for src in kotlin:
+            for m in re.finditer(r"\b(\w+)\s*(?:\(\s*\)\s*)?(?=\{)", src.skel):
+                if m[1] in wrappers:
+                    self._record_content(src, m.end())
+
+    def _record_content(self, src: Source, pos: int) -> None:
+        while pos < len(src.skel) and src.skel[pos].isspace():
+            pos += 1
+        if src.skel.startswith("{", pos):
+            end = _skip_group(src.skel, pos, "{", "}", pos + CALL_SCAN_LIMIT)
+            self._compose_ranges.setdefault(src, []).append((pos, end))
+
+    def _check_uikit_field(self, src: Source, start: int, end: int) -> None:
+        before = src.skel[max(0, start - 150):start]
+        binding = re.search(r"\b(\w+)\s*(?::\s*UITextField\s*)?=\s*$", before)
+        if not binding:
+            return
+        field = binding[1]
+        ws = set(words(field))
+        if not ws & PIN_WORDS:
+            return
+        # Only credit assignments to this instance in the same straight-line setup.
+        body = re.split(r"[{}]|\b" + re.escape(field) + r"\s*=(?!=)", src.skel[end + 1:end + 2000], maxsplit=1)[0]
+        prefix = r"\b" + re.escape(field) + r"\s*\.\s*"
+        secure = re.findall(prefix + r"isSecureTextEntry\s*=\s*(\w+)", body)
+        if secure and secure[-1] == "true":
+            return
+        if ws & {"pin", "password", "passcode"}:
+            problem = "set isSecureTextEntry = true"
+        else:
+            correction = re.findall(prefix + r"autocorrectionType\s*=\s*\.(\w+)", body)
+            if correction and correction[-1] == "no":
+                return
+            problem = "set autocorrectionType = .no"
+        self.add_at("pin-keyboard", src, start, f"UITextField {field}: {problem}", severity="warning")
+
+    def _scan_text_inputs(self, src: Source) -> None:
+        for m in re.finditer(r"<TextInput\b", src.skel):
+            # Skip JSX expressions, including arrows and nested objects, before looking for the tag end.
+            i = m.end()
+            limit = min(len(src.skel), i + CALL_SCAN_LIMIT)
+            while i < limit and src.skel[i] != ">":
+                i = _skip_group(src.skel, i, "{", "}", limit) if src.skel[i] == "{" else i + 1
+            if i == limit:
+                continue
+            props = src.skel[m.end():i]
+            ws = set(words(src.code[m.end():i]))
+            if not ws & PIN_WORDS:
+                continue
+            if re.search(r"\ssecureTextEntry(?:\s*=\s*\{\s*true\s*\}|(?=[\s/]|$)(?!\s*=))", props):
+                continue
+            if ws & {"pin", "password", "passcode"}:
+                missing = ["secureTextEntry"]
+            else:
+                missing = [key + "={false}" for key in ("autoCorrect", "spellCheck")
+                           if not re.search(r"\s" + key + r"\s*=\s*\{\s*false\s*\}", props)]
+            if missing:
+                self.add_at("pin-keyboard", src, m.start(), "TextInput: set " + ", ".join(missing),
+                            severity="warning")
 
     def _check_compose_field(self, src: Source, name: str, start: int, args: str) -> None:
         secure = name.endswith("SecureTextField")
@@ -705,15 +787,17 @@ class Scanner:
         if not password and not set(words(args)) & PIN_WORDS:
             return
         missing = []
-        if not self._compose_no_learning():
+        if not self._compose_flag:
             missing.append("IME_FLAG_NO_PERSONALIZED_LEARNING (set it in an InterceptPlatformTextInput interceptor)")
+        elif not any(a < start < b for a, b in self._compose_ranges.get(src, ())):
+            missing.append("personalized learning (verify the interceptor wraps this field)")
         # Password keyboard types (and the secure fields' defaults) already turn autocorrect off.
         if not password and not re.search(r"(?<![\w.])autoCorrect(?:Enabled)?\s*=\s*false\b", args):
             missing.append("autoCorrectEnabled = false")
         if not missing:
             return
         severity = None if missing[0].startswith("IME_FLAG") else "warning"
-        self.add_at("pin-keyboard", src, start, f"{name} for a PIN/seed does not turn off: {', '.join(missing)}",
+        self.add_at("pin-keyboard", src, start, f"{name} for a PIN/seed: check {', '.join(missing)}",
                     severity=severity)
 
     def _check_swiftui_field(self, src: Source, start: int, args: str, end: int) -> None:

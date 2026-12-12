@@ -64,9 +64,31 @@ void main() {
     debugPrint(report.toReportLine(device: Platform.operatingSystem));
     expect(report.passed, isTrue, reason: report.format());
 
-    // The file is bound to this device: without the platform's device secret it does not open at all.
+    // Read the platform secret again in the host app (Keychain on the iOS simulator).
+    // A changed secret must fail even with the right PIN. The original must still work.
     final path = await vaultPath();
     expect(File(path).lengthSync(), vaultFileLen());
+    final key = await deviceSecret();
+    final other = Uint8List.fromList(key)..[0] ^= 1;
+    final pin = _pin(setup['decoyPin']!);
+    try {
+      expect(
+        () => Vault.withFile(
+          path: path,
+          config: VaultConfig(deviceSecret: other),
+        ).unlock(pin: pin),
+        throwsA(isA<CorruptDuressException>()),
+      );
+      final session = Vault.withFile(
+        path: path,
+        config: VaultConfig(deviceSecret: key),
+      ).unlock(pin: pin);
+      session.wipe();
+    } finally {
+      for (final bytes in [key, other, pin]) {
+        bytes.fillRange(0, bytes.length, 0);
+      }
+    }
     expect(
       () => Vault.withFile(
         path: path,

@@ -109,4 +109,5 @@ jobs:
       - name: Demo native tests
         if: inputs.demo
         working-directory: demo/flutter/ios
-        run: xcodebuild test -workspace Runner.xcworkspace -scheme Runner -destination "id=$SIMULATOR" -only-testing:RunnerTests
+        # flutter test can leave FLUTTER_TARGET pointing to a deleted build/test/listener_0.dart.
+        run: xcodebuild test -workspace Runner.xcworkspace -scheme Runner -destination "id=$SIMULATOR" -only-testing:RunnerTests FLUTTER_TARGET=lib/main.dart
