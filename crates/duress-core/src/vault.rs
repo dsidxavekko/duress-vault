@@ -9,7 +9,7 @@ use crate::crypto::{self, Key};
 use crate::error::{Error, Result};
 use crate::format::{
     check_profile_size, DirEntry, KdfParams, SlotContent, SlotKind, StoredProfile, VaultFile, FILE_LEN, SLOT_COUNT,
-    VERSION,
+    V2_FILE_LEN, VERSION,
 };
 use crate::storage::{Storage, StorageLock};
 
@@ -132,19 +132,20 @@ impl Shared {
 
     fn load(&self) -> Result<VaultFile> {
         let bytes = self.storage.load()?.ok_or(Error::NotInitialized)?;
-        if bytes.len() != FILE_LEN || bytes[0] != VERSION {
+        if !matches!((bytes.first().copied(), bytes.len()), (Some(VERSION), FILE_LEN) | (Some(2), V2_FILE_LEN)) {
             return Err(Error::Corrupt);
         }
-        let inner = crypto::open(&self.outer_key, &[VERSION], &bytes[1..]).ok_or(Error::Corrupt)?;
+        let inner = crypto::open(&self.outer_key, &bytes[..1], &bytes[1..]).ok_or(Error::Corrupt)?;
         VaultFile::parse(&inner)
     }
 
     fn store(&self, file: &VaultFile) -> Result<()> {
         let inner = Zeroizing::new(file.to_bytes());
         let mut out = Vec::with_capacity(FILE_LEN);
-        out.push(VERSION);
-        out.extend_from_slice(&crypto::seal(&self.outer_key, &[VERSION], &inner));
-        debug_assert_eq!(out.len(), FILE_LEN);
+        let version = if file.wraps.is_some() { 2 } else { VERSION };
+        out.push(version);
+        out.extend_from_slice(&crypto::seal(&self.outer_key, &[version], &inner));
+        debug_assert_eq!(out.len(), if version == 2 { V2_FILE_LEN } else { FILE_LEN });
         self.storage.store(&out)?;
         Ok(())
     }
@@ -186,15 +187,22 @@ impl Shared {
     fn decide(&self, pin: &[u8], file: &mut VaultFile, before: u32) -> Result<Opened> {
         // Steps 3–4: one KDF, then every slot in fixed order without early exit.
         let key = self.slot_key(pin, file)?;
-        let mut matched: Option<(usize, Zeroizing<Vec<u8>>)> = None;
+        let mut matched = None;
+        let mut damaged = false;
         for i in 0..SLOT_COUNT {
-            let pt = file.try_open(i, &key);
+            let data = file.resolve(i, &key);
+            // Do the payload authentication work even on a missed envelope.
+            let pt = file.try_open(i, data.as_deref().unwrap_or(&[0; 32]));
+            damaged |= file.wraps.is_some() && data.is_some() && pt.is_none();
             if matched.is_none() {
-                matched = pt.map(|p| (i, p));
+                matched = data.zip(pt).map(|(k, p)| (i, k, p));
             }
         }
 
-        let Some((index, pt)) = matched else {
+        if damaged {
+            return Err(Error::Corrupt);
+        }
+        let Some((index, key, pt)) = matched else {
             let h = &file.header;
             if h.max_attempts > 0 && h.failed_attempts >= h.max_attempts {
                 for i in 0..SLOT_COUNT {
@@ -226,12 +234,12 @@ impl Shared {
             SlotContent::Primary { profile, dir } => {
                 file.header.failed_attempts = 0;
                 file.write_plaintext(index, &key, &pt);
-                Opened { index: index as u8, key, profile, dir: Some(dir) }
+                Opened { binding: file.binding(index), index: index as u8, key, profile, dir: Some(dir) }
             }
             SlotContent::Decoy { profile } => {
                 file.header.failed_attempts = before;
                 file.write_plaintext(index, &key, &pt);
-                Opened { index: index as u8, key, profile, dir: None }
+                Opened { binding: file.binding(index), index: index as u8, key, profile, dir: None }
             }
             SlotContent::Panic { decoy_index, decoy_key, wipe } => {
                 file.header.failed_attempts = before;
@@ -250,7 +258,7 @@ impl Shared {
                     _ => return Err(Error::Corrupt),
                 };
                 file.write_plaintext(d, &decoy_key, decoy.as_ref().unwrap());
-                Opened { index: decoy_index, key: decoy_key, profile, dir: None }
+                Opened { binding: None, index: decoy_index, key: decoy_key, profile, dir: None }
             }
         };
         Ok(opened)
@@ -258,6 +266,7 @@ impl Shared {
 }
 
 struct Opened {
+    binding: Option<Vec<u8>>,
     index: u8,
     key: Key,
     profile: StoredProfile,
@@ -309,6 +318,7 @@ impl Vault {
         let mut salt = [0u8; 32];
         crypto::random_bytes(&mut salt);
         let mut file = VaultFile {
+            wraps: None,
             header: crate::format::Header {
                 kdf: options.kdf,
                 max_attempts: options.max_attempts,
@@ -326,7 +336,7 @@ impl Vault {
             StoredProfile { storage_key: crypto::random_key(), secret: profile.secret, settings: profile.settings };
         file.write_slot(index, &key, &SlotContent::Primary { profile: profile.clone(), dir: Vec::new() })?;
         self.shared.store(&file)?;
-        Ok(Admin { session: Session { shared: self.shared.clone(), index: index as u8, key, profile } })
+        Ok(Admin { session: Session { binding: None, shared: self.shared.clone(), index: index as u8, key, profile } })
     }
 
     /// Unlocks whichever profile `pin` belongs to. The returned session does not reveal which kind it is.
@@ -360,7 +370,7 @@ impl Vault {
     }
 
     fn session(&self, o: Opened) -> Session {
-        Session { shared: self.shared.clone(), index: o.index, key: o.key, profile: o.profile }
+        Session { binding: o.binding, shared: self.shared.clone(), index: o.index, key: o.key, profile: o.profile }
     }
 
     fn padded<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
@@ -375,6 +385,7 @@ impl Vault {
 
 /// An unlocked profile. Writes go only to this profile's own slot (R8).
 pub struct Session {
+    binding: Option<Vec<u8>>,
     shared: Arc<Shared>,
     index: u8,
     key: Key,
@@ -382,6 +393,73 @@ pub struct Session {
 }
 
 impl Session {
+    fn check_binding(&self, file: &VaultFile) -> Result<()> {
+        if self.binding != file.binding(self.index as usize) {
+            return Err(Error::InvalidPin);
+        }
+        Ok(())
+    }
+
+    /// Atomically upgrade a v1 vault from its primary session. Requires all referenced slots to be intact.
+    pub fn upgrade_to_v2(&mut self) -> Result<()> {
+        let _guard = self.shared.guard()?;
+        let mut file = self.shared.load()?;
+        self.check_binding(&file)?;
+        if file.wraps.is_some() {
+            return Ok(());
+        }
+        let own = self.index as usize;
+        let SlotContent::Primary { profile, mut dir } = file.read_slot(own, &self.key)? else {
+            return Err(Error::InvalidPin);
+        };
+        check_dir(&file, self.index, &dir)?;
+        let mut contents = Vec::new();
+        for entry in &dir {
+            contents.push(file.read_slot(entry.index as usize, &entry.key)?);
+        }
+        for content in &contents {
+            if let SlotContent::Panic { decoy_index, decoy_key, .. } = content {
+                if !dir.iter().any(|e| e.kind == SlotKind::Decoy && e.index == *decoy_index && e.key == *decoy_key) {
+                    return Err(Error::Corrupt);
+                }
+            }
+        }
+        file.init_wraps();
+        for entry in &mut dir {
+            entry.key = file.provision(entry.index as usize, entry.key.clone());
+        }
+        for (entry, mut content) in dir.iter().zip(contents) {
+            if let SlotContent::Panic { decoy_index, decoy_key, .. } = &mut content {
+                *decoy_key = find(&dir, ProfileId(*decoy_index))?.key.clone();
+            }
+            file.write_slot(entry.index as usize, &entry.key, &content)?;
+        }
+        let key = file.provision(own, self.key.clone());
+        file.write_slot(own, &key, &SlotContent::Primary { profile, dir })?;
+        self.shared.store(&file)?;
+        self.key = key;
+        self.binding = file.binding(own);
+        Ok(())
+    }
+
+    /// Rewrap only this session's data key. Panic sessions do not authorize PIN changes.
+    pub fn change_pin(&mut self, new_pin: &[u8]) -> Result<()> {
+        let _guard = self.shared.guard()?;
+        let mut file = self.shared.load()?;
+        if file.wraps.is_none() {
+            return Err(Error::InvalidArgument("upgrade required"));
+        }
+        self.check_binding(&file)?;
+        let i = self.index as usize;
+        file.read_slot(i, &self.key)?;
+        let pin = self.shared.slot_key(new_pin, &file)?;
+        ensure_pin_free(&file, &pin)?;
+        file.bind_pin(i, &pin, &self.key);
+        self.shared.store(&file)?;
+        self.binding = file.binding(i);
+        Ok(())
+    }
+
     pub fn secret(&self) -> &[u8] {
         &self.profile.secret
     }
@@ -430,6 +508,9 @@ impl Session {
         let _g = self.shared.guard()?;
         let mut file = self.shared.load()?;
         let i = self.index as usize;
+        if self.binding.is_some() {
+            self.check_binding(&file)?;
+        }
         let mut content = file.read_slot(i, &self.key)?;
         let current = match &mut content {
             SlotContent::Primary { profile, .. } | SlotContent::Decoy { profile } => profile,
@@ -503,6 +584,7 @@ impl Admin {
             let index = free_slot(dir, primary)?;
             let profile =
                 StoredProfile { storage_key: crypto::random_key(), secret: profile.secret, settings: profile.settings };
+            let key = file.provision(index as usize, key);
             file.write_slot(index as usize, &key, &SlotContent::Decoy { profile })?;
             dir.push(DirEntry { index, kind: SlotKind::Decoy, key });
             Ok(ProfileId(index))
@@ -532,6 +614,7 @@ impl Admin {
                 }
             }
             let index = free_slot(dir, primary)?;
+            let key = file.provision(index as usize, key);
             file.write_slot(index as usize, &key, &SlotContent::Panic { decoy_index: opens.0, decoy_key, wipe })?;
             dir.push(DirEntry { index, kind: SlotKind::Panic, key });
             Ok(ProfileId(index))
@@ -590,6 +673,9 @@ impl Admin {
     }
 
     pub fn change_pin(&mut self, target: PinTarget, new_pin: &[u8]) -> Result<()> {
+        if matches!(target, PinTarget::Primary) && self.session.binding.is_some() {
+            return self.session.change_pin(new_pin);
+        }
         let key = self.new_pin_key(new_pin)?;
         match target {
             PinTarget::Primary => {
@@ -612,6 +698,10 @@ impl Admin {
                 let pos = dir.iter().position(|e| e.index == id.0).ok_or(Error::UnknownProfile)?;
                 let old_key = dir[pos].key.clone();
                 let content = file.read_slot(id.0 as usize, &old_key)?;
+                if file.wraps.is_some() {
+                    file.bind_pin(id.0 as usize, &key, &old_key);
+                    return Ok(());
+                }
                 if content.kind() == SlotKind::Decoy {
                     // Panic PINs carry the decoy's key; re-point them. A damaged panic slot cannot be re-pointed, and
                     // whether it opens this decoy is unknown: changing the PIN anyway could leave a panic PIN that
@@ -646,6 +736,7 @@ impl Admin {
 
     /// The primary profile and its directory, checked against the file before any management call trusts it.
     fn primary(&self, file: &VaultFile) -> Result<(StoredProfile, Vec<DirEntry>)> {
+        self.session.check_binding(file)?;
         match file.read_slot(self.session.index as usize, &self.session.key)? {
             SlotContent::Primary { profile, dir } => {
                 check_dir(file, self.session.index, &dir)?;
@@ -737,6 +828,7 @@ pub(crate) fn slot_key_for(device_secret: Option<[u8; 32]>, kdf: KdfParams, salt
         VaultOptions { device_secret, min_unlock_duration: Duration::ZERO, allow_without_device_secret: true },
     );
     let file = VaultFile {
+        wraps: None,
         header: crate::format::Header { kdf, max_attempts: 0, failed_attempts: 0, salt: *salt },
         slots: Vec::new(),
     };
@@ -758,6 +850,7 @@ pub(crate) fn seal_file_for(
         VaultOptions { device_secret, min_unlock_duration: Duration::ZERO, allow_without_device_secret: true },
     );
     let mut file = VaultFile {
+        wraps: None,
         header: crate::format::Header { kdf, max_attempts, failed_attempts, salt },
         slots: vec![vec![0u8; crate::format::SLOT_LEN]; SLOT_COUNT],
     };
@@ -816,6 +909,7 @@ mod tests {
         ];
         for kdf in heavy {
             let mut file = VaultFile {
+                wraps: None,
                 header: crate::format::Header { kdf, max_attempts: 0, failed_attempts: 0, salt: [7; 32] },
                 slots: vec![vec![0u8; crate::format::SLOT_LEN]; SLOT_COUNT],
             };

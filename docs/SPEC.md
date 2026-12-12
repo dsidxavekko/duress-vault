@@ -361,3 +361,28 @@ It passes all test vectors, and files it rewrites (including after a panic) are 
 Note on R6 in this draft: decoy seeds can be derived with BIP-85 (`duress_core::bip85`, Coldcard-compatible
 indexes), and re-encryption of the opened slot plus the outer layer on every write (§3, §5) addresses the
 "re-encrypt on every unlock" principle.
+
+## Experimental v2 profile PIN rotation
+
+The default writer still creates v1. After verifying recovery backups and upgrading every reader,
+call `Session::upgrade_to_v2` on a primary unlock (or use the Admin binding). This is an explicit,
+one-way migration. A v1 decoy cannot migrate the primary directory. Older readers reject v2.
+Use a device secret. The preview has not been independently reviewed.
+
+The outer version and its associated data are 0x02. Keep the v1 header, KDF and outer key derivations,
+slot offsets and plaintext layouts. Replace the slot AAD label with `duress/v2/slot`. Append four
+72-byte envelopes in slot order inside the outer seal (16,925 bytes total on disk). Each uses the
+existing XChaCha20-Poly1305 encoding (24-byte nonce, 32-byte encrypted random data key, 16-byte tag),
+the v1 PIN-derived slot key and the v2 slot AAD followed by ASCII `/pin-wrap`. Every occupied slot
+uses an independent random data key for its payload. Empty envelopes are random. Wiping randomizes
+both regions. The directory and panic references now contain data keys.
+
+Migration validates and decodes referenced slots, replaces all keys and panic references, and stores
+once under the storage lock. Profile storage keys, settings, IDs, counters and KDF parameters survive.
+Unlock scans all envelopes and payloads, using a dummy payload key for envelope misses. A matching
+envelope with an invalid payload is corruption. Session PIN rotation checks the current envelope,
+rejects occupied PINs and replaces just that envelope under a fresh nonce and the new PIN-derived key.
+Panic sessions cannot rotate PINs. Close old handles after changes. On I/O errors reopen and verify
+which state persisted. PIN changes cannot revoke copies of previously unlocked data or prevent rollback
+of file snapshots. The version and migration event are observable. The v1 timing results and reference
+reader do not establish v2 properties.
