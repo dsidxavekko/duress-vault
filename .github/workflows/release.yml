@@ -38,6 +38,13 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
         run: scripts/release-gate.sh "$GITHUB_SHA" ci.yml mobile.yml fuzz.yml
+      - name: Render release notes from the tagged changelog
+        run: python3 -I scripts/release_notes.py "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY" > notes.md
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-notes
+          path: notes.md
+          if-no-files-found: error
 
   osv:
     name: Known vulnerabilities in the tagged commit
@@ -176,28 +183,15 @@ jobs:
         env:
           BUNDLE: ${{ steps.attest.outputs.bundle-path }}
         run: jq -c . "$BUNDLE" > "dist/duress-vault-${GITHUB_REF_NAME#v}.intoto.jsonl"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-notes
+          path: notes
       - name: Create the GitHub pre-release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }} # no checkout in this job, so gh cannot infer the repository
         run: |
           v="${GITHUB_REF_NAME#v}"
-          cat > notes.md <<NOTES
-          **Pre-release, not audited. Do not protect real funds with it.** Report vulnerabilities privately: see
-          [SECURITY.md](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}/SECURITY.md).
-
-          | File | Contents |
-          | --- | --- |
-          | \`duress-android-$v.aar\` | Android library: Kotlin bindings and \`libduress_ffi.so\` for arm64-v8a, armeabi-v7a, x86_64. Add JNA (\`net.java.dev.jna:jna:5.19.1@aar\`) as a dependency. |
-          | \`duress-ios-$v.zip\` | Swift package (\`Duress\`) with \`DuressFFI.xcframework\` for iPhone and the simulator (Apple Silicon and Intel Macs); add it as a local package. iOS 15+. |
-          | \`duress-dart-$v.zip\` | Dart/Flutter package \`duress\` with generated bindings and prebuilt libraries for Android, iOS, macOS (arm64) and Linux (x86_64); use it as a path dependency. \`native/SHA256SUMS\` lists the libraries inside it. |
-          | \`SHA256SUMS\` | SHA-256 of the files above. |
-          | \`duress-vault-$v.intoto.jsonl\` | Signed build provenance (Sigstore bundle) for the three packages. |
-
-          Verify: \`shasum -a 256 -c SHA256SUMS\` and \`gh attestation verify <file> --repo ${GITHUB_REPOSITORY}\` (offline: add \`--bundle duress-vault-$v.intoto.jsonl\`).
-
-          How to integrate: [docs/INTEGRATION.md](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}/docs/INTEGRATION.md).
-          File format: [docs/SPEC.md](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}/docs/SPEC.md) (v0.1 draft).
-          NOTES
           gh release create "$GITHUB_REF_NAME" dist/* --prerelease --verify-tag \
-            --title "duress-vault $v (pre-release, not audited)" --notes-file notes.md
+            --title "duress-vault $v (pre-release, not audited)" --notes-file notes/notes.md

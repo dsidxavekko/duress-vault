@@ -175,6 +175,7 @@ file, the FFI layer 95 %, the build-time Dart generator 74 %). Notable changes g
 | `crates/duress-core/tests/vectors.rs` | Test vectors; with `insecure-test-rng`, byte-for-byte regeneration, a malformed panic slot wipes in the one final write, a damaged panic slot blocks only a decoy's PIN change | 1–5 |
 | `crates/duress-core/tests/bip85.rs` | Official BIP-85 test vectors, Coldcard indexes | 4 |
 | `crates/duress-ffi/tests/ffi.rs` | The FFI layer from Rust: every exported method, argument conversion (profile ids above one byte are unknown, not truncated; a device secret must be 32 bytes) and the mapping of every core and storage error; separate `withStorage` vaults on one storage count every attempt (fails without the process-wide lock) | 11 |
+| `tests/python/test_release_notes.py` | Exact tag selection, Markdown links and rejection of missing, empty or duplicate changelog sections | 3 |
 | `tests/python/test_bindings.py` | Python bindings | 9 |
 | `tests/python/test_interop.py` | Files between the Python reference and Rust, both ways; the attempt counter saturates at 2³²−1 on both sides, and a decoy or panic unlock does not lower a saturated counter | 4 |
 | `reference/python/check_vectors.py` | Independent reader against the test vectors + RFC vectors for the primitives | 6 vectors |
@@ -335,7 +336,22 @@ Fuzzing (nightly Rust, `cargo install cargo-fuzz`):
 cd fuzz && cargo +nightly fuzz run vault_ops -- -max_total_time=600
 ```
 
-Release (only the maintainer; the tag version must start with the crate version in `Cargo.toml`):
+### Release
+
+The maintainer prepares a release with a version starting with the crate version in `Cargo.toml`.
+Before tagging, rename the Unreleased heading in `CHANGELOG.md` to `## VERSION — YYYY-MM-DD`
+without the leading `v`. Keep subsections such as `### Fixed` under that heading. Preview the notes
+from the repository root with the intended tag.
+
+```bash
+python3 -I scripts/release_notes.py v0.1.0-alpha.8 dsidxavekko/duress-vault
+```
+
+The read-only gate renders the tagged version's section under **What's changed** and checks that
+exactly one non-empty entry exists. The publish job reads the rendered Markdown separately from
+the release files. The notes stay out of the downloads and checksums.
+
+After the release changes have merged and passed CI, tag the verified commit.
 
 ```bash
 git tag -a v0.1.0-alpha.8 -m "duress-vault 0.1.0-alpha.8" && git push origin v0.1.0-alpha.8
