@@ -166,6 +166,7 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: python3 -I tests/python/test_duress_check.py
+      - run: python3 -I tests/python/test_release_notes.py
       # The demo is the reference integration: it must pass the scan (warnings included).
       - run: python3 -I tools/duress-check/duress_check.py --strict demo/flutter
 
