@@ -33,6 +33,16 @@ void main() {
     await t.tap(find.byKey(const Key('create')));
     await pumpUntil(t, find.text('PINs must have at least 6 digits'));
     await t.enterText(find.byKey(const Key('decoyPin')), setup['decoyPin']!);
+    // A multibyte name appears in both the secret and the JSON settings.
+    await t.enterText(find.byKey(const Key('decoyName')), '界' * 700);
+    await t.ensureVisible(find.byKey(const Key('create')));
+    await t.tap(find.byKey(const Key('create')));
+    await pumpUntil(
+      t,
+      find.textContaining('Wallet name or balance is too long.'),
+    );
+    expect(File(await vaultPath()).existsSync(), isFalse);
+    await t.enterText(find.byKey(const Key('decoyName')), setup['decoyName']!);
     await t.ensureVisible(find.byKey(const Key('create')));
     await t.tap(find.byKey(const Key('create')));
     await pumpUntil(t, find.byKey(const Key('pinField')));

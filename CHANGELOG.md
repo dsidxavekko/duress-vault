@@ -13,6 +13,17 @@ vault files open unchanged. Changes that need action from an app are listed unde
 take. A future format change will come with a migration in the library: the whole file during a management session,
 otherwise one slot at a time as each PIN is used ([SPEC §10.3](docs/SPEC.md#103-format-migration-full-only-in-a-management-session-otherwise-per-slot)).
 
+## 0.1.0-alpha.8 — 2026-12-12
+
+The public API and vault format v1 are unchanged.
+
+### Fixed
+
+- A settings-only save preserves a secret updated by another session. Writes from a removed profile's old
+  session fail even if a replacement uses the same slot and PIN.
+- The Flutter demo validates both profiles before setup and publishes the vault only after all three PINs are ready.
+- The API guide explains recovery when a write may already have taken effect despite an I/O error.
+
 ## 0.1.0-alpha.7 — 2026-12-10
 
 **Three changes need action from some apps** (details under Changed): vaults created with Argon2id parameters

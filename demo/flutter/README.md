@@ -57,4 +57,7 @@ instrumentation — see `android/app/src/androidTest/.../MainActivityTest.java`.
 - Unlock never reveals which profile opened: the wallet screen is identical for all profiles.
 - PIN entry needs a manual "Unlock" (PIN length reveals nothing) and keyboard learning/suggestions are off.
 - PINs must have at least 6 digits (`docs/SPEC.md` §10.2).
+- Both encoded profiles must fit before creation. The demo builds all three PINs in a temporary vault in the
+  same directory and renames it into place only after setup succeeds. If setup stops early, the demo asks
+  before discarding the unfinished file. This assumes a single setup writer and does not repair earlier vaults.
 - The vault file has a neutral name (`c7`) in the app support directory.

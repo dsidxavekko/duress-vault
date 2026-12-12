@@ -67,7 +67,7 @@ What `unlock` returns. The same type for the real profile and for decoys.
 | --- | --- | --- |
 | `profile()` | `Profile` | `secret` and `settings` of the open profile. A copy the app owns: wipe it when done (INTEGRATION.md §2). |
 | `save(profile)` | — | Replaces this profile's secret and settings. Writes only this profile's slot. |
-| `setSettings(settings)` | — | Replaces only the settings. |
+| `setSettings(settings)` | — | Replaces only the settings. Reads the latest stored secret under the write lock and refreshes this session on success. |
 | `blobName(logical)` | `String` | Neutral, per-profile file name for an SDK file, e.g. `blobName("bdk.sqlite")` → 32 hex characters. |
 | `blobKey()` | bytes (32) | Key for encrypting this profile's SDK files. Destroyed with the slot, so files under it become unreadable after a wipe. |
 | `storageKey()` | bytes (32) | The random per-profile key that `blobName` and `blobKey` are derived from. Prefer those two. |
@@ -131,7 +131,7 @@ undoes counted attempts.
 | `InvalidPin` | Wrong PIN; also `openAdmin` with a decoy or panic PIN (after behaving like `unlock`). | Show one generic "Wrong PIN". Never explain why. |
 | `NotInitialized` | No vault file yet. | Run first-launch setup. |
 | `AlreadyInitialized` | `create` on an existing vault. | Open it instead. |
-| `Corrupt` | The file is damaged, or was sealed with another device secret (app reinstalled, key lost, file copied from another phone). A panic PIN whose own slot is damaged also returns `Corrupt`, after wiping every other profile. From `Session.save` or an `Admin` call it can also mean **this handle is stale**: its slot changed through another handle (a PIN change, a removal, a panic). | From `unlock`/`openAdmin`: treat the vault as lost on this device and offer restore from the seed backup; do not delete the file automatically. From a session or admin call: drop the handle and unlock again; only if that fresh `unlock` also returns `Corrupt` is the vault unreadable. Never offer a reset on a stale handle's error. |
+| `Corrupt` | The file is damaged, or was sealed with another device secret (app reinstalled, key lost, file copied from another phone). A panic PIN whose own slot is damaged also returns `Corrupt`, after wiping every other profile. From `Session.save`, `Session.setSettings` or an `Admin` call it can also mean **this handle is stale**: its slot changed through another handle (a PIN change, a removal, a panic). | From `unlock`/`openAdmin`: treat the vault as lost on this device and offer restore from the seed backup; do not delete the file automatically. From a session or admin call: drop the handle and unlock again; only if that fresh `unlock` also returns `Corrupt` is the vault unreadable. Never offer a reset on a stale handle's error. |
 | `ProfileTooLarge` | `secret` + `settings` above the limit. | Move bulky data into SDK files (`blobName`/`blobKey`). |
 | `PinInUse` | A new PIN already opens another profile. | Ask for another PIN (only reachable through `Admin`, i.e. with the real PIN). |
 | `NoFreeSlot` | Four slots already used. | Remove a decoy or panic PIN first. |
@@ -139,5 +139,15 @@ undoes counted attempts.
 | `InUse` | Removing a decoy that a panic PIN still opens, or changing a decoy's PIN while a damaged panic PIN (listed without `opens`) exists. | Remove or re-point that panic PIN first; remove a damaged one. |
 | `InvalidArgument` | Bad parameters (empty PIN, device secret not 32 bytes, KDF out of bounds, panic PIN that would wipe its own decoy). | Programming error. |
 | `Kdf` | Argon2id failed (e.g. out of memory). | Retry later; report. |
-| `Io` | The file could not be read or written. | Retry; report. The previous file is intact (writes are atomic). |
+| `Io` | The file could not be read or written. | Preserve the file. Close existing handles and check persisted state before deciding whether to retry. See below. |
 | `Wiped` | A call on a `Session` or `Admin` after its `wipe()`. | Programming error: unlock again. |
+
+### Recovery after an I/O error
+
+Each replacement is atomic. An operation can perform several replacements. If the final unlock write fails,
+the counter write may already have counted the attempt. Even a single replacement can become visible before
+a directory sync fails. A PIN change may therefore have taken effect despite the error.
+
+Stop automatic retries, retain the file and resolve the storage problem. Reopen the vault and reconcile the
+intended change with the current state before repeating it. Let the user initiate any fresh PIN attempt, since
+it counts toward the configured limit. Never reset the vault solely because a write reported an error.

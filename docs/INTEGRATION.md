@@ -201,8 +201,8 @@ profile is open (A5, out of scope).
     `.autocorrectionDisabled()` (UIKit: `autocorrectionType = .no`), and the app rejects custom keyboards, which could
     record what is typed, in `application(_:shouldAllowExtensionPointIdentifier:)` (return `false` for `.keyboard`).
     Apple does not document whether the system keyboard learns from such fields.
-- **PINs of at least 6 digits** for every profile (real, decoy, panic). An attempt costs ≥ 750 ms + Argon2id, so 6
-  digits mean ≈ 200 hours of guessing through the app, while 4 digits mean only ≈ 2 hours (`docs/SPEC.md` §10.2).
+- **PINs of at least 6 digits** for every profile (real, decoy, panic). The default 750 ms minimum includes
+  Argon2id and storage work. Slower operations take their full elapsed time (SPEC §10.2).
   The library does not enforce this (it accepts any non-empty PIN): check the length in the app before `create`,
   `addDecoy`, `addPanic` and every PIN change. Likewise keep `KdfConfig` and `minUnlockMs` at their defaults unless
   you measured (`docs/API.md`, "What the library leaves to the app").
@@ -216,6 +216,8 @@ profile is open (A5, out of scope).
   pass rules out large differences, not small ones: with the default 30 samples per outcome and timestamps that
   move in screen frames (≈ 16 ms at 60 Hz), a difference of a few milliseconds can pass. Raise `samples` for a
   stronger check (|t| grows with the square root of the sample count).
+- **Storage errors.** Preserve the vault and avoid automatic retries. An attempt may already be counted or a
+  change may already be visible. Follow [I/O recovery](API.md#recovery-after-an-io-error).
 - **"Vault unreadable" only after a fresh unlock.** `Corrupt` from `Session.save` or an `Admin` call can mean that
   the handle is stale (its slot changed through another handle: a PIN change, a removal, a panic), not that the file
   is damaged. Drop the handle and unlock again; offer restore or reset only when that fresh `unlock` returns
