@@ -187,12 +187,14 @@ impl Shared {
     fn decide(&self, pin: &[u8], file: &mut VaultFile, before: u32) -> Result<Opened> {
         // Steps 3–4: one KDF, then every slot in fixed order without early exit.
         let key = self.slot_key(pin, file)?;
+        // Authenticate an unrelated payload on envelope misses without reusing the wrapping key.
+        let dummy = crypto::hkdf32(key.as_ref(), None, b"duress/v2/missed-envelope");
         let mut matched = None;
         let mut damaged = false;
         for i in 0..SLOT_COUNT {
             let data = file.resolve(i, &key);
             // Do the payload authentication work even on a missed envelope.
-            let pt = file.try_open(i, data.as_deref().unwrap_or(&[0; 32]));
+            let pt = file.try_open(i, data.as_deref().unwrap_or(&dummy));
             damaged |= file.wraps.is_some() && data.is_some() && pt.is_none();
             if matched.is_none() {
                 matched = data.zip(pt).map(|(k, p)| (i, k, p));
