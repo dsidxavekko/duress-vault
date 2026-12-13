@@ -86,8 +86,10 @@ fn failed_settings_write_preserves_session_and_storage() {
         assert!(matches!(session.set_settings(vec![3]), Err(Error::Io(e)) if e.kind() == kind), "{fault:?}");
         assert_eq!(session.settings(), &[2]);
         assert_eq!(backend.load().unwrap(), before);
+        session.set_settings(vec![3]).unwrap();
+        assert_eq!(session.settings(), &[3]);
         let mut reopened = open(&backend).unlock(b"482915").unwrap();
-        assert_eq!(reopened.settings(), &[2]);
+        assert_eq!(reopened.settings(), &[3]);
         reopened.set_settings(vec![4]).unwrap();
         assert_eq!(open(&backend).unlock(b"482915").unwrap().settings(), &[4]);
     }
