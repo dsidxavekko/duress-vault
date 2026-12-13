@@ -898,7 +898,16 @@ class DeviceReports(unittest.TestCase):
         code, out = self.run_all(*lines)
         self.assertEqual(code, 0, out)
         self.assertIn("WARNING: only 10 samples per outcome", out)
-        self.assertEqual(self.run_all(*lines, args=("--all", "--strict"))[0], 1)
+        for options in ((), ("--summary",), ("--format", "markdown")):
+            for strict, label in ((False, "PASS"), (True, "FAIL")):
+                args = ("--all", *options) + (("--strict",) if strict else ())
+                with self.subTest(args=args):
+                    code, out = self.run_all(*lines, args=args)
+                    self.assertEqual(code, int(strict), out)
+                    self.assertRegex(out, rf"unlock timing[\s|]+{label}")
+        code, result, parts, _ = self.parts(*lines, args=("--all", "--strict"))
+        self.assertEqual((code, result), (1, "fail"))
+        self.assertIn(("unlock-timing", "fail"), parts)
 
     def test_all_requires_every_timing_outcome(self):
         # Real against wrong alone says nothing: a wrong PIN is visible anyway. Duress and panic are what matter.
