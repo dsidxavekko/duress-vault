@@ -271,10 +271,21 @@ Run `tools/duress doctor` from the checkout for core prerequisites. Add `--platf
 `--platform ios`, `--platform dart` or `--platform all` for platform checks. The command exits
 with status 1 if any selected check fails. Set `JAVA_HOME` and `ANDROID_HOME` for Android.
 It checks tool versions, SDK availability and installed Rust targets without installing anything.
+Failed checks include a suggested fix. Add `--json` for a top-level `ok` flag and a `checks`
+array with `name`, `ok` and `hint` fields. Successful checks have a null hint.
+The Android and iOS jobs each check their own platform and Dart.
+
+After generating Dart bindings and running `dart pub get` in `dart/duress`, run
+`python3 -I scripts/check-doc-examples.py` from the root. It type-checks the README Rust
+example and all Dart examples in README and Getting Started with placeholder app inputs.
+The macOS interop job also compiles the Kotlin and Swift API examples with stand-ins for app
+and platform dependencies. It skips the Gradle dependency snippet. These checks cover API usage,
+not runtime behavior. Pull requests that change only documentation and touch either guide run a dedicated
+example job on macOS.
 
 CI runs the same commands on every push and pull request (`.github/workflows`): `ci.yml` (Rust, Python, Dart),
 `mobile.yml` (Kotlin tests and the Flutter demo e2e on an Android emulator; Swift tests and the demo e2e on an iOS
-simulator; Flutter pinned to 3.50.1) and `fuzz.yml`. Commits that change only documentation (`*.md`, `docs/`, licences) skip
+simulator; Flutter pinned to 3.50.1) and `fuzz.yml`. Except for the example check above, commits that change only documentation (`*.md`, `docs/`, licences) skip
 these workflows. The required iOS checks (`ios.yml`, called from `mobile.yml`) run on Intel
 (`macos-15-intel`): GitHub often has no macOS arm64 runner free, and a job that never starts fails the whole
 workflow, even with `continue-on-error`. The same checks on Apple Silicon run separately and optionally

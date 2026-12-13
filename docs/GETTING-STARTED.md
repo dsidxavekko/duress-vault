@@ -178,7 +178,7 @@ if (session == null) showWrongPin() else showWallet(session.profile())
 ```swift
 do {
     let session = try await Task.detached { try vault.unlock(pin: pin) }.value
-    showWallet(session.profile())
+    showWallet(try session.profile())
 } catch DuressError.InvalidPin {
     showWrongPin()
 }

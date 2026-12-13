@@ -7,8 +7,9 @@ trap 'rm -rf "$work"' EXIT
 LANGUAGES="kotlin swift dart" scripts/gen-bindings.sh
 cargo build -q --locked -p duress-core --example interop_v1
 src=tests/compat/matrix
+python3 -I scripts/check-doc-examples.py --mobile-dir "$work"
 swiftc -Xcc "-fmodule-map-file=$PWD/bindings/swift/duress_ffiFFI.modulemap" \
-  bindings/swift/duress_ffi.swift "$src/main.swift" -L target/debug -lduress_ffi \
+  bindings/swift/duress_ffi.swift "$src/main.swift" "$work/Examples.swift" -L target/debug -lduress_ffi \
   -Xlinker -rpath -Xlinker "$PWD/target/debug" -o "$work/swift"
 
 # Use the Kotlin compiler and desktop JNA shipped with the pinned Gradle distribution.
@@ -19,7 +20,7 @@ stdlib=("$lib"/kotlin-stdlib-[0-9]*.jar)
 jna=("$lib"/plugins/jna-[0-9]*.jar)
 classpath="${stdlib[0]}:${jna[0]}"
 java -cp "$lib/*" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -no-stdlib -no-reflect -classpath "$classpath" \
-  bindings/kotlin/uniffi/duress_ffi/duress_ffi.kt "$src/Matrix.kt" -d "$work/matrix.jar"
+  bindings/kotlin/uniffi/duress_ffi/duress_ffi.kt "$src/Matrix.kt" "$work/Examples.kt" -d "$work/matrix.jar"
 
 mkdir "$work/dart"
 cp "$src/main.dart" "$work/dart/"
