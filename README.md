@@ -91,6 +91,16 @@ flowchart LR
 
 The full design, with every decision, is in the [specification](docs/SPEC.md).
 
+## Start with Codex
+
+Open the cloned repository folder in Codex and ask **“What do I do here?”** in your language.
+The [root instructions](AGENTS.md) guide the first conversation. You can try the Flutter demo,
+integrate an existing app or work on the Rust library. The first demo source check needs only
+Python 3.10+.
+
+[Follow the steps or copy the integration prompt](docs/AI-INTEGRATION.md). Use a disposable
+test app and synthetic data.
+
 ## Quick start
 
 Prebuilt packages for Android, iOS and Flutter are attached to every
@@ -190,8 +200,8 @@ Use the [validation guide](docs/VALIDATION.md#collect-integration-evidence) to c
 reports from the same run. The Android emulator and iOS simulator jobs exercise the Flutter demo.
 Check the workflow result for the commit you plan to use.
 
-Integrating with a coding agent? Point it at
-[docs/AGENTS.md](docs/AGENTS.md): rules, the decisions to ask you about, a plan and a definition of done.
+For an existing wallet, start with the [integration prompt](docs/AI-INTEGRATION.md#integrate-an-existing-app)
+and review the [decisions for the wallet team](docs/AGENTS.md#stop-and-ask-the-human).
 
 ## What it protects against, and what it does not
 

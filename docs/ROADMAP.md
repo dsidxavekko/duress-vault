@@ -95,6 +95,8 @@ In priority order. 1 and 2 remove most of the risk; 3 and 4 make agent-driven in
 4. **Instructions for coding agents** — an `AGENTS.md` / skill in the repository: the integration plan step by
    step, what is allowed and forbidden, migration of existing users, and "run the integration checker before you
    finish".
+   - [x] [First conversation in a fresh clone](../AGENTS.md) and a [guided integration](AI-INTEGRATION.md)
+     with a copyable prompt, platform choices and handoff checklist.
    - [x] First version: [AGENTS.md](AGENTS.md), with the native Android walk-through [ANDROID.md](ANDROID.md),
      both written from the first integration into a real native Android wallet (Gallium).
    - [x] [Swift session example](IOS.md) with a file-backed test on the iOS simulator.
