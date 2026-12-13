@@ -2,7 +2,7 @@
 
 # duress-vault
 
-**Decoy and panic PINs for any crypto wallet, done once and done right.**
+**Decoy and panic PINs for crypto wallets.**
 
 [![CI](https://github.com/dsidxavekko/duress-vault/actions/workflows/ci.yml/badge.svg)](https://github.com/dsidxavekko/duress-vault/actions/workflows/ci.yml)
 [![Mobile](https://github.com/dsidxavekko/duress-vault/actions/workflows/mobile.yml/badge.svg)](https://github.com/dsidxavekko/duress-vault/actions/workflows/mobile.yml)
@@ -60,10 +60,14 @@ PIN, the real PIN is just a wrong PIN.</sub>
 
 ## How it works
 
+The [alpha.8 packages](https://github.com/dsidxavekko/duress-vault/releases/tag/v0.1.0-alpha.8)
+and quick start use **format v1**. This branch also includes an [experimental v2 API](docs/API.md#experimental-v2)
+for changing a profile’s own PIN. Migration is explicit and one-way. Alpha.8 cannot open a migrated file.
+
 ```mermaid
 flowchart LR
     PIN([PIN entered]) --> KDF["One Argon2id<br/>+ hardware device secret"]
-    KDF --> TRY["Try all 4 slots<br/>(same work every time)"]
+    KDF --> TRY["Try all 4 slots<br/>(no early exit)"]
     TRY -->|real| R[Real wallet]
     TRY -->|duress| D[Decoy wallet]
     TRY -->|panic| P["Wipe the real slot<br/>in the same write"] --> D
@@ -71,18 +75,18 @@ flowchart LR
     R & D & W --> PAD["Padded to at least 750 ms"]
 ```
 
-- **One fixed-size file** (16,637 bytes) with four equal encrypted slots. Empty slots are random bytes, so a vault
+- **One fixed-size file** (16,637 bytes in v1) with four equal encrypted slots. Empty slots are random bytes, so a vault
   with one profile looks exactly like a vault with four.
-- **One Argon2id (64 MiB) per attempt**, then every slot is tried, so the work never depends on the outcome. Every
-  attempt is padded to a minimum time, and the file is re-encrypted on every write.
+- **One Argon2id (64 MiB by default) per attempt**, followed by a scan of all four slots. The default
+  minimum is 750 ms. Slower operations can exceed it. Each write re-encrypts the outer layer.
 - **A device secret** from the phone's secure hardware (Android Keystore / StrongBox, iOS Secure Enclave) binds the
   file to the phone: a copied file cannot be brute-forced elsewhere, and the wrong-PIN counter in its header cannot
   be edited without the secret.
 - **The app is never told which profile opened.** `unlock(pin)` returns a session, not a "this is the decoy" flag,
   so the app cannot accidentally behave differently.
-- **The wipe is one atomic write.** A panic PIN wipes the real profile in the same write that opens the decoy; only
-  if the app is killed during the attempt's key derivation (well under a second) does that write not happen, and
-  then nothing is shown either ([SPEC §7](docs/SPEC.md#7-panic-r9)).
+- **Two atomic replacements per completed PIN attempt.** The first records the attempt. For a panic PIN,
+  the second wipes the targets before the app receives the decoy. If interrupted between writes, the attempt
+  remains recorded and the wipe has yet to happen ([SPEC §7](docs/SPEC.md#7-panic-r9)).
 - **Decoys from your main seed** via BIP-85 at Coldcard's indexes: a decoy restores from the same backup (but
   whoever later gets the main seed can prove the decoy came from it; use an independent seed where that matters).
 - **Secrets are wiped from memory** on the Rust side: derived keys and profiles on drop, and every Rust heap block
@@ -223,11 +227,11 @@ The threat model in full: [SPEC.md, Appendix A](docs/SPEC.md#appendix-a-threat-m
 
 | | |
 | --- | --- |
-| **Version** | [`v0.1.0-alpha.8`](https://github.com/dsidxavekko/duress-vault/releases) (pre-release) · [changelog](CHANGELOG.md) |
-| **Specification** | v0.1 draft · test vectors checked by an independent Python reader written from the spec alone |
+| **Version** | [`v0.1.0-alpha.8`](https://github.com/dsidxavekko/duress-vault/releases/tag/v0.1.0-alpha.8) (pre-release) · [changelog](CHANGELOG.md) |
+| **Specification** | v0.1 draft · six v1 test vectors checked by an independent Python reader written from the spec alone |
 | **Testing** | Unit, model-based and property tests · continuous fuzzing · statistical timing test · CI on every commit |
 | **Devices** | Pixel 10 Pro, Redmi Note 11, Redmi Note 12, Nothing Phone 2a Plus; iOS on the simulator (no physical iPhone yet) |
-| **Reviews** | One external code review and five internal security reviews, all findings fixed · external audit planned |
+| **Reviews** | Pre-release code reviews recorded in the [changelog](CHANGELOG.md) · independent audit pending |
 | **Project health** | OpenSSF Best Practices silver · OpenSSF Baseline level 1 · every change to `main` through a pull request |
 | **In wallets** | First integration into a native Android wallet; wallet partners wanted |
 

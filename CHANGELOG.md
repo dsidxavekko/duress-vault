@@ -8,12 +8,16 @@ Versions follow [Semantic Versioning](https://semver.org); the vault file format
 [docs/SPEC.md](docs/SPEC.md).
 
 **Upgrading.** Only the latest release is supported ([SECURITY.md](SECURITY.md)); upgrade by replacing the package
-with the new one and checking its checksums and attestation. Every 0.1 pre-release uses vault format v1, so existing
-vault files open unchanged. Changes that need action from an app are listed under **Changed** with the steps to
-take. A future format change will come with a migration in the library: the whole file during a management session,
-otherwise one slot at a time as each PIN is used ([SPEC §10.3](docs/SPEC.md#103-format-migration-full-only-in-a-management-session-otherwise-per-slot)).
+with the new one and checking its checksums and attestation. Releases through alpha.8 use format v1.
+Check the compatibility notes for earlier releases, especially the KDF limits in alpha.7.
 
 ## Unreleased
+
+### Experimental
+
+- Added explicit one-way migration from v1 to v2 and PIN changes through a primary or decoy session.
+  Creation still writes v1. Before testing migration, update every reader and allow 16,925 bytes in
+  custom storage. Released packages through alpha.8 cannot reopen v2. See the [API notes](docs/API.md#experimental-v2).
 
 ### Project
 

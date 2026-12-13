@@ -6,6 +6,8 @@
 
 Requirement numbers (R1–R14), threats (A1–A5) and user goals (G1–G4) are listed in [Appendix A](#appendix-a-threat-model-and-requirements).
 
+Sections 1–11 describe **v1**. The [v2 preview](#experimental-v2-profile-pin-rotation) lists the differences.
+
 ## 1. Terms
 
 - **Profile** — what the user sees after unlocking: `secret` (BIP-39, a Monero seed, Zcash keys — any bytes),
@@ -215,7 +217,7 @@ the same number of files for every profile and a random write order (R12).
   schedule. A forensic image of the raw storage taken after a panic may therefore still hold a pre-panic version,
   which opens with the real PIN (and needs `D` like the current one). Panic is not secure erase; full-disk
   encryption and the phone being off (INTEGRATION.md §7) are what protect against that. A format in which the file
-  is encrypted under a key kept outside it, so one key deletion shreds every version, is left to v2.
+  is encrypted under a key kept outside it, so one key deletion shreds every version, is outside the scope of both v1 and the v2 preview.
 - Without `D` the outer key is public, so anyone who can **write** the vault file can also change `failed_attempts`
   and `max_attempts`: reset the counter (auto-wipe never triggers) or set it near the limit (the next wrong PIN
   wipes the vault). Slots stay protected by the PIN. With `D` the header cannot be changed without `D`.
@@ -245,7 +247,7 @@ be revisited in an audit; the reasoning is below.
 After a wipe the application has to show something. An empty or freshly created wallet immediately reveals that a
 wipe happened and breaks G2/G3 ("the attacker believes it and leaves"). Panic → decoy covers this scenario better.
 A wallet that wants "wipe everything" semantics uses a panic PIN with an almost empty decoy — the format does not
-change. Slot kind `4` is reserved in case a wipe-only kind is needed in v2.
+change. Slot kind `4` is reserved in case a wipe-only kind is needed in a future format.
 
 ### 10.2 After N failed attempts — optional wipe only; the library does no time-based lockout
 
@@ -260,24 +262,20 @@ change. Slot kind `4` is reserved in case a wipe-only kind is needed in v2.
   delays after failures.
 - Offline guessing of a copied file is blocked by the device secret `D` (R13), not by the counter.
 
-### 10.3 Format migration: full only in a management session, otherwise per slot
+### 10.3 Format migration
 
-- The number and size of slots (`SLOT_COUNT`, `SLOT_PLAINTEXT_LEN`) are fixed for the lifetime of a vault.
-- The outer layer and header can be moved to a new version on any load (only `D` is needed).
-- Only someone holding a slot's key can re-encrypt its contents. Therefore:
-  - a **full migration** (all slots, new layout) happens only in `open_admin`: the real profile's directory holds
-    the keys of all other slots;
-  - otherwise each slot migrates **lazily** when its profile is opened; a version-N reader MUST read version N−1
-    slots.
-- A vault whose real profile was already wiped by panic stays on the old slot version for good — acceptable, since
-  the decoy keeps working.
+The [v2 preview](#experimental-v2-profile-pin-rotation) migrates all four slots together. Only the
+primary profile holds the directory keys needed to do this. Opening a vault or calling `open_admin`
+does not migrate it. The caller must explicitly request the upgrade from the primary session.
+If panic has already removed the primary, the remaining v1 decoy continues to work in v1.
+There is no lazy migration or mixed-version file.
 
 ### 10.4 Confirmed implementation decisions
 
 | Decision | Basis |
 | --- | --- |
 | 4 slots × 4096 bytes | 1 real + up to 3 decoys/panic (Coldcard offers 3 decoys); 3948 bytes fit any seed and settings |
-| Argon2id m = 64 MiB, t = 3, p = 1 by default | Measured: 161 ms (Pixel 10 Pro) — 369 ms (Redmi Note 11/12) for the library's whole `unlock` with in-memory storage, no device secret and no padding (file I/O and the device-secret HMAC come on top: FORENSICS.md §7); 128 MiB takes ≈ 750 ms on budget phones, no headroom. Above the OWASP minimums for Argon2id |
+| Argon2id m = 64 MiB, t = 3, p = 1 by default | Measured: 161 ms (Pixel 10 Pro) — 369 ms (Redmi Note 11/12) for the library's whole `unlock` with in-memory storage, no device secret and no padding (file I/O and the device-secret HMAC come on top); 128 MiB takes ≈ 750 ms on budget phones, no headroom. Above the OWASP minimums for Argon2id |
 | Minimum attempt time 750 ms | ≈ 2× the slowest 64 MiB measurement, so success, decoy, panic and failure take the same time |
 | The real PIN resets the counter, a decoy returns only its own attempt | Otherwise a known decoy PIN allows unlimited guessing |
 | Panic opens the same decoy as the duress PIN | The attacker sees the same result |
@@ -292,9 +290,8 @@ and then fail to open the decoy (`Corrupt`), which breaks G3. So v1 changes a de
 (`change_pin(Profile(id))`), and an application must not offer "Change PIN" inside a decoy session that it cannot
 honour.
 
-A v2 format can fix this by giving each slot a random data key wrapped under the PIN-derived key: the directory and
-panic slots would hold the data key, which a PIN change leaves untouched, and a session would rewrap only its own
-slot.
+The [v2 preview](#experimental-v2-profile-pin-rotation) separates the data key from the PIN-derived
+key so that the directory and panic references stay valid across a PIN change.
 
 ## 11. Test vectors
 
@@ -379,7 +376,9 @@ both regions. The directory and panic references now contain data keys.
 
 Migration validates and decodes referenced slots, replaces all keys and panic references, and stores
 once under the storage lock. Profile storage keys, settings, IDs, counters and KDF parameters survive.
-Unlock scans all envelopes and payloads, using a dummy payload key for envelope misses. A matching
+Unlock scans all envelopes and payloads, using a dummy payload key for envelope misses.
+Derive it with HKDF-SHA-256 from the candidate slot key, no salt, ASCII info
+`duress/v2/missed-envelope`, output length 32 bytes. A matching
 envelope with an invalid payload is corruption. Session PIN rotation checks the current envelope,
 rejects occupied PINs and replaces just that envelope under a fresh nonce and the new PIN-derived key.
 Panic sessions cannot rotate PINs. Close old handles after changes. On I/O errors reopen and verify

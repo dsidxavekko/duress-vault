@@ -116,14 +116,14 @@ Write one class behind the app's existing interface. The screens do not change.
 | check the PIN of the open wallet (signing, settings) | `vault.unlock(pin)`, then compare the opened kind with the open wallet | Another wallet's PIN must count as a wrong PIN |
 | read the seed for signing | as above, then the seed from that slot | Every signature costs one unlock (≥ 750 ms) |
 | change the real PIN | `vault.openAdmin(old).changePrimaryPin(new)` | |
-| set up / change / remove a decoy | `openAdmin(realPin)` → `addDecoy` / `changeProfilePin` / `remove`, then rewrite the real slot's settings | Verify the old decoy PIN with `unlock` first when the screen asks for it |
-| "is this PIN used by the other wallet?" | `vault.unlock(pin)` and compare kinds | Count it like any PIN entry, or it becomes an unlimited guessing oracle |
+| set up / change / remove a decoy | `openAdmin(realPin)` → `addDecoy` / `changeProfilePin` / `remove`, then rewrite the real slot's settings | Use the profile id from `Admin.profiles()` |
+| Reject a duplicate PIN | Handle `PinInUse` from the add or change call | Never probe with `unlock`. It can trigger panic or advance the counter. |
 
 - Run every vault call off the main thread (Argon2id 64 MiB, padded to 750 ms).
 - Pass PINs as ASCII `ByteArray` and wipe the array in `finally`.
 - Close `Session` and `Admin` (`use { }`) when you are done with them. Keep only the open decoy's session, for its
   file names (step 5).
-- **A decoy cannot change its own PIN.** Only `Admin` changes PINs, and `Admin` needs the real PIN. If the decoy's
+- **In v1 a decoy cannot change its own PIN.** Only `Admin` changes PINs, and `Admin` needs the real PIN. If the decoy's
   settings screen offers "Change PIN", it will fail there; decide how that looks (a generic error is the least
   suspicious). See [Known gaps](#known-gaps).
 - Keep the app's own wrong-PIN pauses if it has them, as long as one counter covers all profiles.
@@ -289,4 +289,4 @@ What this integration does not cover yet, and why:
   one and which PIN opens which.
 - **A decoy cannot change its own PIN** (step 4). This is a limit of format v1, not a missing call: the decoy's key is
   also held by the real profile's directory and by panic PINs, which a decoy session cannot update (SPEC §10.5).
-  Fixing it needs a format change (v2).
+  The [v2 preview](API.md#experimental-v2) adds `Session.changePin` after migration. Alpha.8 has no such call.

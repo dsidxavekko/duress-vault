@@ -12,12 +12,15 @@
 
 ## How it works (one paragraph)
 
-The vault file always has the same size (16,637 bytes) and holds 4 slots of 4 KB. Empty slots are random bytes,
+The default v1 file has a fixed size (16,637 bytes) and holds 4 slots of 4 KB. Empty slots are random bytes,
 indistinguishable from occupied ones. Every PIN attempt: write the attempt counter → one Argon2id → try all 4 slots
 → depending on what opened (real / decoy / panic), show the profile; panic wipes the real slot in the same write.
-Every attempt takes at least 750 ms, and the file is fully re-encrypted on every write. The session does not tell
+The default minimum is 750 ms, and the file is fully re-encrypted on every write. The session does not tell
 the application which profile is open; management is only possible through `open_admin` with the real PIN.
 Details: `docs/SPEC.md`.
+
+The [v2 preview](SPEC.md#experimental-v2-profile-pin-rotation) requires explicit migration.
+It adds 288 bytes of key envelopes. The measurements and Python reference reader below cover v1.
 
 ## Repository layout
 
@@ -165,7 +168,7 @@ file, the FFI layer 95 %, the build-time Dart generator 74 %). Notable changes g
 
 | Suite | What it checks | Count |
 | --- | --- | --- |
-| `crates/duress-core/tests/vault.rs` | Vault behaviour: PINs, panic, counter, tampering, timing, sizes; every outcome writes the file exactly twice (wrong PIN, auto-wipe, malformed slots and a broken panic decoy included); a decoy re-sealed as primary with a forged directory gets no management; a panic slot naming itself fails safe; damaged decoys are listed, unreadable and removable; `FileStorage` reads an oversized file only up to the vault size and never reuses or follows a planted `.tmp` or `.lock` (the forged-directory and file-storage tests fail without their fixes). Covers concurrent settings edits, slot reuse and I/O failures before and after replacement. Five tests need `insecure-test-rng` | 40–45 |
+| `crates/duress-core/tests/vault.rs` | Vault behaviour: PINs, panic, counter, tampering, timing, sizes; every outcome writes the file exactly twice (wrong PIN, auto-wipe, malformed slots and a broken panic decoy included); a decoy re-sealed as primary with a forged directory gets no management; a panic slot naming itself fails safe; damaged decoys are listed, unreadable and removable; `FileStorage` reads an oversized file only up to the v2 size plus one byte and never reuses or follows a planted `.tmp` or `.lock` (the forged-directory and file-storage tests fail without their fixes). Covers concurrent settings edits, slot reuse and I/O failures before and after replacement. Four v2 tests cover migration, rotation, slot reuse, device binding, attempt limits and failed writes. Five tests need `insecure-test-rng` | 44–49 |
 | `crates/duress-core/tests/attempt_counter.rs` | The attempt counter set directly in the file: a decoy or panic unlock returns only its own attempt; a saturated counter (2³²−1) is never lowered by a wrong, decoy or panic PIN; the primary PIN resets it (fails without the fix) | 3 |
 | `crates/duress-core/tests/timing.rs` | Unlock time does not reveal the outcome: timed unlocks per outcome on fresh vaults (60 with padding, 200 without), Welch's t between every pair below 4.5 with padding. Every outcome writes the file twice, so the control run without padding injects one extra write into wrong-PIN unlocks and must see that difference (the size of leak the test has to catch; with 60 samples the absolute t statistic once reached only 4.14 on a CI runner). The slowest 10 % of each pair is cropped first, as in dudect, so stalls on shared CI runners do not hide a constant leak (checked on synthetic data). Four measurements run separately in CI. The synthetic check runs by default | 5 |
 | `crates/duress-core/tests/recovery.rs` | A child process exits with the file lock held before either replacement or after both. Six cases cover primary and panic PINs, staged partial temporary files, counter recovery, decoy access and the point at which the primary PIN stops working. This models process exit only and does not simulate power loss. | 1 |
@@ -388,7 +391,7 @@ Technical decisions that do not change the specification:
 
 Test `kdfBenchmark` (`android/`): the library's whole `unlock` (outer layer, Argon2id t=3, p=1, every slot, both
 writes) with in-memory storage and no device secret, median of 3 runs. Not included: the minimum attempt time
-(750 ms), file I/O, and the device-secret HMAC (measured separately, FORENSICS.md §7). Results are logged in logcat under the `DuressBench` tag.
+(750 ms), file I/O, and the device-secret HMAC (measured separately). Results are logged in logcat under the `DuressBench` tag.
 
 | Device | Android | 16 MiB | 32 MiB | 64 MiB (default) | 128 MiB | Library tests | Demo (e2e) |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -538,7 +541,7 @@ was skipped on that phone.
 - Without a device secret a vault is not deniable (SPEC §9); the library refuses decoys and panic PINs there unless
   the app opts out. A panic or auto-wipe destroys the current file only: backups, snapshots and old versions left on
   flash storage can bring the real profile back (SPEC §7, §9). Anti-rollback and crypto-shredding of the whole file
-  need a format change (v2).
+  remain outside the v2 PIN rotation preview.
 
 - iPhone is not tested; iOS only on the simulator (iOS 27.2, locally and in CI).
 - On the Redmi Note 12 (HyperOS without a Mi account) the demo e2e test does not run — see "Device measurements".

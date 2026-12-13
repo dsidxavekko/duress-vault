@@ -6,6 +6,9 @@
 > The library has **not** been audited yet; this document is the argument the audit will test. Requirements
 > (R1–R14), threats (A1–A5) and user goals (G1–G4) are defined in [SPEC.md Appendix A](SPEC.md#appendix-a-threat-model-and-requirements).
 
+This evidence covers **format v1**. The [v2 preview](SPEC.md#experimental-v2-profile-pin-rotation)
+still needs independent vectors, format review, timing measurements and mobile recovery tests.
+
 ## 1. Claim
 
 Used as the integration guide describes, duress-vault lets a person under coercion open a plausible decoy wallet
@@ -37,11 +40,11 @@ build and release path. Every input that crosses a boundary into the library is 
 
 ### 4.1 Nothing reveals whether other profiles exist (G2; R1, R2, R7, R11, R12)
 
-- **The file has no structure.** Fixed size (16,637 bytes) for any number of profiles; empty slots are random bytes
+- **File size hides the profile count.** Fixed size (16,637 bytes) for any number of profiles; empty slots are random bytes
   of the same length as encrypted ones; the whole file is re-encrypted with a fresh nonce on every write, so two
   copies do not show which slot changed. *Evidence:* SPEC §2–3; `tests/vault.rs` (sizes, file changes on every
   write); test vectors read by an independent implementation.
-- **Every attempt does the same work.** One Argon2id, then all four slots tried without early exit; one write
+- **Every completed attempt scans all slots.** One Argon2id, then all four slots tried without early exit; one write
   before and exactly one after; the same minimum time for success and failure. *Evidence:* SPEC §5; statistical
   timing test (Welch's t across real, duress, panic and wrong PINs) in CI, which fails when padding is skipped for
   one outcome; the same test through the app's UI on Android and iOS, which fails on a planted 25 ms delay.

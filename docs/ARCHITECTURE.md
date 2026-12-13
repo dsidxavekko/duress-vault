@@ -8,6 +8,11 @@
 
 ## Components
 
+The diagrams describe **v1**. In the [v2 preview](SPEC.md#experimental-v2-profile-pin-rotation)
+four 72-byte key envelopes increase the file size to 16,925 bytes. The PIN-derived key unwraps
+a slot’s data key. A primary or decoy session can change its PIN by replacing its envelope
+without changing the data key held by the directory or panic slots.
+
 ```mermaid
 flowchart TB
   subgraph App["Wallet app (not part of this project)"]
@@ -30,7 +35,7 @@ flowchart TB
 
 | Component | Language | Role |
 | --- | --- | --- |
-| `crates/duress-core` | Rust, `#![forbid(unsafe_code)]` | The whole security logic: the vault format (SPEC §3), Argon2id and key derivation (§4), unlocking with a fixed amount of work and time (§5), panic wiping (§7), profile management behind `open_admin`, neutral file names for SDK data (§8), BIP-85 decoy seeds. Platform-independent; its only I/O is the `Storage` trait |
+| `crates/duress-core` | Rust, `#![forbid(unsafe_code)]` | The whole security logic: the vault format (SPEC §3), Argon2id and key derivation (§4), unlocking with a full slot scan and minimum duration (§5), panic wiping (§7), profile management behind `open_admin`, neutral file names for SDK data (§8), BIP-85 decoy seeds. Platform-independent; its only I/O is the `Storage` trait |
 | `crates/duress-ffi` | Rust | Exports the core through UniFFI: records, error mapping, objects (`Vault`, `Session`, `Admin`), a callback interface for app-provided storage. Installs a global allocator that zeroes every heap block before freeing it, so the copies of PINs and secrets made at the FFI boundary do not stay in memory |
 | Bindings | Kotlin, Swift, Python, Dart | Generated from `duress-ffi` (never edited by hand). Dart adds a Native Assets build hook that picks the right prebuilt library per platform, and patches that zero argument buffers |
 | Integration checks | Python, Dart, Kotlin | `tools/duress-check` (static scan of an app), the PIN scenario and the app-level timing check — they test the *app's* integration, not the library |

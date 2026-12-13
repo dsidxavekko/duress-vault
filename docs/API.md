@@ -90,16 +90,33 @@ opaque.
 | Method | Returns | Notes |
 | --- | --- | --- |
 | `profile()`, `save(profile)`, `blobName`, `blobKey` | | As on `Session`, for the real profile. |
-| `profiles()` | `List<ProfileInfo>` | Decoys and panic PINs: `id`, `kind` (`Decoy`/`Panic`), `opens` (the decoy a panic PIN opens; empty for a damaged panic slot, which can still be removed). A damaged panic slot blocks only changing a decoy's PIN (`InUse`). The list shows what the real profile's directory records, not whether each slot still reads: a damaged decoy (only a damaged or crafted file has one) is listed as a normal `Decoy`, `readDecoy` returns `Corrupt` for it, and it can be removed. |
+| `profiles()` | `List<ProfileInfo>` | Decoys and panic PINs: `id`, `kind` (`Decoy`/`Panic`), `opens` (the decoy a panic PIN opens; empty for a damaged panic slot, which can still be removed). In v1 a damaged panic slot blocks only changing a decoy's PIN (`InUse`). The list shows what the real profile's directory records, not whether each slot still reads: a damaged decoy (only a damaged or crafted file has one) is listed as a normal `Decoy`, `readDecoy` returns `Corrupt` for it, and it can be removed. |
 | `addDecoy(pin, profile)` | id | `PinInUse` if the PIN opens another profile, `NoFreeSlot` when all four slots are used. |
 | `addPanic(pin, opens, alsoWipe)` | id | Panic PIN that wipes the real profile (plus the profiles in `alsoWipe`) and opens decoy `opens`. Cannot wipe the decoy it opens. |
 | `readDecoy(id)` | `Profile` | `Corrupt` for a damaged decoy (see `profiles()`). |
 | `updateDecoy(id, profile)` | — | Keeps the decoy's `storageKey`, so its SDK files stay valid. |
 | `remove(id)` | — | Removes a decoy or panic PIN and wipes its slot. `InUse` while a panic PIN still opens that decoy. |
 | `changePrimaryPin(newPin)` | — | |
-| `changeProfilePin(id, newPin)` | — | `id` may be a decoy or a panic PIN. For a decoy: panic PINs that open it keep working. For a panic PIN: only its PIN changes; it still opens the same decoy and wipes the same profiles. `PinInUse` if `newPin` opens another profile; `InUse` for a decoy while a damaged panic PIN exists (it cannot be re-pointed). |
+| `changeProfilePin(id, newPin)` | — | `id` may be a decoy or a panic PIN. For a decoy: panic PINs that open it keep working. For a panic PIN: only its PIN changes; it still opens the same decoy and wipes the same profiles. `PinInUse` if `newPin` is already in use; in v1, `InUse` for a decoy while a damaged panic PIN exists (it cannot be re-pointed). |
 | `setMaxAttempts(n)` | — | `0` disables auto-wipe. `1` wipes the vault on the first wrong PIN; offer at least 3, and only after the seed backup is confirmed. |
 | `wipe()` | — | As on `Session`: wipes the real profile, its key and the vault directory on the Rust side now. Call it as soon as management is done. |
+
+## Experimental v2
+
+These calls require matching bindings and native code built from this branch. Packages through
+alpha.8 support v1 only. Use disposable test data. See the [format description](SPEC.md#experimental-v2-profile-pin-rotation).
+
+| Call | Behaviour |
+| --- | --- |
+| `Admin.upgradeToV2()` | Migrates the whole vault in one atomic replacement. An up-to-date v2 handle needs no further write. |
+| `Session.upgradeToV2()` | Same migration after a primary unlock. A v1 decoy gets `InvalidPin`. |
+| `Session.changePin(newPin)` | Changes the current primary or decoy PIN on v2. Requires an unused PIN, including when replacing your own (`PinInUse`). A v1 file returns `InvalidArgument`. A v2 panic session cannot rotate the decoy PIN (`InvalidPin`). |
+| `vaultV2FileLen()` | Returns 16,925 bytes. Custom storage must accept both lengths during rollout. |
+
+Upgrade every reader first and verify recovery backups. With the primary PIN, open an admin handle,
+call `upgradeToV2()`, close existing handles and unlock again. A normal unlock never migrates a file.
+After rotation, discard old handles. A changed envelope can cause `InvalidPin` on a stale handle.
+On a storage error, reopen and check the persisted state before retrying. Never reset on that error.
 
 ## Free functions
 
@@ -109,7 +126,7 @@ opaque.
 | `bip85MnemonicBytesFromSeed(seed, words, index)` | bytes | The same phrase as UTF-8 bytes (words separated by single spaces), which the app can wipe after use. |
 | `heapWipingEnabled()` | `bool` | Whether this build zeroes the Rust heap before freeing it (the default). `false` in a build made with `--no-default-features`, e.g. an iOS app that links another Rust static library (INTEGRATION.md §2). |
 | `coldcardDecoyIndex(words, n)` | index | Coldcard-compatible decoy index, `n` = 1…3 (1001–1003 for 24 words, 2001–2003 for 12). |
-| `vaultFileLen()` | `16637` | Size of every vault file of this format version. |
+| `vaultFileLen()` | `16637` | Default v1 size, even when called from a v2-capable build. |
 | `maxProfileDataLen()` | `3948` | Limit for `secret` + `settings`. |
 
 ## VaultStorage (implemented by the app)
@@ -128,16 +145,16 @@ undoes counted attempts.
 
 | Error | When | What the app should do |
 | --- | --- | --- |
-| `InvalidPin` | Wrong PIN; also `openAdmin` with a decoy or panic PIN (after behaving like `unlock`). | Show one generic "Wrong PIN". Never explain why. |
+| `InvalidPin` | Wrong PIN; also `openAdmin` with a decoy or panic PIN (after behaving like `unlock`). | On unlock, show one generic "Wrong PIN". For preview operations see [Experimental v2](#experimental-v2). |
 | `NotInitialized` | No vault file yet. | Run first-launch setup. |
 | `AlreadyInitialized` | `create` on an existing vault. | Open it instead. |
 | `Corrupt` | The file is damaged, or was sealed with another device secret (app reinstalled, key lost, file copied from another phone). A panic PIN whose own slot is damaged also returns `Corrupt`, after wiping every other profile. From `Session.save`, `Session.setSettings` or an `Admin` call it can also mean **this handle is stale**: its slot changed through another handle (a PIN change, a removal, a panic). | From `unlock`/`openAdmin`: treat the vault as lost on this device and offer restore from the seed backup; do not delete the file automatically. From a session or admin call: drop the handle and unlock again; only if that fresh `unlock` also returns `Corrupt` is the vault unreadable. Never offer a reset on a stale handle's error. |
 | `ProfileTooLarge` | `secret` + `settings` above the limit. | Move bulky data into SDK files (`blobName`/`blobKey`). |
-| `PinInUse` | A new PIN already opens another profile. | Ask for another PIN (only reachable through `Admin`, i.e. with the real PIN). |
+| `PinInUse` | An occupied slot already uses the proposed PIN. | Ask for a different PIN. This applies to admin calls and v2 session rotation. |
 | `NoFreeSlot` | Four slots already used. | Remove a decoy or panic PIN first. |
 | `UnknownProfile` | An id not in `profiles()`. | Refresh the list. |
-| `InUse` | Removing a decoy that a panic PIN still opens, or changing a decoy's PIN while a damaged panic PIN (listed without `opens`) exists. | Remove or re-point that panic PIN first; remove a damaged one. |
-| `InvalidArgument` | Bad parameters (empty PIN, device secret not 32 bytes, KDF out of bounds, panic PIN that would wipe its own decoy). | Programming error. |
+| `InUse` | Removing a decoy that a panic PIN still opens, or (v1 only) changing a decoy's PIN while a damaged panic PIN (listed without `opens`) exists. | Remove or re-point that panic PIN first; remove a damaged one. |
+| `InvalidArgument` | A v1 session attempted PIN rotation, or bad parameters (empty PIN, device secret not 32 bytes, KDF out of bounds, panic PIN that would wipe its own decoy). | Programming error. |
 | `Kdf` | Argon2id failed (e.g. out of memory). | Retry later; report. |
 | `Io` | The file could not be read or written. | Preserve the file. Close existing handles and check persisted state before deciding whether to retry. See below. |
 | `Wiped` | A call on a `Session` or `Admin` after its `wipe()`. | Programming error: unlock again. |
