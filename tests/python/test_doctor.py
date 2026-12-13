@@ -1,3 +1,6 @@
+from contextlib import redirect_stdout
+import io
+import json
 import os
 from pathlib import Path
 import runpy
@@ -23,8 +26,37 @@ class Doctor(unittest.TestCase):
         self.assertTrue(check("warning: 1 issue\ncargo 1.89.0", "cargo", (1, 89)))
         self.assertTrue(check("Dart SDK version: 3.10.1 (stable)", "Dart SDK version:", (3, 10)))
 
+    def cli(self, *args):
+        out = io.StringIO()
+        with patch("sys.argv", ["duress", "doctor", *args]), redirect_stdout(out):
+            code = doctor["main"]()
+        return code, out.getvalue()
+
+    def test_all_missing_tools_have_hints(self):
+        with patch.dict(doctor["main"].__globals__, probe=lambda *_: ""), patch.dict(os.environ, {}, clear=True):
+            code, out = self.cli("--platform", "all", "--json")
+            self.assertEqual(code, 1)
+            report = json.loads(out)
+            self.assertFalse(report["ok"])
+            failed = {r["name"]: r["hint"] for r in report["checks"] if not r["ok"]}
+            self.assertTrue(all(failed.values()))
+            self.assertIn("Dart >= 3.10", failed)
+            self.assertIn("Xcode", failed)
+            self.assertIn("Android NDK", failed)
+            self.assertIn("rustup target add aarch64-apple-ios", failed["Rust target aarch64-apple-ios"])
+            code, out = self.cli("--platform", "android")
+            self.assertEqual(code, 1)
+            self.assertIn(failed["Android NDK"], out)
+
+    def test_json_success(self):
+        with patch.dict(doctor["main"].__globals__, checks=lambda _: [("Git", True)]):
+            code, out = self.cli("--json")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out), {"ok": True, "checks": [{"name": "Git", "ok": True, "hint": None}]})
+
     def test_core_does_not_depend_on_mobile_tools(self):
         checks = doctor["checks"]
+
         def probe(tool, *_):
             return f"{tool} 1.100.1" if tool in ("cargo", "rustc", "git") else ""
 

@@ -68,6 +68,7 @@ jobs:
           fi
           echo "$FLUTTER_DIR/bin" >> "$GITHUB_PATH"
           "$FLUTTER_DIR/bin/flutter" --version
+      - run: tools/duress doctor --platform android --platform dart
       - name: Fetch demo dependencies
         working-directory: demo/flutter
         run: flutter pub get
