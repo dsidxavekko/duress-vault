@@ -16,12 +16,25 @@
 # demo/flutter/device.log for the integration checker.
 set -uo pipefail
 
+# A failing test takes precedence over a later disconnect or timeout.
+should_retry() {
+  local rc=$1 log=$2
+  local infra='Failed to start Dart Development Service|device offline|device .* not found|no devices/emulators found|Lost connection to device|Unable to connect to adb daemon|Error waiting for a debug connection'
+  local service='Failed to load ".*[.]dart": registerService: [(]-32000[)] Service connection disposed'
+  if grep -Eq 'TestFailure|EXCEPTION CAUGHT BY FLUTTER TEST FRAMEWORK|Expected:|Assertion failed|assertion failed' "$log"; then
+    return 1
+  fi
+  [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ] || grep -Eq "$infra|$service" "$log"
+}
+
+# Allow the retry policy to be tested without starting the emulator.
+if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
+  return 0
+fi
+
 DEVICE="${1:-emulator-5554}"
 ATTEMPTS=3
 cd "$(dirname "$0")/../demo/flutter" || exit 1
-
-# Output of a run that never got to the tests because the device or the VM service connection was lost.
-INFRA_PATTERN='Failed to start Dart Development Service|device offline|device .* not found|no devices/emulators found|Lost connection to device|Unable to connect to adb daemon|Error waiting for a debug connection'
 
 # True when the device answers shell commands and the package manager is up for 10 checks in a row (2 s apart).
 device_stable() {
@@ -59,11 +72,12 @@ for attempt in $(seq 1 "$ATTEMPTS"); do
   rc=$?
   cat device.log
   [ "$rc" -eq 0 ] && exit 0
+  if ! should_retry "$rc" device.log; then
+    echo "::error::demo e2e failed, no retry"
+    exit 1
+  fi
   if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
     echo "::warning::demo e2e attempt $attempt hung for 10 minutes, stopped it"
-  elif ! grep -Eq "$INFRA_PATTERN" device.log; then
-    echo "::error::demo e2e failed (not an emulator connection problem), no retry"
-    exit 1
   fi
   [ "$attempt" -eq "$ATTEMPTS" ] && break
   echo "::warning::demo e2e attempt $attempt lost the emulator, restarting adb and retrying"
