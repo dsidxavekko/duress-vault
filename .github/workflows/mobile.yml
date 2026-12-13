@@ -1,5 +1,5 @@
 # Platform bindings on real OS images: Kotlin instrumented tests on an Android emulator (includes the Keystore
-# device-secret recipe) and Swift tests on an iOS simulator (includes the Secure Enclave recipe). On both, the
+# device-secret recipe) and Swift tests on an iOS simulator (includes the Secure Enclave recipe). On Android, the
 # Flutter demo's end-to-end test then drives the UI through setup, duress, wrong, real and panic PINs, with the
 # device secret coming from the platform side; it exercises the Dart package and its build hook as a wallet would.
 name: Mobile
@@ -34,6 +34,9 @@ jobs:
   android:
     name: Android emulator
     runs-on: ubuntu-latest
+    env:
+      # Reuse cacheable Gradle task outputs for the library and the Flutter demo.
+      GRADLE_OPTS: -Dorg.gradle.caching=true
     timeout-minutes: 60 # three demo attempts of up to 10 minutes each, after ~10 minutes of builds and tests
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -100,7 +103,7 @@ jobs:
         run: python3 -I tools/duress-check/duress_check.py --strict --all --run-id "$DURESS_CHECK_RUN_ID" --device-report demo/flutter/device.log demo/flutter
 
   # Intel runner: GitHub often cannot find a macOS arm64 runner, and a job that never starts fails the whole workflow.
-  # Intel runners start reliably and also cover the x86_64 simulator build. Only the Swift tests run here: Flutter is
+  # Intel runners start reliably and also cover the x86_64 simulator build. Swift and host interop run here. Flutter is
   # dropping Intel Macs and the demo takes ~30 minutes on them. The iOS demo runs in ios-arm64.yml (optional).
   ios:
     uses: ./.github/workflows/ios.yml

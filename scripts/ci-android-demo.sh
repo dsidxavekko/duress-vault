@@ -63,11 +63,15 @@ recover_device() {
   adb -s "$DEVICE" uninstall io.duress.duress_demo >/dev/null 2>&1 || true
 }
 
+# The APK build needs no device. Check adb concurrently and join both before installing.
+# mobile.yml already fetched the demo dependencies.
+flutter build apk --debug --no-pub > build.log 2>&1 &
+build_pid=$!
 device_stable || echo "::warning::emulator was not stable before the first attempt"
-flutter build apk --debug > build.log 2>&1 || { cat build.log; exit 1; }
+wait "$build_pid" || { cat build.log; exit 1; }
 
 for attempt in $(seq 1 "$ATTEMPTS"); do
-  timeout --kill-after=30 600 flutter test integration_test -d "$DEVICE" \
+  timeout --kill-after=30 600 flutter test --no-pub integration_test -d "$DEVICE" \
     --dart-define=DURESS_CHECK_RUN_ID="${DURESS_CHECK_RUN_ID:-}" > device.log 2>&1
   rc=$?
   cat device.log
