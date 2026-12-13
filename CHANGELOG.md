@@ -17,6 +17,14 @@ otherwise one slot at a time as each PIN is used ([SPEC §10.3](docs/SPEC.md#103
 
 ### Project
 
+- Added grouped and Markdown reports to `duress-check` and environment checks with `tools/duress doctor`.
+- Added four-language file exchange tests, simulated storage failures and Rust API checks against alpha.8.
+- CI reports v1 benchmark results. Release rehearsals compare binary sizes and test installation
+  with clean Android, Swift and Dart projects before a separate tagged release.
+- Added a [Swift session example](docs/IOS.md), a compatibility test using a file produced by
+  alpha.1 through alpha.8, and a local benchmark comparing v1 operations across releases.
+- Release packaging now checks the finished Android, iOS and Dart archives and their checksum lists.
+
 - GitHub release notes now include the matching changelog entry and a link to the full changelog at the release tag.
 
 ## 0.1.0-alpha.8 — 2026-12-12

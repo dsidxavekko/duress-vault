@@ -5,20 +5,22 @@ import re
 from pathlib import Path
 
 
-def render(changelog: str, tag: str, repository: str) -> str:
+def render(changelog: str, tag: str, repository: str, preview: str | None = None) -> str:
     version = tag.removeprefix("v")
     # Match the entire version so alpha.1 never selects alpha.10 or Unreleased.
     sections = re.split(r"^##[ \t]+(.+)$", changelog, flags=re.MULTILINE)
-    heading = re.compile(re.escape(version) + r" — \d{4}-\d{2}-\d{2}")
+    heading = re.compile("Unreleased" if preview else re.escape(version) + r" — \d{4}-\d{2}-\d{2}")
     matches = [body.strip() for title, body in zip(sections[1::2], sections[2::2])
                if heading.fullmatch(title.strip())]
     if len(matches) != 1 or not matches[0]:
         raise ValueError(f"Expected one non-empty CHANGELOG.md section for {tag}")
 
-    base = f"https://github.com/{repository}/blob/{tag}"
+    base = f"https://github.com/{repository}/blob/{preview or tag}"
     # Release descriptions have no repository-relative base for documentation links.
     changes = re.sub(r"\]\(((?:[\w.-]+/)*[\w.-]+\.md(?:#[^)]*)?)\)",
                      lambda m: f"]({base}/{m[1]})", matches[0])
+    if preview:
+        return f"**Dry run for {version}. No signed release.**\n\n{changes}\n\n[Full changelog]({base}/CHANGELOG.md)\n"
     return f"""**Pre-release, not audited. Do not protect real funds with it.** Report vulnerabilities privately: see
 [SECURITY.md]({base}/SECURITY.md).
 
@@ -49,6 +51,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("tag")
     parser.add_argument("repository")
+    parser.add_argument("--preview", metavar="COMMIT", help="render Unreleased with links to the dry-run commit")
     args = parser.parse_args()
     changelog = Path("CHANGELOG.md").read_text(encoding="utf-8")
-    print(render(changelog, args.tag, args.repository), end="")
+    print(render(changelog, args.tag, args.repository, args.preview), end="")
