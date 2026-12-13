@@ -17,6 +17,8 @@ otherwise one slot at a time as each PIN is used ([SPEC §10.3](docs/SPEC.md#103
 
 ### Project
 
+- Added a [validation guide](docs/VALIDATION.md) covering app reports, v1 compatibility,
+  release rehearsals and package installation checks.
 - Added grouped and Markdown reports to `duress-check` and environment checks with `tools/duress doctor`.
 - Added four-language file exchange tests, simulated storage failures and Rust API checks against alpha.8.
 - CI reports v1 benchmark results. Release rehearsals compare binary sizes and test installation

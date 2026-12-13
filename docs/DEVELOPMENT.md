@@ -222,6 +222,27 @@ second needed the seeded RNG and id-aware operations (`known` ids in `vault_ops.
 fuzzer could not predict which slot a new profile lands in. First local runs: `decode_slot` 4.3 M, `parse_inner` 1.4 M,
 `vault_ops` 0.4 M executions without findings.
 
+### V1 validation record, 2026-12-13
+
+The following local checks covered the changes merged in [PR #37](https://github.com/dsidxavekko/duress-vault/pull/37)
+at [893eea5](https://github.com/dsidxavekko/duress-vault/commit/893eea5). They describe that revision.
+For subsequent commits, check the [CI](https://github.com/dsidxavekko/duress-vault/actions/workflows/ci.yml)
+and [Mobile](https://github.com/dsidxavekko/duress-vault/actions/workflows/mobile.yml) runs for the exact SHA.
+
+| Local check | Observed result | Boundary |
+| --- | --- | --- |
+| Locked Rust workspace with the test RNG | 95 passed, four statistical tests skipped | Statistical tests run separately in release mode. |
+| Python tooling | 61 checker, 7 packaging, 4 release-note and 2 doctor tests passed | These 74 tests exclude the generated-binding suite. |
+| Released v1 file | All eight tagged writers reproduced the fixture | One synthetic configuration. |
+| Host file exchange | All 16 writer and reader combinations passed on macOS | Rust, Kotlin/JVM, Swift and Dart used the same core. |
+| Public Rust API | 208 checks passed per crate with cargo-semver-checks 0.52.0 | Renaming a public function in an isolated copy triggered the expected failure. |
+| Package consumers | Debug APK built with both libraries for three ABIs. Swift native call passed on an iPhone simulator. Dart ran on macOS. | The local rehearsal reused the checksum-verified alpha.8 Linux library. It did not run Linux or a physical iPhone. |
+
+For the local benchmark, the medians in microseconds were 61,453 vs 61,173 for creation, 58,553 vs
+62,544 for unlock and 73 vs 74 for settings (alpha.8 first). The core source was unchanged.
+The difference in this run illustrates why [benchmark results](VALIDATION.md#interpret-performance-results)
+need repeat measurements. These numbers exclude the configured minimum delay and device storage.
+
 ## Reproducible builds
 
 The native libraries in the release packages build bit for bit the same from the same commit, independent of the
@@ -350,87 +371,52 @@ cd fuzz && cargo +nightly fuzz run vault_ops -- -max_total_time=600
 
 ### V1 compatibility and performance
 
-On macOS, `scripts/interop-v1.sh` generates host bindings and runs a four-by-four exchange between
-Rust, Kotlin/JVM, Swift and Dart. Each writer creates a synthetic file with binary payload bytes
-and its own settings. Each reader opens a fresh copy. The test uses the Kotlin compiler and desktop
-JNA in the pinned Gradle distribution, JDK 21, Swift and Dart. The iOS workflow runs this on the host.
-The separate Android and iOS jobs exercise their respective mobile builds.
-
-To check the default public Rust API of both `duress-core` and `duress-ffi`, install
-`cargo install cargo-semver-checks --version 0.52.0 --locked` and run `scripts/check-api.sh` with
-the alpha.8 commit available locally. CI runs this before the benchmark. This checks Rust source
-compatibility. The generated-language consumers provide separate coverage for selected calls.
-
-The workspace test `released_v1` opens [a frozen file](../tests/compat/v1.bin) with synthetic data.
-Each release from alpha.1 through alpha.8 produced those same bytes for this scenario. To check the
-writers, run `scripts/check-v1-writers.sh` with those trusted tags available locally. It builds the
-[fixture writer](../tests/compat/write_v1.rs) in temporary source trees with deterministic test randomness.
-Keep the fixture independent of the current reader. One fixture covers a shared configuration, so the
-KDF limits and other compatibility notes in the changelog still apply.
-
-Run `scripts/bench-v1.sh v0.1.0-alpha.8` on an idle host to compare a trusted local release tag with
-the checkout. Both builds run the same Rust example in release mode. It uses in-memory storage, the
-default creation parameters, a synthetic device secret and zero minimum delay. Each operation gets
-one warm-up and eleven samples per run. Settings samples average 50 writes each. The report compares medians across three alternating runs
-in microseconds. Positive changes mean longer operations. Repeat unexpected changes on the same host
-before drawing conclusions. The report appears in the CI job summary without a pass/fail threshold. Keep the statistical timing suite separate.
+Use the [validation guide](VALIDATION.md#compare-readers-and-writers) to reproduce the released
+fixture, run the four-language host exchange and test storage failures. The same guide covers
+[public API checks](VALIDATION.md#check-the-public-api) and [performance reports](VALIDATION.md#interpret-performance-results).
+The CI job **Public API and v1 benchmarks** checks the default Rust interfaces and then reports
+the speed comparison. The separate statistical timing job tests differences between outcomes.
 
 ### Release rehearsal
 
-Run the **Release** workflow manually on a branch for a dry run. It renders the Unreleased section
-against the selected commit and builds packages with a `-dry-run` suffix. The manual path skips
-the prior CI run lookup. Signing and publication require a separate version-tag push and the
-release environment approval. The manual run produces workflow artifacts only.
+Before preparing a tag, follow the [rehearsal checklist](VALIDATION.md#rehearse-a-release).
+It covers the manual workflow, installation tests, archive verification and size report.
+The rehearsal renders the Unreleased section. Run it before renaming that section for the tag.
 
-The release jobs build an Android APK with the AAR and inspect both native libraries for each ABI,
-run a Swift package test on an iPhone simulator, and run a Dart consumer on Linux and macOS.
-For local checks, use a matching set of trusted packages, with one archive per platform in `dist`.
+To package locally, stage the files listed at the top of [package-release.sh](../scripts/package-release.sh).
+Use an empty output directory. The script runs [verify_release.py](../scripts/verify_release.py)
+before returning. This example uses a local rehearsal version.
 
 ```bash
-scripts/test-package.sh android dist/duress-android-*.aar
-scripts/test-package.sh ios dist/duress-ios-*.zip
-scripts/test-package.sh dart dist/duress-dart-*.zip
-python3 -I scripts/release_sizes.py dist --baseline tests/compat/sizes-alpha.8.json
+version="$(awk -F '"' '/^version = / {print $2; exit}' Cargo.toml)-dry-run"
+scripts/package-release.sh "$version" staged dist
 ```
-
-Set `SIMULATOR` to choose a device ID for the Swift test. Each consumer uses a temporary project.
-The size report compares archive bytes, uncompressed native libraries and total XCFramework contents.
-The [baseline](../tests/compat/sizes-alpha.8.json) comes from the three published alpha.8 archives
-verified against their released SHA256SUMS. Run `python3 -I scripts/release_sizes.py dist` for
-a fresh JSON snapshot. Keep it outside `dist`. CI uploads it separately as `release-sizes`.
-Differences can include changes in compiler, platform or compression.
 
 ### Release
 
-The maintainer prepares a release with a version starting with the crate version in `Cargo.toml`.
-Before tagging, rename the Unreleased heading in `CHANGELOG.md` to `## VERSION — YYYY-MM-DD`
-without the leading `v`. Keep subsections such as `### Fixed` under that heading. Preview the notes
-from the repository root with the intended tag.
+1. Choose a new version starting with the crate version in `Cargo.toml`. Rename the Unreleased
+   heading to `## VERSION — YYYY-MM-DD` without the leading `v`. Keep subsections such as
+   `### Fixed` under that heading. The notes renderer requires one nonempty matching section.
+2. After the changes merge, check out the intended commit. Set `TAG` to the new tag including the
+   leading `v`. Preview the notes and run the same gate as the workflow with an authenticated
+   GitHub CLI and sufficient local history.
 
 ```bash
-python3 -I scripts/release_notes.py v0.1.0-alpha.8 dsidxavekko/duress-vault
+python3 -I scripts/release_notes.py "${TAG:?Set the candidate tag}" dsidxavekko/duress-vault
+scripts/release-gate.sh HEAD ci.yml mobile.yml fuzz.yml
 ```
 
-The read-only gate renders the tagged version's section under **What's changed** and checks that
-exactly one non-empty entry exists. The publish job reads the rendered Markdown separately from
-the release files. The notes stay out of the downloads and checksums.
+3. Check the three workflow results for the intended commit. The gate can look back up to 50
+   first-parent commits for successful runs if only documentation changed. A code change needs
+   its own successful run. A pending mobile job has no final verdict.
+4. Only when publishing an approved release, create an annotated tag on the verified commit and
+   push that tag. The [Release workflow](../.github/workflows/release.yml) validates the version,
+   builds packages and runs consumers before publication. Review the release job summaries and
+   approve the release environment for signing and publication.
+5. Check the published notes, three archives, checksum list and provenance bundle against the
+   intended tag. The notes and size report are separate from the distribution archives.
 
-After the release changes have merged and passed CI, tag the verified commit.
-
-```bash
-git tag -a v0.1.0-alpha.8 -m "duress-vault 0.1.0-alpha.8" && git push origin v0.1.0-alpha.8
-```
-
-The `Release` workflow first checks that `CI`, `Mobile` and `Fuzz` passed on the tagged commit, or on its newest
-ancestor they ran on when only documentation changed since (`scripts/release-gate.sh`; run it locally before tagging), then
-builds and publishes the pre-release. To check packaging locally, stage the pieces as
-described at the top of `scripts/package-release.sh` and run it with an empty output directory.
-The packager runs `scripts/verify_release.py` before upload. It checks archive structure, CRCs,
-required files, the three Android ABIs, both XCFramework slices and both checksum lists. To repeat
-the checks, run `python3 -I scripts/verify_release.py <version> dist` with the matching version
-and a directory containing only the four release files. The new Swift example is required for
-packages built from this checkout, so use the verifier from the corresponding source revision.
-These structural checks do not run the binaries or authenticate the publisher.
+### Regenerating test vectors
 
 Regenerate the test vectors (only after a deliberate format change):
 

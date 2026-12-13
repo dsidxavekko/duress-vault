@@ -7,17 +7,31 @@ secrets and reduced costs in the test are synthetic. For a real app, follow the
 
 ## Run the example
 
-From a source checkout on a Mac with the iOS build prerequisites in [Development](DEVELOPMENT.md),
-run `scripts/build-ios.sh` to generate the Swift bindings and XCFramework. Open `ios/Package.swift`
-in Xcode, choose an iOS simulator and run `IntegrationExample` in the test navigator. From the
-`ios` folder, you can also run the test with an available simulator ID.
+Use a source checkout containing [PR #37](https://github.com/dsidxavekko/duress-vault/pull/37).
+The published alpha.8 ZIP predates this example. On a Mac with the [iOS prerequisites](DEVELOPMENT.md#development-environment),
+start in the repository root.
 
 ```bash
+tools/duress doctor --platform ios
+scripts/build-ios.sh
 xcrun simctl list devices available
-xcodebuild test -scheme Duress -destination "id=$SIMULATOR" -only-testing:DuressTests/IntegrationExample
 ```
 
-Set `SIMULATOR` to the chosen device ID first. The regular iOS test job includes this test.
+Open `ios/Package.swift` in Xcode, select an iPhone simulator and run `IntegrationExample` in
+the test navigator. Alternatively, set `SIMULATOR` to the UDID from the last command and run this
+from the repository root.
+
+```bash
+(cd ios && xcodebuild test -scheme Duress -destination "id=$SIMULATOR" \
+  -derivedDataPath DerivedData -only-testing:DuressTests/IntegrationExample)
+```
+
+Look for `testSwitchLockAndReopen` and one executed test with zero failures. If the test is missing,
+check the selected source revision and scheme. If the module is missing, check that the build created
+both `ios/DuressFFI.xcframework` and `ios/Sources/Duress/duress_ffi.swift`.
+
+To verify a packaged ZIP in a separate project, run the [Swift consumer](VALIDATION.md#test-a-clean-installation).
+Its native file-length assertion checks package loading. The session test below covers app behavior.
 
 ## Follow one session
 

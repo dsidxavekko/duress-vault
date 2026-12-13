@@ -50,8 +50,11 @@ Dates depend on funding (grant applications are in progress) and on feedback fro
       fixes from a second internal review, `v0.1.0-alpha.6` with fixes from three more reviews and the provenance
       bundle as a release file, `v0.1.0-alpha.7` with the fixes from two independent reviews, and
       `v0.1.0-alpha.8` with session update and demo setup fixes).
-- [x] CI that stays green despite scarce macOS runners: required iOS checks on Intel, the iOS demo daily on Apple
-      Silicon, the Android demo on every push.
+- [x] Required iOS checks on Intel, the iOS demo daily on Apple Silicon and the Android demo on code changes.
+- [x] [V1 compatibility checks](VALIDATION.md#compare-readers-and-writers) for released files, four host languages,
+      storage errors and the public Rust API. CI also reports performance against alpha.8.
+- [x] [Release rehearsal](VALIDATION.md#rehearse-a-release) with archive verification, size comparisons
+      and clean Android, Swift and Dart consumers. These tools are on the main branch after alpha.8.
 - [x] Secrets wiped from memory on the Rust side of the bindings, including UniFFI's own copies; guidance for
       wiping the app's copies on each platform ([INTEGRATION.md §2](INTEGRATION.md#2-what-to-store-and-where)).
 - [ ] Talk to wallet teams: three teams (two of them Flutter wallets) contacted on 2026-12-02, then
@@ -94,7 +97,9 @@ In priority order. 1 and 2 remove most of the risk; 3 and 4 make agent-driven in
    finish".
    - [x] First version: [AGENTS.md](AGENTS.md), with the native Android walk-through [ANDROID.md](ANDROID.md),
      both written from the first integration into a real native Android wallet (Gallium).
-   - [ ] Revise after the first integration by a wallet team's own agent; a Swift walk-through like ANDROID.md.
+   - [x] [Swift session example](IOS.md) with a file-backed test on the iOS simulator.
+   - [ ] Revise after the first integration by a wallet team's own agent. Expand the Swift example into
+         an end-to-end migration guide for an existing wallet, including device-secret provisioning and recovery.
 
 ## Later
 
