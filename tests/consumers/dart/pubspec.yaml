@@ -1,0 +1,7 @@
+name: consumer
+publish_to: none
+environment:
+  sdk: '>=3.10.0 <4.0.0'
+dependencies:
+  duress:
+    path: ../duress

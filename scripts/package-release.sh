@@ -33,7 +33,9 @@ IOS="$WORK/duress-ios-$VERSION"
 mkdir -p "$IOS"
 cp -R "$IN/ios/." "$IOS/"
 cp LICENSE-MIT "$IOS/" && cp LICENSE "$IOS/LICENSE-APACHE"
-(cd "$WORK" && zip -qry "$OUT/duress-ios-$VERSION.zip" "duress-ios-$VERSION")
+# Always start fresh. Updating an existing zip would retain files removed since the previous build.
+(cd "$WORK" && zip -qry "duress-ios-$VERSION.zip" "duress-ios-$VERSION")
+mv "$WORK/duress-ios-$VERSION.zip" "$OUT/"
 
 # Dart/Flutter: the package with generated bindings and prebuilt libraries for its build hook.
 DART="$WORK/duress-dart-$VERSION"
@@ -45,8 +47,10 @@ cp -R "$IN/dart/." "$DART/"
 (cd "$DART/native" && find . -type f \( -name '*.so' -o -name '*.dylib' -o -name '*.dll' \) | LC_ALL=C sort \
   | sed 's|^\./||' | xargs shasum -a 256 > SHA256SUMS)
 cp LICENSE-MIT "$DART/" && cp LICENSE "$DART/LICENSE-APACHE"
-(cd "$WORK" && zip -qry "$OUT/duress-dart-$VERSION.zip" "duress-dart-$VERSION")
+(cd "$WORK" && zip -qry "duress-dart-$VERSION.zip" "duress-dart-$VERSION")
+mv "$WORK/duress-dart-$VERSION.zip" "$OUT/"
 
 (cd "$OUT" && shasum -a 256 duress-android-"$VERSION".aar duress-ios-"$VERSION".zip duress-dart-"$VERSION".zip > SHA256SUMS)
+python3 -I scripts/verify_release.py "$VERSION" "$OUT"
 echo "release assets in $OUT:"
 ls -l "$OUT"

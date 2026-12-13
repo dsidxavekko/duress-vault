@@ -11,16 +11,24 @@ HEADING = "## 0.1.0-alpha.1 — 2026-12-01"
 TAG = "v0.1.0-alpha.1"
 
 
-def generate(changelog):
+def generate(changelog, *options):
     with tempfile.TemporaryDirectory() as directory:
         Path(directory, "CHANGELOG.md").write_text(changelog, encoding="utf-8")
         return subprocess.run(
-            [sys.executable, "-I", str(SCRIPT), TAG, "owner/repo"],
+            [sys.executable, "-I", str(SCRIPT), TAG, "owner/repo", *options],
             cwd=directory, text=True, capture_output=True,
         )
 
 
 class ReleaseNotes(unittest.TestCase):
+    def test_preview_uses_unreleased_and_commit_links(self):
+        result = generate(f"## Unreleased\n[Guide](docs/API.md)\n{HEADING}\nOld", "--preview", "abc123")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Dry run", result.stdout)
+        self.assertIn("blob/abc123/docs/API.md", result.stdout)
+        self.assertNotIn("Old", result.stdout)
+        self.assertNotIn("attestation", result.stdout)
+
     def test_selects_exact_version_and_keeps_markdown(self):
         result = generate(f"""# Changelog
 ## Unreleased

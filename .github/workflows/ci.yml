@@ -85,6 +85,28 @@ jobs:
       - name: Cargo.lock unchanged
         run: git diff --exit-code Cargo.lock
 
+  compatibility:
+    name: Public API and v1 benchmarks
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.100.1"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo install cargo-semver-checks --version 0.52.0 --locked
+      - name: Compare public API to alpha.8
+        run: scripts/check-api.sh
+      - name: Compare v1 performance to alpha.8
+        run: scripts/bench-v1.sh | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+
   timing:
     name: Unlock timing (statistical)
     needs: changes
@@ -167,8 +189,10 @@ jobs:
           python-version: ${{ matrix.python }}
       - run: python3 -I tests/python/test_duress_check.py
       - run: python3 -I tests/python/test_release_notes.py
+      - run: python3 -I tests/python/test_release_assets.py
+      - run: python3 -I tests/python/test_doctor.py
       # The demo is the reference integration: it must pass the scan (warnings included).
-      - run: python3 -I tools/duress-check/duress_check.py --strict demo/flutter
+      - run: python3 -I tools/duress-check/duress_check.py --strict --format markdown demo/flutter >> "$GITHUB_STEP_SUMMARY"
 
   bindings:
     name: Python and Dart bindings
@@ -205,7 +229,7 @@ jobs:
   # skipped for a documentation-only change, fails otherwise.
   result:
     name: CI result
-    needs: [changes, rust, timing, coverage, msrv, reference, checker, bindings]
+    needs: [changes, rust, compatibility, timing, coverage, msrv, reference, checker, bindings]
     if: always()
     runs-on: ubuntu-latest
     steps:
