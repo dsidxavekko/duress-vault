@@ -186,7 +186,11 @@ verdict:
 python3 tools/duress-check/duress_check.py --all --device-report device.log path/to/wallet
 ```
 
-The Flutter demo passes all three in CI on Android and iOS. Integrating with a coding agent? Point it at
+Use the [validation guide](docs/VALIDATION.md#collect-integration-evidence) to collect both device
+reports from the same run. The Android emulator and iOS simulator jobs exercise the Flutter demo.
+Check the workflow result for the commit you plan to use.
+
+Integrating with a coding agent? Point it at
 [docs/AGENTS.md](docs/AGENTS.md): rules, the decisions to ask you about, a plan and a definition of done.
 
 ## What it protects against, and what it does not
@@ -210,6 +214,8 @@ The threat model in full: [SPEC.md, Appendix A](docs/SPEC.md#appendix-a-threat-m
 | --- | --- |
 | Add duress PINs to my wallet | [Getting started](docs/GETTING-STARTED.md) → [Integration checklist](docs/INTEGRATION.md) |
 | Integrate into an existing native Android wallet | [Android step by step](docs/ANDROID.md) |
+| Run a file-backed Swift example | [Swift session lifecycle](docs/IOS.md) |
+| Check v1 compatibility or rehearse a release | [Validation guide](docs/VALIDATION.md) · [Package installation tests](docs/VALIDATION.md#test-a-clean-installation) |
 | Let a coding agent do the integration | [Instructions for agents](docs/AGENTS.md) |
 | Look up a call or an error | [API reference](docs/API.md) |
 | Review the cryptography and the file format | [Specification](docs/SPEC.md) · [test vectors](test-vectors/v1) |
@@ -225,7 +231,7 @@ The threat model in full: [SPEC.md, Appendix A](docs/SPEC.md#appendix-a-threat-m
 | --- | --- |
 | **Version** | [`v0.1.0-alpha.8`](https://github.com/dsidxavekko/duress-vault/releases) (pre-release) · [changelog](CHANGELOG.md) |
 | **Specification** | v0.1 draft · test vectors checked by an independent Python reader written from the spec alone |
-| **Testing** | Unit, model-based and property tests · continuous fuzzing · statistical timing test · CI on every commit |
+| **Testing** | Unit, model-based and property tests · continuous fuzzing · statistical timing tests · [v1 compatibility checks](docs/VALIDATION.md#compare-readers-and-writers) |
 | **Devices** | Pixel 10 Pro, Redmi Note 11, Redmi Note 12, Nothing Phone 2a Plus; iOS on the simulator (no physical iPhone yet) |
 | **Reviews** | One external code review and five internal security reviews, all findings fixed · external audit planned |
 | **Project health** | OpenSSF Best Practices silver · OpenSSF Baseline level 1 · every change to `main` through a pull request |

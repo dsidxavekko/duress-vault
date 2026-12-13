@@ -72,7 +72,7 @@ build and release path. Every input that crosses a boundary into the library is 
 | Principle | How |
 | --- | --- |
 | Economy of mechanism | One small Rust core (about 1,650 lines); three standard primitives (Argon2id, XChaCha20-Poly1305, HKDF/HMAC-SHA256); no network, no server |
-| Fail-safe defaults | Every error is `Corrupt` or `InvalidPin`; 64 MiB Argon2id and 750 ms padding by default; KDF parameters are bounded on read and on create |
+| Fail-safe defaults | Failed authentication does not open a session. Storage errors propagate as `Io`. Default Argon2id memory is 64 MiB with a 750 ms minimum unlock duration. KDF parameters are bounded on read and creation. |
 | Complete mediation | Every operation goes through the locked read–check–write path; management re-checks the real PIN |
 | Least privilege | A session can write only its own slot; only `open_admin` can change other profiles |
 | Separation | The core has no platform code; platform keys (`D`) stay in hardware and enter only as a derived secret |
@@ -91,6 +91,19 @@ build and release path. Every input that crosses a boundary into the library is 
 | Weak cryptography (CWE-327, -330) | Modern AEAD and KDF; OS randomness (`getrandom`); 192-bit random nonces | Code review; RFC vectors |
 | Vulnerable dependencies (CWE-1395) | Locked and pinned dependencies, Dependabot, weekly OSV scan, Gradle dependency verification | CI workflows |
 | Leaks in the app around the library | Integration guide, static scan, PIN scenario and timing checks for the app | Run in CI on the demo and in a real wallet |
+
+### 4.6 Storage failures and compatibility evidence
+
+The [storage fault tests](../crates/duress-core/tests/storage_faults.rs) inject failures before
+replacement. They check that failed creation can be retried and a failed settings edit preserves
+the session and stored bytes. An I/O error can also occur after replacement. In that case the
+change may already be visible. Follow the [recovery procedure](API.md#recovery-after-an-io-error)
+before retrying. The [process interruption tests](../crates/duress-core/tests/recovery.rs) cover
+selected exit points without simulating a power cut.
+
+The [released-file and host exchange tests](VALIDATION.md#compare-readers-and-writers) provide
+evidence of interoperability for specific examples. The independent Python reader checks the
+format separately. A passing package installation verifies only the tested build and runtime paths.
 
 ## 5. Residual risks
 

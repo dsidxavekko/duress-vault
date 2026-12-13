@@ -13,6 +13,7 @@ It is the practical companion to:
   (device secret, file names, UI, backups, network). Read it before shipping; most leaks we found in existing
   wallets were there, not in the cryptography.
 - [API.md](API.md) — every type, method and error, in all languages.
+- [Validation](VALIDATION.md#check-the-app) — check development tools, collect app reports and distinguish a failed test from a missing result.
 - [SPEC.md](SPEC.md) — the file format and the unlock algorithm.
 
 > [!WARNING]
@@ -74,7 +75,8 @@ native wallet: follow [ANDROID.md](ANDROID.md) step by step.
 **iOS.** Unzip `duress-ios-<version>.zip` and add the folder as a local Swift package (Xcode → Add Package
 Dependencies → Add Local…), then `import Duress`. iOS 15+, device (arm64) and simulator (arm64 and x86_64, i.e. Apple Silicon and Intel Macs).
 
-See the [Swift example](IOS.md) for a file-backed session, profile switching and locking.
+The [Swift example](IOS.md) in the source checkout demonstrates switching profiles and locking
+a file-backed session. It was added after the alpha.8 ZIP. Use the source checkout for this test.
 
 **Flutter.** Unzip `duress-dart-<version>.zip` next to your app and add a path dependency:
 
