@@ -130,6 +130,29 @@ The verdict is the checker's own, not the line's `result`:
 A report line from a newer `package:duress` (another `format`), or one cut by the log, is a usage error (exit 2).
 The demo runs this in CI after its end-to-end tests on the Android emulator and the iOS simulator.
 
+### Interpret warnings and missing runs
+
+Read the process exit code first. A completed check returns `0` for a pass or `1` for a failed
+verdict. Exit `2` means the command or report could not be processed. Fix the invocation or
+collect a complete report before drawing conclusions about the app.
+
+For example, assume the static scan and PIN scenario pass, every timing outcome is present
+and every comparison passes. The timing report contains only 10 samples per outcome.
+
+| Options | Timing row | Overall result | Exit |
+| --- | --- | --- | ---: |
+| `--all` | PASS with a warning | PASS | 0 |
+| `--all --strict` | FAIL with the same warning | FAIL | 1 |
+
+Under `--strict`, the warning remains in `warnings`. A failed JSON part can therefore have no
+`failures` field. Check each `parts[].result` and the top-level `result`. Text, summary and
+Markdown use the same per-run verdict. A passing run on a second device cannot cancel the first.
+
+A missing report is different. If the combined check receives a PIN scenario but no timing
+report, timing appears as `NOT RUN` (`missing` in JSON). With `--all`, the overall check fails
+even if every supplied run passed. A static scan alone without `--all` or a device log has
+no device rows and provides no evidence about device behavior.
+
 ## Rules
 
 A name "names a profile" when it contains *duress*, *decoy*, *panic*, *fake*, *hidden* or *coercion*, or a pair

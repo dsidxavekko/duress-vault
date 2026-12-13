@@ -15,8 +15,24 @@ otherwise one slot at a time as each PIN is used ([SPEC §10.3](docs/SPEC.md#103
 
 ## Unreleased
 
+### Fixed
+
+- With `--strict`, a device warning now marks that run as failed in text and JSON, matching the
+  summary, Markdown and process exit status. [How to read the results](tools/duress-check/README.md#interpret-warnings-and-missing-runs).
+- `tools/duress doctor` reads named version lines so numbers in startup warnings cannot satisfy
+  the tool requirements.
+- Corrected the throwing Swift `session.profile()` call in [Getting started](docs/GETTING-STARTED.md#43-unlock).
+
 ### Project
 
+- [Doctor](docs/VALIDATION.md#read-a-doctor-report) now prints a suggested fix for failed checks
+  and supports `--json`. CI checks the tools for each mobile platform and compiles guide examples.
+- Android CI recognizes a VM service disconnect while loading a test. Explicit test failures
+  take precedence over a disconnect or timeout.
+- Storage tests retry a failed settings write in the original session and check the reopened vault.
+- Release packages carry the full version in the staged Dart manifest. Verification streams the
+  checksum inputs and names missing or unexpected assets. The [size report](docs/VALIDATION.md#read-the-size-report)
+  flags growth above 10% per entry.
 - Added a [validation guide](docs/VALIDATION.md) covering app reports, v1 compatibility,
   release rehearsals and package installation checks.
 - Added grouped and Markdown reports to `duress-check` and environment checks with `tools/duress doctor`.
@@ -26,7 +42,6 @@ otherwise one slot at a time as each PIN is used ([SPEC §10.3](docs/SPEC.md#103
 - Added a [Swift session example](docs/IOS.md), a compatibility test using a file produced by
   alpha.1 through alpha.8, and a local benchmark comparing v1 operations across releases.
 - Release packaging now checks the finished Android, iOS and Dart archives and their checksum lists.
-
 - GitHub release notes now include the matching changelog entry and a link to the full changelog at the release tag.
 
 ## 0.1.0-alpha.8 — 2026-12-12
