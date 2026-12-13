@@ -43,16 +43,6 @@ jobs:
         with:
           # Older caches predate the Dart generator used by interop-v1.sh.
           key: interop-v1
-      - name: Start the simulator
-        run: |
-          UDID=$(xcrun simctl list devices available -j | python3 -c '
-          import json, sys
-          devices = json.load(sys.stdin)["devices"]
-          print(next(d["udid"] for runtime, ds in sorted(devices.items(), reverse=True) if "iOS" in runtime
-                     for d in ds if d["name"].startswith("iPhone")))')
-          # Let iOS start while the host tools and bindings build.
-          xcrun simctl boot "$UDID" || xcrun simctl bootstatus "$UDID" -b
-          echo "SIMULATOR=$UDID" >> "$GITHUB_ENV"
       - run: scripts/build-ios.sh
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -67,6 +57,15 @@ jobs:
       - run: tools/duress doctor --platform ios --platform dart
       - name: Exchange v1 files between Rust, Kotlin, Swift and Dart
         run: scripts/interop-v1.sh
+      - name: Start the simulator
+        run: |
+          UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          print(next(d["udid"] for runtime, ds in sorted(devices.items(), reverse=True) if "iOS" in runtime
+                     for d in ds if d["name"].startswith("iPhone")))')
+          xcrun simctl boot "$UDID" || xcrun simctl bootstatus "$UDID" -b
+          echo "SIMULATOR=$UDID" >> "$GITHUB_ENV"
       - name: Swift tests
         working-directory: ios
         run: xcodebuild test -scheme Duress -destination "id=$SIMULATOR" -derivedDataPath DerivedData

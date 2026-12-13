@@ -290,7 +290,7 @@ and on manual runs (`gh workflow run ios-arm64.yml`, e.g. before a release).
 The Android demo runs on every code push. Flutter sometimes loses the app's VM service on CI machines, so the iOS demo
 (`ios.yml`) gets one retry with a 15-minute limit per attempt. For Android, see [Check Android retries](#check-android-retries).
 
-The iOS job starts the simulator before compiling the native libraries. The Rust cache includes
+The iOS job starts the simulator just before the Swift tests. The Rust cache includes
 dependencies for the Dart generator used by the four-language exchange. The first run with a new
 cache key builds those dependencies. Compare subsequent runs on the same runner architecture.
 Android enables the Gradle build cache for both the library and the Flutter demo.
