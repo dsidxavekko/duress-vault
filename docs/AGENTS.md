@@ -3,11 +3,18 @@
 > **For:** AI coding agents, and the people who hand them the task. **You get:** rules, the decisions to ask the
 > human about, a plan and a definition of done.
 
+For a fresh clone, start with the [first conversation](../AGENTS.md) and the
+[walkthrough](AI-INTEGRATION.md). The phases below apply when integrating a wallet.
+Editing documentation alone does not require running a wallet integration.
+
 This file is for an AI coding assistant (Claude Code, Codex, Cursor and others) that a wallet team asks to
-integrate duress-vault. A human can hand it over as is: "Integrate duress-vault into this wallet. Follow
-https://github.com/dsidxavekko/duress-vault/blob/main/docs/AGENTS.md". To use it as a Claude Code skill, copy it into
-the wallet's repository as `.claude/skills/duress-vault/SKILL.md`, with a front matter block (`name: duress-vault`,
-`description: Integrate the duress-vault PIN vault (decoy and panic PINs) into this wallet`).
+integrate duress-vault. Keep the library checkout available so the assistant can resolve links
+and run the tools. Point it to this file by path. Preserve the target app's own instructions.
+
+For an optional Claude Code skill, copy the instructions into the wallet's
+`.claude/skills/duress-vault/SKILL.md` with front matter fields `name: duress-vault` and
+`description: Integrate the duress-vault PIN vault into this wallet`. Point relative links
+back to the library checkout before using the copy.
 
 The library is easy to call. Integrations go wrong **outside** it: a settings flag, a file name, a Keystore alias, a
 screen that differs between profiles, a fingerprint that opens the real wallet. Your job is mostly to find and close
@@ -71,8 +78,8 @@ tests the phase names.
 **Phase 0 — survey (no code).** Find, and list with file paths: the PIN/seed interface the UI calls; how the app
 knows which wallet is open; every per-wallet file, preference, database and Keystore/Keychain key; what runs while the
 app is locked; how wrong PINs are limited; R8/ProGuard; the app's backup rules; existing users and formats. Run the
-static scan on the untouched app (`python3 tools/duress-check/duress_check.py <app root>`) and keep its output: it is
-the "before" picture. Write a short integration plan with the decisions from the list above.
+[baseline scan](AI-INTEGRATION.md#record-the-baseline) on the untouched app and keep the grouped
+result for comparison. Write a short integration plan with the decisions from the list above.
 
 **Phase 1 — dependency.** Add the verified release package (checksums and `gh attestation verify`), JNA on Android,
 R8 keep rules if the package does not carry them, the dependency-verification entry, and any allow-list entry the
