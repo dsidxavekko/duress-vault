@@ -55,20 +55,33 @@ jobs:
         with:
           sdk: stable
       - run: tools/duress doctor --platform ios --platform dart
-      - name: Exchange v1 files between Rust, Kotlin, Swift and Dart
-        run: scripts/interop-v1.sh
-      - name: Start the simulator
+      - name: Pick a simulator
         run: |
           UDID=$(xcrun simctl list devices available -j | python3 -c '
           import json, sys
           devices = json.load(sys.stdin)["devices"]
           print(next(d["udid"] for runtime, ds in sorted(devices.items(), reverse=True) if "iOS" in runtime
                      for d in ds if d["name"].startswith("iPhone")))')
-          xcrun simctl boot "$UDID" || xcrun simctl bootstatus "$UDID" -b
           echo "SIMULATOR=$UDID" >> "$GITHUB_ENV"
-      - name: Swift tests
-        working-directory: ios
-        run: xcodebuild test -scheme Duress -destination "id=$SIMULATOR" -derivedDataPath DerivedData
+      - name: Swift tests and v1 interoperability
+        shell: bash
+        run: |
+          # Xcode uses the staged XCFramework and Swift sources in ios/. The host
+          # exchange generates separate bindings and uses target/debug instead.
+          (
+            rc=0
+            scripts/interop-v1.sh || rc=$?
+            echo "Host interoperability finished in ${SECONDS}s (exit $rc)"
+            exit "$rc"
+          ) &
+          exchange=$!
+          swift_rc=0
+          (cd ios && xcodebuild test -scheme Duress -destination "id=$SIMULATOR" \
+            -derivedDataPath DerivedData -showBuildTimingSummary) || swift_rc=$?
+          echo "Swift tests finished in ${SECONDS}s (exit $swift_rc)"
+          exchange_rc=0
+          wait "$exchange" || exchange_rc=$?
+          (( swift_rc == 0 && exchange_rc == 0 ))
       # The Flutter SDK from its release tag. subosito/flutter-action is not used: it calls actions/cache by tag, and
       # the repository requires every action, nested ones included, to be pinned to a full commit SHA.
       - name: Cache the Flutter SDK
