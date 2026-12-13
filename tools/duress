@@ -1,0 +1,66 @@
+#!/usr/bin/env python3
+"""Local development environment checks for duress-vault."""
+
+import argparse
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+
+def probe(*command):
+    try:
+        p = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=15)
+        return p.stdout.strip() if p.returncode == 0 else ""
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def version_ok(output, minimum):
+    match = re.search(r"\b(\d+)(?:\.(\d+))?", output)
+    return bool(match and (int(match[1]), int(match[2] or 0)) >= minimum)
+
+
+def checks(platforms):
+    yield "Python >= 3.10", sys.version_info >= (3, 10)
+    yield "Rust >= 1.89", version_ok(probe("rustc", "--version"), (1, 89))
+    yield "Cargo >= 1.89", version_ok(probe("cargo", "--version"), (1, 89))
+    yield "Git", bool(probe("git", "--version"))
+    if "dart" in platforms:
+        yield "Dart >= 3.10", version_ok(probe("dart", "--version"), (3, 10))
+    targets = probe("rustup", "target", "list", "--installed").split() if platforms & {"android", "ios"} else []
+    if "android" in platforms:
+        home = os.environ.get("JAVA_HOME")
+        java = str(Path(home) / "bin/javac") if home else "javac"
+        yield "JDK >= 21", version_ok(probe(java, "-version"), (21, 0))
+        sdk = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT")
+        yield "Android SDK 36 (ANDROID_HOME)", bool(sdk and (Path(sdk) / "platforms/android-36/android.jar").is_file())
+        ndk = os.environ.get("ANDROID_NDK_HOME")
+        yield "Android NDK", ((Path(ndk) / "source.properties").is_file() if ndk
+                              else bool(sdk and any(Path(sdk).glob("ndk/*/source.properties"))))
+        yield "cargo-ndk", bool(probe("cargo", "ndk", "--version"))
+        for target in ("aarch64-linux-android", "armv7-linux-androideabi", "x86_64-linux-android"):
+            yield f"Rust target {target}", target in targets
+    if "ios" in platforms:
+        yield "Xcode", bool(probe("xcodebuild", "-version"))
+        for sdk in ("iphoneos", "iphonesimulator"):
+            yield f"Apple SDK {sdk}", bool(probe("xcrun", "--sdk", sdk, "--show-sdk-version"))
+        for target in ("aarch64-apple-ios", "aarch64-apple-ios-sim", "x86_64-apple-ios"):
+            yield f"Rust target {target}", target in targets
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    doctor = parser.add_subparsers(required=True).add_parser("doctor", help="check the selected build prerequisites")
+    doctor.add_argument("--platform", action="append", choices=("android", "ios", "dart", "all"), default=[],
+                        help="also check a platform (repeatable), default is Rust core only")
+    platforms = set(parser.parse_args().platform)
+    results = list(checks({"android", "ios", "dart"} if "all" in platforms else platforms))
+    for label, valid in results:
+        print(f"{'PASS' if valid else 'FAIL'}  {label}")
+    return int(not all(valid for _, valid in results))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
