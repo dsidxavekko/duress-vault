@@ -92,11 +92,22 @@ class ReleaseAssets(unittest.TestCase):
         self.assertEqual(sizes["android/jni/x86_64/libduress_ffi.so"], len(b"native"))
         self.assertEqual(sizes["dart/native/libduress_ffi.so"], len(b"fixture"))
         self.assertGreater(sizes["ios/XCFramework"], 0)
+        sizes["ios.zip"] = sizes["ios.zip"] * 10 // 11 + 1
+        sizes["dart.zip"] //= 2
         sizes["android.aar"] *= 2
         baseline = self.root / "previous.json"
         baseline.write_text(json.dumps(sizes))
         report = subprocess.check_output([*command, "--baseline", baseline], text=True)
         self.assertIn("-50.00%", report)
+        self.assertEqual(report.splitlines()[-1], "> **Warning** Growth above 10% for `dart.zip`")
+
+    def test_wrong_dart_version(self):
+        self.rewrite("*dart*.zip", "/pubspec.yaml", b"version: 0.1.0")
+        self.verify(f"expected {VERSION}")
+
+    def test_missing_asset(self):
+        next(self.dist.glob("*.aar")).unlink()
+        self.verify(f"missing=['duress-android-{VERSION}.aar']")
 
     def test_missing_abi(self):
         self.rewrite("*.aar", "x86_64/libduress_ffi.so")
@@ -112,7 +123,7 @@ class ReleaseAssets(unittest.TestCase):
 
     def test_extra_asset(self):
         (self.dist / "old.zip").touch()
-        self.verify("unexpected or missing")
+        self.verify("unexpected=['old.zip']")
 
     def test_repack_drops_old_members(self):
         path = next(self.dist.glob("*ios*.zip"))

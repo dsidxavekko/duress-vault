@@ -42,6 +42,19 @@ DART="$WORK/duress-dart-$VERSION"
 mkdir -p "$DART"
 cp -R dart/duress/pubspec.yaml dart/duress/analysis_options.yaml dart/duress/hook dart/duress/lib dart/duress/test "$DART/"
 cp -R "$IN/dart/." "$DART/"
+# Stamp only the staged copy, including pre-release and rehearsal suffixes.
+python3 -I - "$DART/pubspec.yaml" "$VERSION" <<'PYTHON'
+from pathlib import Path
+import sys
+
+path, version = Path(sys.argv[1]), sys.argv[2]
+lines = path.read_text(encoding="utf-8").splitlines()
+base = version.split("-", 1)[0]
+if [line for line in lines if line.startswith("version:")] != [f"version: {base}"]:
+    sys.exit(f"Expected Dart package base version {base}")
+lines[lines.index(f"version: {base}")] = f"version: {version}"
+path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+PYTHON
 # Checksums of the prebuilt libraries inside the package, for checking an unpacked or vendored copy:
 # (cd native && shasum -a 256 -c SHA256SUMS)
 (cd "$DART/native" && find . -type f \( -name '*.so' -o -name '*.dylib' -o -name '*.dll' \) | LC_ALL=C sort \

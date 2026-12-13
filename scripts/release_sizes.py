@@ -26,10 +26,15 @@ def measure(directory):
 def markdown(current, previous):
     print("### Release sizes (bytes)\n")
     print("| Asset | Baseline | Current | Change |\n| --- | ---: | ---: | ---: |")
+    growth = []
     for key in sorted(current.keys() | previous.keys()):
         old, new = previous.get(key), current.get(key)
+        if old and new is not None and new * 100 > old * 110:
+            growth.append(key)
         change = f"{(new / old - 1):+.2%}" if old and new is not None else "—"
         print(f"| `{key}` | {old if old is not None else '—'} | {new if new is not None else '—'} | {change} |")
+    if growth:
+        print("\n> **Warning** Growth above 10% for " + ", ".join(f"`{key}`" for key in growth))
 
 
 if __name__ == "__main__":
