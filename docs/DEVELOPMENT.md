@@ -181,7 +181,7 @@ file, the FFI layer 95 %, the build-time Dart generator 74 %). Notable changes g
 | `crates/duress-core/tests/bip85.rs` | Official BIP-85 test vectors, Coldcard indexes | 4 |
 | `crates/duress-ffi/tests/ffi.rs` | The FFI layer from Rust: every exported method, argument conversion (profile ids above one byte are unknown, not truncated; a device secret must be 32 bytes) and the mapping of every core and storage error; separate `withStorage` vaults on one storage count every attempt (fails without the process-wide lock) | 11 |
 | `tests/python/test_doctor.py` | Version boundaries, startup diagnostics, optional platforms, JSON and troubleshooting hints | 5 |
-| `tests/ci-android-retry.sh` | Emulator disconnects, timeouts and mixed failure logs without a device | 9 cases |
+| `tests/ci-android-retry.sh` | Emulator disconnects, timeouts and mixed failure logs without a device | 14 cases |
 | `tests/python/test_release_assets.py` | Pack synthetic platform outputs, check version and file mismatches, repacking, checksums and size warnings | 9 |
 | `tests/python/test_release_notes.py` | Tag selection, dry-run notes, Markdown links and rejection of missing, empty or duplicate changelog sections | 4 |
 | `tests/python/test_bindings.py` | Python bindings | 9 |
@@ -436,7 +436,15 @@ The test loads the same `should_retry` function used by [Android CI](../scripts/
 | Test failure marker, even with a disconnect or timeout | Stop immediately. Inspect the first test failure. |
 | Recognized adb or VM service connection loss, or exit 124 or 137 | Retry if attempts remain. |
 | `Failed to load` a Dart file with `registerService: (-32000) Service connection disposed` | Treat as a load failure eligible for retry. |
+| `VmServiceDisappearedException` or VM connection timeout while loading a Dart test file | Retry if attempts remain. |
 | Only `Service connection disposed`, a compilation error or another unrecognized failure | Stop and inspect the log. |
+
+The Android CI entry point [android_ci.dart](../demo/flutter/integration_test/android_ci.dart)
+runs both scenarios in one app process. Each test resets the demo before setup. The job starts
+adb before the emulator. Both tests share one APK installation and one Dart Development Service
+connection. Flutter 3.50.1 uses this service for the integration test event stream.
+The entry point has no `_test.dart` suffix, so directory discovery still runs each standalone test
+once. Register new Android scenarios in the entry point as well.
 
 After `flutter pub get`, the runner builds the debug APK once while checking emulator stability.
 A failed build stops the job before the first test. The runner allows up to three test attempts

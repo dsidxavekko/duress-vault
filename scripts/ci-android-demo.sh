@@ -20,11 +20,12 @@ set -uo pipefail
 should_retry() {
   local rc=$1 log=$2
   local infra='Failed to start Dart Development Service|device offline|device .* not found|no devices/emulators found|Lost connection to device|Unable to connect to adb daemon|Error waiting for a debug connection'
+  local vm='Failed to load ".*[.]dart": .*(VmServiceDisappearedException|Connecting to the VM Service timed out[.])'
   local service='Failed to load ".*[.]dart": registerService: [(]-32000[)] Service connection disposed'
   if grep -Eq 'TestFailure|EXCEPTION CAUGHT BY FLUTTER TEST FRAMEWORK|Expected:|Assertion failed|assertion failed' "$log"; then
     return 1
   fi
-  [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ] || grep -Eq "$infra|$service" "$log"
+  [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ] || grep -Eq "$infra|$service|$vm" "$log"
 }
 
 # Allow the retry policy to be tested without starting the emulator.
@@ -70,8 +71,10 @@ build_pid=$!
 device_stable || echo "::warning::emulator was not stable before the first attempt"
 wait "$build_pid" || { cat build.log; exit 1; }
 
+# One install and one DDS connection per attempt. Flutter 3.50.1 needs DDS
+# for its integration test event stream even when no golden files are used.
 for attempt in $(seq 1 "$ATTEMPTS"); do
-  timeout --kill-after=30 600 flutter test --no-pub integration_test -d "$DEVICE" \
+  timeout --kill-after=30 600 flutter test --no-pub integration_test/android_ci.dart -d "$DEVICE" \
     --dart-define=DURESS_CHECK_RUN_ID="${DURESS_CHECK_RUN_ID:-}" > device.log 2>&1
   rc=$?
   cat device.log
