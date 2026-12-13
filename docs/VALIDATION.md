@@ -1,6 +1,7 @@
 # Validating a v1 integration and release
 
-Use this guide with the source tree that includes [PR #37](https://github.com/dsidxavekko/duress-vault/pull/37).
+Use the tools and guides from the same revision. For all commands below, use a checkout
+that includes [PR #42](https://github.com/dsidxavekko/duress-vault/pull/42).
 The new checks and Swift example landed after the alpha.8 packages. **The vault format stays at v1.**
 The example data is synthetic. The library is a pre-release awaiting an independent audit. Do not use real funds.
 
@@ -38,6 +39,53 @@ The first command checks Python 3.10+, Rust and Cargo 1.89+, and Git. Platform o
 The doctor exits with 1 if a selected prerequisite fails. It does not install dependencies or
 compile a project. See the [build environment](DEVELOPMENT.md#development-environment) for SDK versions.
 
+### Read a doctor report
+
+Run `tools/duress doctor` in the same shell as the build. With no platform option, a pass
+covers only the core tools. Add each platform you plan to use. For example, an Android app
+with Dart bindings needs both `--platform android` and `--platform dart`. Version checks
+read the lines beginning with `rustc`, `cargo`, `javac` or `Dart SDK version:`. If a wrapper
+changes these lines, compare its output with the tool's own version command.
+
+Capture JSON without losing the exit status. This example prints failed checks and removes
+the temporary report on exit. It preserves the doctor's exit status for a valid report.
+If the output cannot be parsed, the example exits with `2`.
+
+```bash
+(
+  report="$(mktemp)" || exit 1
+  trap 'rm -f "$report"' EXIT
+  status=0
+  tools/duress doctor --platform android --platform dart --json > "$report" || status=$?
+  python3 -I - "$report" <<'PYTHON' || exit 2
+import json
+import sys
+with open(sys.argv[1], encoding="utf-8") as stream:
+    for check in json.load(stream)["checks"]:
+        if not check["ok"]:
+            print(check["name"], check["hint"], sep=" — ")
+PYTHON
+  exit "$status"
+)
+```
+
+The top-level `ok` is true only when every selected check passes. Each item in `checks`
+contains a display name, a Boolean `ok` and a `hint`. The hint is null on success. A single
+failed item might look like this:
+
+```json
+{
+  "name": "Rust target aarch64-linux-android",
+  "ok": false,
+  "hint": "Run rustup target add aarch64-linux-android."
+}
+```
+
+A completed doctor run exits with `0` or `1`. Bad CLI arguments exit with `2` and may produce
+no JSON. A failed probe can also mean the command timed out or returned an error. Check its
+output in the build shell before installing anything. Re-run the same platform selection
+after fixing the environment.
+
 ### Collect integration evidence
 
 1. Run a static scan. The bundled demo gives you a known command to try before substituting your app.
@@ -62,6 +110,8 @@ python3 -I tools/duress-check/duress_check.py --strict --all \
 A static-only pass leaves device behavior untested. With `--all`, the scenario must compare persistent
 state and the timing report must cover all four outcomes. Multiple reports are evaluated separately.
 A failed run still fails the combined check even if another device passes.
+See [warnings and missing runs](../tools/duress-check/README.md#interpret-warnings-and-missing-runs)
+for the difference between a strict failure and a missing measurement.
 
 For Swift, [IntegrationExample](IOS.md) exercises the file-backed session lifecycle. The packaged
 [Swift consumer](../tests/consumers/ios/Tests/ConsumerTests/ConsumerTests.swift) performs a different
@@ -77,7 +127,7 @@ Pick a test that can answer the question under review. All use throwaway files o
 | Which old writers produced this fixture? | `scripts/check-v1-writers.sh` | The eight local release tags from alpha.1 through alpha.8 reproduce identical bytes for one deterministic configuration. |
 | Do the language bindings agree? | `scripts/interop-v1.sh` | Four writers × four readers give 16 passes on the macOS host. Each reader checks binary data and writer-specific settings. |
 | Does the independent reader agree? | `python3 -I reference/python/check_vectors.py` | The Python reference matches the six v1 vectors. |
-| Does a failed write leave the old state usable? | `cargo test --locked -p duress-core --test storage_faults` | Synthetic lock, read, full-storage and read-only failures exercise creation, retry, cached settings, persisted bytes and reopening. |
+| Does a failed write leave the old state usable? | `cargo test --locked -p duress-core --test storage_faults` | Synthetic lock, read, full-storage and read-only failures exercise creation, retry, cached settings and persisted bytes. After the fault clears, the same session retries the write. A fresh session must read the new settings. |
 | What if a process exits between writes? | `cargo test --locked -p duress-core --test recovery` | Process interruption at selected boundaries is covered. Power loss and physical storage faults remain outside the test. |
 
 The [fixture writer](../tests/compat/write_v1.rs) uses a deterministic test RNG and reduced costs.
@@ -166,12 +216,32 @@ Keep notes, size reports and any attestation bundle outside it. Verification che
 duplicate entries, CRCs, required nonempty members, platform slices and the outer and inner checksums.
 For downloaded releases, follow the [installation guide](GETTING-STARTED.md) to verify provenance.
 
+### Verify the Dart version
+
+For a rehearsal of `0.1.0-dry-run`, keep `version: 0.1.0` in `dart/duress/pubspec.yaml`.
+The packager checks that base version and stamps `version: 0.1.0-dry-run` in the archive copy.
+The same rule applies to release suffixes. The verifier requires one matching version line.
+If it reports a mismatch, check the requested version and the staged inputs before repackaging.
+Changing a ZIP after packaging invalidates the outer checksum.
+
+Verification reads the three distribution files and the bundled Dart native libraries in
+1 MiB chunks when computing SHA-256. The outer manifest covers the AAR and the two ZIPs.
+The Dart manifest covers the individual native libraries inside its ZIP. A successful digest
+check alone cannot tell you who produced the package.
+
+### Read the size report
+
+The comparison uses bytes. A file growing from 1,000 to 1,100 bytes reaches exactly 10%
+and produces no warning. At 1,101 bytes it appears in the warning below the Markdown table.
+The comparison uses the original byte counts before rounding. A dash in the change column
+means there is no comparable pair, for example a new file, a removed file or a zero baseline.
+Review changes in the build profile, toolchain and included architectures before drawing
+conclusions about a regression. The warning does not change the command's exit status.
+
 Use the [alpha.8 size baseline](../tests/compat/sizes-alpha.8.json) to distinguish compressed archive
 growth from changes in individual libraries. The XCFramework total includes the slices listed
 separately. Adding those rows together would double-count them. Record the compiler and target
-before comparing two builds. The report flags increases above 10% per asset without blocking publication.
-Packaging checks the base version in the Dart manifest and writes the full release version
-into the staged copy. Verification compares that copy with the requested version.
+before comparing two builds.
 
 ### Test a clean installation
 
@@ -197,7 +267,9 @@ scripts/test-package.sh dart "dist/duress-dart-$version.zip"
 | A single writer row fails | Check the first writer failure and the original file before investigating all readers. |
 | One reader fails across writers | Regenerate that binding and verify the host library and toolchain used by that reader. |
 | `NOT RUN` or a missing device report | Confirm both tests completed in this run and that the saved log contains both report lines with the expected run ID. |
-| Flutter reports `Service connection disposed` while loading a test | Inspect the preceding emulator and test-runner logs. A test that never loaded has no timing verdict. Repeat the affected job and retain the original failure. |
+| Android CI reports `Service connection disposed` | Check whether `registerService: (-32000)` failed while loading a Dart test. The runner retries this specific case. An explicit test failure takes priority. A test that never loaded has no timing verdict. See the [retry checks](DEVELOPMENT.md#check-android-retries). |
+| A guide example fails to compile | Compare the first compiler error with the corresponding Markdown fence and generated binding. Check the [example inputs](DEVELOPMENT.md#check-the-guide-examples) when an example moves or gains a parameter. |
+| A release file is missing or unexpected | Compare the reported names with the three assets and `SHA256SUMS`. Move unrelated reports outside `dist`. Restore missing files from the same run. |
 | A checksum or archive check fails | Start with a fresh directory and one run's artifacts. Compare the version and member names. Never rewrite a manifest just to make a downloaded package pass. |
 | A package verifies but the consumer fails | Check the first compiler, linker or native-loader error on the affected platform. Confirm the selected SDK, runtime and architecture. |
 | The release gate cannot find a completed run | Check the exact commit and workflow. The gate can walk back over documentation-only commits. A code change needs its own successful run. |

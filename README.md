@@ -215,6 +215,7 @@ The threat model in full: [SPEC.md, Appendix A](docs/SPEC.md#appendix-a-threat-m
 | Add duress PINs to my wallet | [Getting started](docs/GETTING-STARTED.md) → [Integration checklist](docs/INTEGRATION.md) |
 | Integrate into an existing native Android wallet | [Android step by step](docs/ANDROID.md) |
 | Run a file-backed Swift example | [Swift session lifecycle](docs/IOS.md) |
+| Check build tools or diagnose a CI failure | [Build prerequisites and doctor JSON](docs/VALIDATION.md#read-a-doctor-report) · [Troubleshooting](docs/VALIDATION.md#diagnose-a-failure) |
 | Check v1 compatibility or rehearse a release | [Validation guide](docs/VALIDATION.md) · [Package installation tests](docs/VALIDATION.md#test-a-clean-installation) |
 | Let a coding agent do the integration | [Instructions for agents](docs/AGENTS.md) |
 | Look up a call or an error | [API reference](docs/API.md) |
