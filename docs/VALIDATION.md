@@ -169,7 +169,9 @@ For downloaded releases, follow the [installation guide](GETTING-STARTED.md) to 
 Use the [alpha.8 size baseline](../tests/compat/sizes-alpha.8.json) to distinguish compressed archive
 growth from changes in individual libraries. The XCFramework total includes the slices listed
 separately. Adding those rows together would double-count them. Record the compiler and target
-before comparing two builds. The size report is informational.
+before comparing two builds. The report flags increases above 10% per asset without blocking publication.
+Packaging checks the base version in the Dart manifest and writes the full release version
+into the staged copy. Verification compares that copy with the requested version.
 
 ### Test a clean installation
 
