@@ -736,3 +736,22 @@ was skipped on that phone.
   `android/duress/src/main/kotlin/uniffi/`, `android/duress/src/main/jniLibs/` (`scripts/build-android.sh`),
   `ios/DuressFFI.xcframework`, `ios/Sources/Duress/duress_ffi.swift` (`scripts/build-ios.sh`).
 - Contribution rules for AI assistants: `CLAUDE.md`.
+
+### Run the Daytona Linux pilot
+
+The `Daytona Linux pilot` workflow is manual and runs the two Rust test commands
+on one disposable sandbox in the EU region. Configure the GitHub environment
+`daytona-ci` to allow deployments from `main` only. Store a dedicated Daytona API
+key with sandbox management access as the environment secret `DAYTONA_API_KEY`.
+Use the Daytona v0 dashboard and API. Run the workflow from the Actions tab
+after its definition is on `main`.
+
+Each run requests 4 vCPU, 8 GiB RAM and 10 GiB of ephemeral disk. The command
+has a 15-minute timeout. A server-side 20-minute lifetime starts at creation,
+including when the GitHub job is cancelled. Successful creation is followed
+by explicit deletion on completion or test failure. GitHub serializes runs.
+There are no persistent volumes, GPU resources, or Mac reservations. At
+$0.0504 per vCPU-hour, $0.0162 per GiB-hour and $0.000108 per billed GiB-hour,
+20 minutes of the sandbox itself is approximately $0.11. Check the current
+organization rates and use an organization spending limit if you need a
+dollar-denominated cap across runs. Repeated dispatches each have their own budget.
