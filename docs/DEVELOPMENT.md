@@ -181,7 +181,7 @@ file, the FFI layer 95 %, the build-time Dart generator 74 %). Notable changes g
 | `crates/duress-core/tests/bip85.rs` | Official BIP-85 test vectors, Coldcard indexes | 4 |
 | `crates/duress-ffi/tests/ffi.rs` | The FFI layer from Rust: every exported method, argument conversion (profile ids above one byte are unknown, not truncated; a device secret must be 32 bytes) and the mapping of every core and storage error; separate `withStorage` vaults on one storage count every attempt (fails without the process-wide lock) | 11 |
 | `tests/python/test_doctor.py` | Version boundaries, startup diagnostics, optional platforms, JSON and troubleshooting hints | 5 |
-| `tests/ci-android-retry.sh` | Emulator disconnects, timeouts and mixed failure logs without a device | 9 cases |
+| `tests/ci-android-retry.sh` | Emulator disconnects, timeouts and mixed failure logs without a device | 14 cases |
 | `tests/python/test_release_assets.py` | Pack synthetic platform outputs, check version and file mismatches, repacking, checksums and size warnings | 9 |
 | `tests/python/test_release_notes.py` | Tag selection, dry-run notes, Markdown links and rejection of missing, empty or duplicate changelog sections | 4 |
 | `tests/python/test_bindings.py` | Python bindings | 9 |
@@ -284,10 +284,18 @@ simulator; Flutter pinned to 3.50.1) and `fuzz.yml`. See [Changes to main](#chan
 (`macos-15-intel`): GitHub often has no macOS arm64 runner free, and a job that never starts fails the whole
 workflow, even with `continue-on-error`. The same checks on Apple Silicon run separately and optionally
 (`ios-arm64.yml`, on pushes and daily). Intel runners are supported by GitHub until August 2027. The Intel job
-runs only the Swift tests: Flutter is dropping Intel Macs and the demo took ~30 minutes there. The iOS demo end to
-end and its native tests (`RunnerTests`) run on Apple Silicon daily and on manual runs (`gh workflow run ios-arm64.yml`, e.g. before a release); the
-Android demo runs on every push. Flutter sometimes loses the app's VM service on CI machines, so the iOS demo
+runs the Swift tests and host interoperability checks. Flutter is dropping Intel Macs and the demo took
+~30 minutes there. The iOS demo and its native tests (`RunnerTests`) run on Apple Silicon daily
+and on manual runs (`gh workflow run ios-arm64.yml`, e.g. before a release).
+The Android demo runs on every code push. Flutter sometimes loses the app's VM service on CI machines, so the iOS demo
 (`ios.yml`) gets one retry with a 15-minute limit per attempt. For Android, see [Check Android retries](#check-android-retries).
+
+The iOS job selects a simulator and lets Xcode boot it on demand. Swift tests use the staged
+XCFramework in `ios/` while the host exchange builds separate bindings in parallel. Both checks
+must pass. The job logs each duration and Xcode's build timing summary. The Rust cache includes
+dependencies for the Dart generator used by the four-language exchange. The first run with a new
+cache key builds those dependencies. Compare subsequent runs on the same runner architecture.
+Android enables the Gradle build cache for both the library and the Flutter demo.
 
 ### Run the build and tests
 
@@ -428,9 +436,19 @@ The test loads the same `should_retry` function used by [Android CI](../scripts/
 | Test failure marker, even with a disconnect or timeout | Stop immediately. Inspect the first test failure. |
 | Recognized adb or VM service connection loss, or exit 124 or 137 | Retry if attempts remain. |
 | `Failed to load` a Dart file with `registerService: (-32000) Service connection disposed` | Treat as a load failure eligible for retry. |
+| `VmServiceDisappearedException` or VM connection timeout while loading a Dart test file | Retry if attempts remain. |
 | Only `Service connection disposed`, a compilation error or another unrecognized failure | Stop and inspect the log. |
 
-The runner builds the debug APK once. It allows up to three test attempts of ten minutes each.
+The Android CI entry point [android_ci.dart](../demo/flutter/integration_test/android_ci.dart)
+runs both scenarios in one app process. Each test resets the demo before setup. The job starts
+adb before the emulator. Both tests share one APK installation and one Dart Development Service
+connection. Flutter 3.50.1 uses this service for the integration test event stream.
+The entry point has no `_test.dart` suffix, so directory discovery still runs each standalone test
+once. Register new Android scenarios in the entry point as well.
+
+After `flutter pub get`, the runner builds the debug APK once while checking emulator stability.
+A failed build stops the job before the first test. The runner allows up to three test attempts
+of ten minutes each.
 Before retrying it restarts adb and checks for ten consecutive successful device, boot and package
 manager probes two seconds apart. A failed recovery emits a warning. The next attempt can still run.
 `demo/flutter/device.log` contains only the last attempt. Earlier attempts appear in the job output.

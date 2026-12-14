@@ -20,6 +20,8 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # Host binding generators do not need debug symbols. Device libraries use release.
+  CARGO_PROFILE_DEV_DEBUG: "0"
   FLUTTER_VERSION: "3.50.1" # keep in sync with docs/DEVELOPMENT.md "Development environment"
   # Binds the demo's device report lines to this run (duress_check.py --run-id).
   DURESS_CHECK_RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
@@ -38,6 +40,9 @@ jobs:
           toolchain: "1.100.1" # pinned: bump by hand together with the other workflows (DEVELOPMENT.md)
           targets: aarch64-apple-ios, aarch64-apple-ios-sim, x86_64-apple-ios
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Older caches predate the Dart generator used by interop-v1.sh.
+          key: interop-v1
       - run: scripts/build-ios.sh
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -50,8 +55,6 @@ jobs:
         with:
           sdk: stable
       - run: tools/duress doctor --platform ios --platform dart
-      - name: Exchange v1 files between Rust, Kotlin, Swift and Dart
-        run: scripts/interop-v1.sh
       - name: Pick a simulator
         run: |
           UDID=$(xcrun simctl list devices available -j | python3 -c '
@@ -60,9 +63,25 @@ jobs:
           print(next(d["udid"] for runtime, ds in sorted(devices.items(), reverse=True) if "iOS" in runtime
                      for d in ds if d["name"].startswith("iPhone")))')
           echo "SIMULATOR=$UDID" >> "$GITHUB_ENV"
-      - name: Swift tests
-        working-directory: ios
-        run: xcodebuild test -scheme Duress -destination "id=$SIMULATOR" -derivedDataPath DerivedData
+      - name: Swift tests and v1 interoperability
+        shell: bash
+        run: |
+          # Xcode uses the staged XCFramework and Swift sources in ios/. The host
+          # exchange generates separate bindings and uses target/debug instead.
+          (
+            rc=0
+            scripts/interop-v1.sh || rc=$?
+            echo "Host interoperability finished in ${SECONDS}s (exit $rc)"
+            exit "$rc"
+          ) &
+          exchange=$!
+          swift_rc=0
+          (cd ios && xcodebuild test -scheme Duress -destination "id=$SIMULATOR" \
+            -derivedDataPath DerivedData -showBuildTimingSummary) || swift_rc=$?
+          echo "Swift tests finished in ${SECONDS}s (exit $swift_rc)"
+          exchange_rc=0
+          wait "$exchange" || exchange_rc=$?
+          (( swift_rc == 0 && exchange_rc == 0 ))
       # The Flutter SDK from its release tag. subosito/flutter-action is not used: it calls actions/cache by tag, and
       # the repository requires every action, nested ones included, to be pinned to a full commit SHA.
       - name: Cache the Flutter SDK

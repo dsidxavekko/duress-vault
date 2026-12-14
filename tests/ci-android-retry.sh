@@ -29,3 +29,11 @@ check fail 1 "Expected: true
 Actual: false
 Lost connection to device"
 check fail 124 "EXCEPTION CAUGHT BY FLUTTER TEST FRAMEWORK"
+
+load='Failed to load "/demo/flutter/integration_test/android_ci.dart":'
+check retry 1 "$load Instance of 'VmServiceDisappearedException'"
+check retry 1 "$load TimeoutException: Connecting to the VM Service timed out."
+check fail 1 "VmServiceDisappearedException"
+check fail 1 "Connecting to the VM Service timed out."
+check fail 1 "TestFailure
+$load Instance of 'VmServiceDisappearedException'"
