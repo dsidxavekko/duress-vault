@@ -510,8 +510,12 @@ scripts/release-gate.sh HEAD ci.yml mobile.yml fuzz.yml
 3. Check the three workflow results for the intended commit. The gate can look back up to 50
    first-parent commits for successful runs if only documentation changed. A code change needs
    its own successful run. A pending mobile job has no final verdict.
-4. Only when publishing an approved release, create an annotated tag on the verified commit and
-   push that tag. The [Release workflow](../.github/workflows/release.yml) validates the version,
+4. Only when publishing an approved release, create a signed annotated tag on the verified commit
+   (`git tag -s`, an SSH key listed in [`.github/allowed_signers`](../.github/allowed_signers) and
+   added to GitHub as a signing key) and push that tag. The release workflow refuses a tag that
+   `git verify-tag` does not accept. Check it first with
+   `git -c gpg.ssh.allowedSignersFile=.github/allowed_signers verify-tag "$TAG"`.
+   The [Release workflow](../.github/workflows/release.yml) validates the version,
    builds packages and runs consumers before publication. Review the release job summaries and
    approve the release environment for signing and publication.
 5. Check the published notes, three archives, checksum list and provenance bundle against the
