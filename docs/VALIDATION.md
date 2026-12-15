@@ -2,7 +2,7 @@
 
 Use the tools and guides from the same revision. For all commands below, use a checkout
 that includes [PR #42](https://github.com/dsidxavekko/duress-vault/pull/42).
-The new checks and Swift example landed after the alpha.8 packages. **The vault format stays at v1.**
+The checks and Swift example are first released in alpha.9. **The vault format stays at v1.**
 The example data is synthetic. The library is a pre-release awaiting an independent audit. Do not use real funds.
 
 | What are you checking? | Start here | Evidence to keep |

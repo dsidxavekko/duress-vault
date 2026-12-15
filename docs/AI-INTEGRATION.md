@@ -166,7 +166,7 @@ record the affected feature as out of scope for this build.
 
 Choose a reviewed version and record the tag, artifact and revision of the tools. Follow
 [installation and provenance checks](GETTING-STARTED.md#3-install). The tools on the main
-branch can be newer than a release. The alpha.8 release predates several checks described here.
+branch can be newer than a release. Releases before alpha.9 predate several checks described here.
 
 | Target | Integration in the app | First check |
 | --- | --- | --- |
