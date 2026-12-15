@@ -179,7 +179,7 @@ file, the FFI layer 95 %, the build-time Dart generator 74 %). Notable changes g
 | `crates/duress-core/src/format.rs`, `src/vault.rs` | Slot and header parsing on random and corrupted data; only canonical slots decode (zero padding, no duplicate indices); a planted header above the KDF bounds is `Corrupt` before any Argon2id work and `create` refuses one | 9 |
 | `crates/duress-core/tests/vectors.rs` | Test vectors; with `insecure-test-rng`, byte-for-byte regeneration, a malformed panic slot wipes in the one final write, a damaged panic slot blocks only a decoy's PIN change | 1–5 |
 | `crates/duress-core/tests/bip85.rs` | Official BIP-85 test vectors, Coldcard indexes | 4 |
-| `crates/duress-ffi/tests/ffi.rs` | The FFI layer from Rust: every exported method, argument conversion (profile ids above one byte are unknown, not truncated; a device secret must be 32 bytes) and the mapping of every core and storage error; separate `withStorage` vaults on one storage count every attempt (fails without the process-wide lock) | 11 |
+| `crates/duress-ffi/tests/ffi.rs` | The FFI layer from Rust: every exported method, argument conversion (profile ids above one byte are unknown, not truncated; a device secret must be 32 bytes) and the mapping of every core and storage error; separate `withStorage` vaults on one storage count every attempt (fails without the process-wide lock); two processes on one foreign storage with a lock file count every attempt (fails without the lock file) and a symlinked lock file is refused | 13 |
 | `tests/python/test_doctor.py` | Version boundaries, startup diagnostics, optional platforms, JSON and troubleshooting hints | 5 |
 | `tests/ci-android-retry.sh` | Emulator disconnects, timeouts and mixed failure logs without a device | 14 cases |
 | `tests/python/test_release_assets.py` | Pack synthetic platform outputs, check version and file mismatches, repacking, checksums and size warnings | 9 |
@@ -706,9 +706,9 @@ was skipped on that phone.
   available); the iOS variant without a Secure Enclave (Keychain) was not tested on a device.
 - Byte arrays the app receives from the bindings are its own copies and are not zeroised by the library (the Rust
   side zeroes its own copies); INTEGRATION.md §2 shows how apps wipe them.
-- Cross-process locking covers `FileStorage` only (lock file `<name>.lock`). `MemoryStorage` and storage provided
-  by the app (`VaultStorage` in the bindings) are serialised within the process; across processes the app must
-  serialise writers itself.
+- Cross-process locking covers `FileStorage` (lock file `<name>.lock`) and storage provided by the app through
+  `Vault.withStorageAndLockFile` (a lock file the app names). `MemoryStorage` and plain `Vault.withStorage` are
+  serialised within the process only.
 - Without a device secret the library cannot authenticate slot kinds against someone who can replace the file and
   knows one PIN (SPEC §9). Wallets should always pass a device secret.
 - The iOS device-secret recipe has been tested on the simulator only. Record the destination and actual

@@ -681,9 +681,10 @@ final i = VaultConfig(deviceSecret: s, allowWithoutDeviceSecret: false);
 val a = VaultConfig(deviceSecret = s, minUnlockMs = 0uL)
 val b = KdfConfig(mCostKib = 131072u, tCost = 2u, pCost = 1u)
 val c = Vault.withStorage(MyStorage(), VaultConfig(deviceSecret = s, minUnlockMs = 750uL))
+val d = Vault.withStorageAndLockFile(MyStorage(), lockPath, VaultConfig(deviceSecret = s, minUnlockMs = 750uL))
 """)
-        self.assertEqual(sorted(kt), [("app-storage", "warning", 3), ("unlock-padding", "error", 1),
-                                      ("weak-kdf", "warning", 2)])
+        self.assertEqual(sorted(kt), [("app-storage", "warning", 3), ("app-storage", "warning", 4),
+                                      ("unlock-padding", "error", 1), ("weak-kdf", "warning", 2)])
         sw = self.findings("ios/Runner/Cfg.swift", """\
 let a = VaultConfig(deviceSecret: s, minUnlockMs: 100)
 let b = KdfConfig(mCostKib: 1024, tCost: 3, pCost: 1)

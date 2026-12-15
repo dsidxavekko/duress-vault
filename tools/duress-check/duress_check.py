@@ -105,7 +105,8 @@ RULES = {
         "Vault.withStorage leaves part of the guarantees to your storage: store must replace the bytes atomically, the "
         "storage must never go back to an older copy (a restored copy brings back the attempt counter and, after a "
         "panic, the real profile), and only one process may open it (the library serialises within the process "
-        "only). Prefer Vault.withFile, which does all of this.",
+        "only) unless every process names the same lock file (Vault.withStorageAndLockFile). Prefer Vault.withFile, "
+        "which does all of this.",
         "§2",
     ),
     "pin-keyboard": (
@@ -597,7 +598,7 @@ class Scanner:
                 if weak:
                     self.add_at("weak-kdf", src, start, f"KdfConfig(…) below the defaults: {', '.join(weak)}")
                 continue
-            if name in ("withStorage", "with_storage") and (not qual or qual.endswith("Vault.")):
+            if name in ("withStorage", "with_storage", "withStorageAndLockFile", "with_storage_and_lock_file") and (not qual or qual.endswith("Vault.")):
                 self.add_at("app-storage", src, start, f"{full}(…) keeps the vault in storage the app implements")
                 continue
             if name in self.TEXT_FIELDS and src.lang == "dart":

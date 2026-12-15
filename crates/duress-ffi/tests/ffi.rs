@@ -281,3 +281,80 @@ fn with_storage_vaults_count_every_attempt() {
     let v = Vault::with_storage(st, cfg()).unwrap();
     assert!(matches!(secret(&v, b"482915"), Err(DuressError::InvalidPin)), "the last wrong PIN must auto-wipe");
 }
+
+/// The app's own storage in a plain file that two processes reach, written by replacing the file (atomic, as the
+/// `VaultStorage` contract asks) but without any locking of its own.
+struct SharedFile(std::path::PathBuf);
+
+impl VaultStorage for SharedFile {
+    fn load(&self) -> Result<Option<Vec<u8>>, StorageError> {
+        match std::fs::read(&self.0) {
+            Ok(b) => Ok(Some(b)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(StorageError::Failed { msg: e.to_string() }),
+        }
+    }
+
+    fn store(&self, bytes: Vec<u8>) -> Result<(), StorageError> {
+        let tmp = self.0.with_extension(format!("tmp{}", std::process::id()));
+        std::fs::write(&tmp, bytes)
+            .and_then(|()| std::fs::rename(&tmp, &self.0))
+            .map_err(|e| StorageError::Failed { msg: e.to_string() })
+    }
+}
+
+const PROCESS_ATTEMPTS: usize = 20;
+
+fn shared_vault(dir: &std::path::Path) -> Arc<Vault> {
+    let storage = Arc::new(SharedFile(dir.join("c7")));
+    let lock = dir.join("c7.lock").to_string_lossy().into_owned();
+    Vault::with_storage_and_lock_file(storage, lock, cfg()).unwrap()
+}
+
+fn wrong_pins(v: &Vault, tag: u32) {
+    for i in 0..PROCESS_ATTEMPTS {
+        let pin = format!("9{tag}{i:04}").into_bytes();
+        assert!(matches!(v.unlock(pin), Err(DuressError::InvalidPin)));
+    }
+}
+
+/// Two processes on one foreign storage with a shared lock file count every failed attempt, so auto-wipe fires
+/// exactly on time. Without the lock file (plain `with_storage`) they interleave read–change–write and lose
+/// counted attempts.
+#[test]
+fn with_storage_and_lock_file_counts_attempts_across_processes() {
+    use std::process::{Command, Stdio};
+    if let Ok(dir) = std::env::var("DURESS_FFI_LOCK_CHILD") {
+        wrong_pins(&shared_vault(std::path::Path::new(&dir)), 1);
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let create = CreateConfig { max_attempts: (2 * PROCESS_ATTEMPTS) as u32, ..FAST() };
+    shared_vault(dir.path()).create(create, b"482915".to_vec(), prof("real")).unwrap();
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["with_storage_and_lock_file_counts_attempts_across_processes", "--exact", "--test-threads=1"])
+        .env("DURESS_FFI_LOCK_CHILD", dir.path())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    wrong_pins(&shared_vault(dir.path()), 2);
+    assert!(child.wait().unwrap().success());
+    let v = shared_vault(dir.path());
+    assert!(matches!(secret(&v, b"482915"), Err(DuressError::InvalidPin)), "the last wrong PIN must auto-wipe");
+}
+
+/// The lock file holds no data, and a symlink in its place is refused rather than followed.
+#[test]
+fn lock_file_is_empty_and_never_a_symlink() {
+    let dir = tempfile::tempdir().unwrap();
+    shared_vault(dir.path()).create(FAST(), b"482915".to_vec(), prof("real")).unwrap();
+    assert_eq!(std::fs::metadata(dir.path().join("c7.lock")).unwrap().len(), 0);
+    #[cfg(unix)]
+    {
+        let other = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(dir.path().join("elsewhere"), other.path().join("c7.lock")).unwrap();
+        std::fs::copy(dir.path().join("c7"), other.path().join("c7")).unwrap();
+        assert!(matches!(shared_vault(other.path()).unlock(b"482915".to_vec()), Err(DuressError::Io { .. })));
+        assert!(!dir.path().join("elsewhere").exists());
+    }
+}
