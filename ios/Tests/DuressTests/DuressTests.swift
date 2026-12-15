@@ -162,4 +162,36 @@ final class DuressTests: XCTestCase {
     func testBip85() throws {
         XCTAssertEqual(try coldcardDecoyIndex(words: 24, n: 1), 1001)
     }
+
+    /// The bytes stay in the app's storage; the named lock file holds no data and is held by every operation, so
+    /// another holder of it (an app extension, a second process) blocks the vault until it lets go.
+    func testStorageWithLockFile() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let lock = dir.appendingPathComponent("c7.lock").path
+        let storage = MemStorage()
+        let v = try Vault.withStorageAndLockFile(storage: storage, lockPath: lock, config: noDelay)
+        _ = try v.create(config: fast, primaryPin: b("482915"), profile: prof("real"))
+        XCTAssertEqual(UInt64(storage.data!.count), vaultFileLen())
+        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: lock)[.size] as? UInt64, 0)
+        XCTAssertEqual(String(decoding: try v.unlock(pin: b("482915")).profile().secret, as: UTF8.self), "real")
+
+        let fd = open(lock, O_RDONLY)
+        XCTAssertGreaterThanOrEqual(fd, 0)
+        defer { close(fd) }
+        XCTAssertEqual(flock(fd, LOCK_EX), 0)
+        let done = DispatchSemaphore(value: 0)
+        let wrong = b("999999")
+        DispatchQueue.global().async {
+            do {
+                _ = try v.unlock(pin: wrong)
+                XCTFail("a wrong PIN opened the vault")
+            } catch {}
+            done.signal()
+        }
+        XCTAssertEqual(done.wait(timeout: .now() + 0.4), .timedOut, "unlock ran while the lock file was held")
+        XCTAssertEqual(flock(fd, LOCK_UN), 0)
+        XCTAssertEqual(done.wait(timeout: .now() + 10), .success)
+    }
 }
