@@ -25,6 +25,8 @@ python3 tools/duress-check/duress_check.py path/to/wallet
 | Option | Meaning |
 | --- | --- |
 | `--json` | Machine-readable report (`result`, `findings` with `rule`, `severity`, `path`, `line`, `fix`, `doc`) |
+| `--format markdown` | Tables for a PR or GitHub Actions summary. Outputs fixed labels and counts only. Also accepts `--format text` or `--format json`. Choose one output option. |
+| `--summary` | Group findings by rule and show device verdicts without paths, snippets or device messages. Exit codes stay the same. Incompatible with `--json`. Errors on stderr may still include paths. |
 | `--strict` | Warnings fail the check too |
 | `--ignore RULE` | Skip a rule (repeatable) |
 | `--exclude GLOB` | Skip paths relative to the root, e.g. `--exclude 'packages/legacy/*'` (repeatable) |

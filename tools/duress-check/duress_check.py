@@ -9,7 +9,7 @@ React Native JS/TS) and prints a pass/fail report. Rules follow docs/INTEGRATION
 It is a heuristic scan: a finding can be a false positive (silence it with a `duress-check: ignore[rule]` comment
 on the line or the line above, or `--ignore rule`), and a pass does not prove the integration is safe.
 
-Usage: python3 duress_check.py [path] [--json] [--strict] [--ignore RULE] [--exclude GLOB] [--include-tests]
+Usage: python3 duress_check.py [path] [--json | --summary | --format markdown] [--strict] [--ignore RULE] [--exclude GLOB] [--include-tests]
                                [--all] [--device-report FILE]
 With --device-report (the saved output of the app's integration tests) it also reads the reports of the two device
 parts of the checker, the PIN scenario and the app-level timing check, and gives one verdict over all three; --all
@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import bisect
+from collections import Counter
 import fnmatch
 import json
 import math
@@ -1328,10 +1329,44 @@ def report_text(sc: Scanner, findings: list[Finding], failed: bool, out, combine
               "check on a device, and join all three with --all --device-report.", file=out)
 
 
+def report_summary(files: int, findings: list[Finding], parts: list[Part], failed: bool, strict: bool) -> None:
+    # Use only fixed labels and counts. Device messages and source paths can include app data.
+    print(f"{'FAIL' if failed else 'PASS'} | {files} files | {parts[0].summary}")
+    counts = Counter((f.severity, f.rule) for f in findings)
+    for (severity, rule), count in sorted(counts.items()):
+        print(f"  {severity.upper()} {rule} x{count} — {RULES[rule][1]}")
+    for part in parts[1:]:
+        result = "fail" if strict and part.warnings else part.result
+        label = "NOT RUN" if result == "missing" else result.upper()
+        print(f"  {PARTS[part.check]} {label} ({len(part.warnings or [])} warnings)")
+
+
+def report_markdown(files: int, findings: list[Finding], parts: list[Part], failed: bool, strict: bool) -> None:
+    # Keep all app-controlled strings out of pull request Markdown, including device labels.
+    print(f"## duress-check — {'FAIL' if failed else 'PASS'}\n")
+    print(f"{files} files scanned · {parts[0].summary} · strict mode {'on' if strict else 'off'}\n")
+    print("| Check | Result | Warnings |\n| --- | --- | ---: |")
+    for part in parts:
+        result = "fail" if strict and part.warnings else part.result
+        label = "NOT RUN" if result == "missing" else result.upper()
+        warnings = (sum(f.severity == "warning" for f in findings)
+                    if part.check == "static-scan" else len(part.warnings or []))
+        print(f"| {PARTS[part.check]} | {label} | {warnings} |")
+    if len(parts) == 1:
+        print("\nStatic scan only. Device checks were not requested.")
+    if findings:
+        print("\n| Rule | Severity | Count |\n| --- | --- | ---: |")
+        for (severity, rule), count in sorted(Counter((f.severity, f.rule) for f in findings).items()):
+            print(f"| `{rule}` | {severity} | {count} |")
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="duress-check", description=__doc__.split("\n\n")[0])
     ap.add_argument("path", nargs="?", default=".", help="root of the app's source tree (default: .)")
-    ap.add_argument("--json", action="store_true", help="print the report as JSON")
+    output = ap.add_mutually_exclusive_group()
+    output.add_argument("--json", action="store_true", help="print the report as JSON")
+    output.add_argument("--summary", action="store_true", help="group findings by rule and omit paths and snippets")
+    output.add_argument("--format", choices=("markdown", "text", "json"), help="select the report format")
     ap.add_argument("--strict", action="store_true", help="fail on warnings too")
     ap.add_argument("--ignore", action="append", default=[], metavar="RULE", help="skip a rule (repeatable)")
     ap.add_argument("--exclude", action="append", default=[], metavar="GLOB",
@@ -1375,7 +1410,11 @@ def main(argv: list[str] | None = None) -> int:
     static = Part("static-scan", "fail" if static_failed else "pass",
                   f"{errors} error(s), {len(findings) - errors} warning(s)")
     parts, failed = combine(static, device, a.all, a.strict, a.run_id) if combined else ([static], static_failed)
-    if a.json:
+    if a.summary:
+        report_summary(sc.files_scanned, findings, parts, failed, a.strict)
+    elif a.format == "markdown":
+        report_markdown(sc.files_scanned, findings, parts, failed, a.strict)
+    elif a.json or a.format == "json":
         out = {
             "tool": "duress-check", "version": VERSION, "root": sc.root, "result": "fail" if failed else "pass",
             "files_scanned": sc.files_scanned,

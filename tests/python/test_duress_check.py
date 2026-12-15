@@ -707,6 +707,28 @@ class Cli(unittest.TestCase):
                 code = dc.main([d, *args])
             return code, out.getvalue()
 
+    def test_markdown_excludes_untrusted_source(self):
+        app = good_app()
+        app["lib/private.dart"] = "void f() { prefs.setBool('decoy', true); } // @everyone"
+        code, out = self.run_cli(app, "--format", "markdown")
+        self.assertEqual(code, 1)
+        self.assertIn("## duress-check — FAIL", out)
+        self.assertIn("| `storage-key` | error | 1 |", out)
+        self.assertIn("Static scan only", out)
+        self.assertNotIn("private.dart", out)
+        self.assertNotIn("@everyone", out)
+
+    def test_summary_groups_without_source(self):
+        app = good_app()
+        for name in ("private_one", "private_two"):
+            app[f"lib/{name}.dart"] = "void f() { prefs.setBool('decoy', true); }\n"
+        code, out = self.run_cli(app, "--summary")
+        self.assertEqual(code, 1)
+        self.assertIn("ERROR storage-key x2", out)
+        self.assertNotIn("private_", out)
+        self.assertNotIn("prefs", out)
+        self.assertEqual(self.run_cli(good_app(), "--summary")[0], 0)
+
     def test_exit_codes(self):
         code, out = self.run_cli(good_app())
         self.assertEqual(code, 0)
@@ -783,6 +805,24 @@ class DeviceReports(unittest.TestCase):
         code, out = self.run_all(*lines, args=kw.pop("args", ("--all",)) + ("--json",), **kw)
         r = json.loads(out)
         return code, r["result"], {(p["check"], p["result"]) for p in r["parts"]}, r
+
+    def test_markdown_combined(self):
+        args = ("--all", "--format", "markdown")
+        code, out = self.run_all(scenario_line(), args=args)
+        self.assertEqual(code, 1)
+        self.assertIn("| unlock timing | NOT RUN |", out)
+        self.assertNotIn("device.log", out)
+        code, out = self.run_all(scenario_line(), timing_line(), args=args)
+        self.assertEqual(code, 0)
+        self.assertIn("| PIN scenario | PASS |", out)
+
+    def test_summary_marks_missing_without_log_path(self):
+        code, out = self.run_all(scenario_line(), args=("--all", "--summary"))
+        self.assertEqual(code, 1)
+        self.assertIn("PIN scenario PASS", out)
+        self.assertIn("unlock timing NOT RUN", out)
+        self.assertNotIn("device.log", out)
+        self.assertNotIn("android", out)
 
     def test_all_three_pass(self):
         code, out = self.run_all(scenario_line(), timing_line())
