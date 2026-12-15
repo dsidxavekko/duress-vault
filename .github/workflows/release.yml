@@ -6,12 +6,13 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch: # package and run consumers only, never sign or publish
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: false
 
 env:
@@ -25,8 +26,10 @@ jobs:
   # only when a lockfile changes and weekly, so most commits have no run of it); instead the osv job below scans the
   # tagged commit itself, so an advisory published since the last weekly run stops the release.
   gate:
-    name: CI passed on this commit
+    name: Prepare version and check release prerequisites
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     permissions:
       actions: read
       contents: read
@@ -35,11 +38,23 @@ jobs:
         with:
           fetch-depth: 100
           persist-credentials: false
-      - env:
+      - if: github.event_name == 'push'
+        env:
           GH_TOKEN: ${{ github.token }}
         run: scripts/release-gate.sh "$GITHUB_SHA" ci.yml mobile.yml fuzz.yml
-      - name: Render release notes from the tagged changelog
-        run: python3 -I scripts/release_notes.py "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY" > notes.md
+      - name: Check version and render release notes
+        id: version
+        run: |
+          crate=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            version="$crate-dry-run"
+            python3 -I scripts/release_notes.py "v$version" "$GITHUB_REPOSITORY" --preview "$GITHUB_SHA" > notes.md
+          else
+            version="${GITHUB_REF_NAME#v}"
+            case "$version" in "$crate"|"$crate"-*) ;; *) echo "tag does not match version $crate" >&2; exit 1 ;; esac
+            python3 -I scripts/release_notes.py "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY" > notes.md
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-notes
@@ -68,11 +83,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Tag matches the crate version
-        run: |
-          crate=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
-          tag="${GITHUB_REF_NAME#v}"
-          case "$tag" in "$crate"|"$crate"-*) ;; *) echo "tag $GITHUB_REF_NAME does not match version $crate" >&2; exit 1 ;; esac
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: "1.100.1" # pinned: bump by hand together with the other workflows (DEVELOPMENT.md)
@@ -87,6 +97,8 @@ jobs:
       - name: Android library
         working-directory: android
         run: ./gradlew :duress:assembleRelease
+      - name: Build a fresh APK with the release AAR
+        run: scripts/test-package.sh android android/duress/build/outputs/aar/duress-release.aar
       - run: PROFILE=release LANGUAGES=dart scripts/gen-bindings.sh
       - name: Stage
         run: |
@@ -135,7 +147,7 @@ jobs:
   # and it runs no repository code (no checkout).
   package:
     name: Pack release files
-    needs: [android, apple]
+    needs: [gate, android, apple]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -146,16 +158,55 @@ jobs:
           pattern: staged-*
           path: staged
           merge-multiple: true
-      - run: scripts/package-release.sh "${GITHUB_REF_NAME#v}" staged dist
+      - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1.8.2
+        with:
+          sdk: stable
+      - name: Verify packages and run a Dart consumer on Linux
+        env:
+          VERSION: ${{ needs.gate.outputs.version }}
+        run: |
+          scripts/package-release.sh "$VERSION" staged dist
+          scripts/test-package.sh dart "dist/duress-dart-$VERSION.zip"
+          python3 -I scripts/release_sizes.py dist --baseline tests/compat/sizes-alpha.8.json >> "$GITHUB_STEP_SUMMARY"
+          python3 -I scripts/release_sizes.py dist > sizes.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-sizes
+          path: sizes.json
+          if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-dist
           path: dist
           if-no-files-found: error
 
+  apple-consumers:
+    name: Install Swift and Dart packages on macOS
+    needs: [gate, package]
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-dist
+          path: dist
+      - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1.8.2
+        with:
+          sdk: stable
+      - env:
+          VERSION: ${{ needs.gate.outputs.version }}
+        run: |
+          python3 -I scripts/verify_release.py "$VERSION" dist
+          scripts/test-package.sh ios "dist/duress-ios-$VERSION.zip"
+          scripts/test-package.sh dart "dist/duress-dart-$VERSION.zip"
+
   publish:
     name: Publish pre-release
-    needs: package
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [package, apple-consumers]
     # The "release" environment admits only v* tags and waits for the maintainer to approve the deployment, so a
     # pushed tag alone cannot publish a release.
     environment: release
