@@ -38,6 +38,15 @@ jobs:
         with:
           fetch-depth: 100
           persist-credentials: false
+      # Only a tag signed by a maintainer's key in .github/allowed_signers (SSH signatures) is released. Checkout
+      # stores a tag push as a lightweight tag, so fetch the annotated tag object itself before verifying it.
+      - name: Verify the tag signature
+        if: github.event_name == 'push'
+        run: |
+          git fetch --no-tags --force origin "+refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
+          test "$(git cat-file -t "refs/tags/$GITHUB_REF_NAME")" = tag || { echo "not an annotated tag" >&2; exit 1; }
+          git -c gpg.ssh.allowedSignersFile=.github/allowed_signers verify-tag "$GITHUB_REF_NAME"
+          test "$(git rev-parse "refs/tags/$GITHUB_REF_NAME^{commit}")" = "$GITHUB_SHA"
       - if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
