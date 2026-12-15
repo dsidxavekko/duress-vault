@@ -2,6 +2,7 @@
 """Local development environment checks for duress-vault."""
 
 import argparse
+import json
 import os
 from pathlib import Path
 import re
@@ -17,23 +18,23 @@ def probe(*command):
         return ""
 
 
-def version_ok(output, minimum):
-    match = re.search(r"\b(\d+)(?:\.(\d+))?", output)
+def version_ok(output, prefix, minimum):
+    match = re.search(rf"^{re.escape(prefix)}[ \t]+(\d+)(?:\.(\d+))?\b", output, re.MULTILINE)
     return bool(match and (int(match[1]), int(match[2] or 0)) >= minimum)
 
 
 def checks(platforms):
     yield "Python >= 3.10", sys.version_info >= (3, 10)
-    yield "Rust >= 1.89", version_ok(probe("rustc", "--version"), (1, 89))
-    yield "Cargo >= 1.89", version_ok(probe("cargo", "--version"), (1, 89))
+    yield "Rust >= 1.89", version_ok(probe("rustc", "--version"), "rustc", (1, 89))
+    yield "Cargo >= 1.89", version_ok(probe("cargo", "--version"), "cargo", (1, 89))
     yield "Git", bool(probe("git", "--version"))
     if "dart" in platforms:
-        yield "Dart >= 3.10", version_ok(probe("dart", "--version"), (3, 10))
+        yield "Dart >= 3.10", version_ok(probe("dart", "--version"), "Dart SDK version:", (3, 10))
     targets = probe("rustup", "target", "list", "--installed").split() if platforms & {"android", "ios"} else []
     if "android" in platforms:
         home = os.environ.get("JAVA_HOME")
         java = str(Path(home) / "bin/javac") if home else "javac"
-        yield "JDK >= 21", version_ok(probe(java, "-version"), (21, 0))
+        yield "JDK >= 21", version_ok(probe(java, "-version"), "javac", (21, 0))
         sdk = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT")
         yield "Android SDK 36 (ANDROID_HOME)", bool(sdk and (Path(sdk) / "platforms/android-36/android.jar").is_file())
         ndk = os.environ.get("ANDROID_NDK_HOME")
@@ -50,16 +51,46 @@ def checks(platforms):
             yield f"Rust target {target}", target in targets
 
 
+def remedy(label):
+    if label.startswith("Rust target "):
+        return f"Run rustup target add {label.split()[-1]}."
+    if label.startswith("Apple SDK "):
+        return "Install the iOS platform in Xcode and select the full Xcode developer directory."
+    return {
+        "Python >= 3.10": "Run this command with Python 3.10 or newer.",
+        "Rust >= 1.89": "Install Rust 1.89 or newer with rustup.",
+        "Cargo >= 1.89": "Update the Rust toolchain and put its Cargo binary on PATH.",
+        "Git": "Install Git and add it to PATH.",
+        "Dart >= 3.10": "Install Dart 3.10 or newer and add its bin directory to PATH.",
+        "JDK >= 21": "Install JDK 21 or newer and set JAVA_HOME to its root.",
+        "Android SDK 36 (ANDROID_HOME)": "Install Android SDK Platform 36 and set ANDROID_HOME.",
+        "Android NDK": "Install the side-by-side NDK or set ANDROID_NDK_HOME to the NDK root.",
+        "cargo-ndk": "Run cargo install cargo-ndk --version 4.1.2 --locked.",
+        "Xcode": "Install Xcode on macOS and select it with xcode-select.",
+    }[label]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     doctor = parser.add_subparsers(required=True).add_parser("doctor", help="check the selected build prerequisites")
     doctor.add_argument("--platform", action="append", choices=("android", "ios", "dart", "all"), default=[],
                         help="also check a platform (repeatable), default is Rust core only")
-    platforms = set(parser.parse_args().platform)
-    results = list(checks({"android", "ios", "dart"} if "all" in platforms else platforms))
-    for label, valid in results:
-        print(f"{'PASS' if valid else 'FAIL'}  {label}")
-    return int(not all(valid for _, valid in results))
+    doctor.add_argument("--json", action="store_true", help="print results and troubleshooting hints as JSON")
+    args = parser.parse_args()
+    platforms = set(args.platform)
+    if "all" in platforms:
+        platforms = {"android", "ios", "dart"}
+    results = [{"name": label, "ok": ok, "hint": None if ok else remedy(label)}
+               for label, ok in checks(platforms)]
+    passed = all(row["ok"] for row in results)
+    if args.json:
+        print(json.dumps({"ok": passed, "checks": results}, indent=2))
+    else:
+        for row in results:
+            print(f"{'PASS' if row['ok'] else 'FAIL'}  {row['name']}")
+            if row["hint"]:
+                print(f"      {row['hint']}")
+    return int(not passed)
 
 
 if __name__ == "__main__":

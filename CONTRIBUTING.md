@@ -20,8 +20,10 @@ comes with tests, and the specification and guides change together with the code
    hand.
 3. Update the documentation the change affects: `docs/SPEC.md` for the format or the threat model, the guides for
    integration advice, `CHANGELOG.md` for anything users notice.
-4. Open a pull request and fill in the template. The required checks must pass; documentation-only changes skip
-   the builds.
+4. Open a pull request and fill in the template. The required checks must pass.
+   When a documentation-only PR touches `README.md` or `docs/GETTING-STARTED.md`, CI compiles
+   the [guide examples](docs/DEVELOPMENT.md#check-the-guide-examples). Keep code fences and
+   language labels intact. If you add or split an example, update its test inputs too.
 
 The maintainer reviews every pull request against the specification and the threat model, and merges with squash.
 Who decides what: [GOVERNANCE.md](GOVERNANCE.md).

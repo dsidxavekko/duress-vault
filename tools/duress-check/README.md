@@ -44,6 +44,28 @@ activity, not `debug`/`profile`), their backup-rule XML and layouts, `pubspec.ya
 and Xcode projects for iOS. Build output, `Pods`, `node_modules`, generated UniFFI bindings (`duress_ffi.*`) and
 `*.g.dart` files are skipped.
 
+## Choose the report format
+
+The output option controls presentation. `--strict`, `--all` and `--run-id` control the verdict.
+Use one of these commands from the repository root to compare the same scan.
+
+```bash
+python3 -I tools/duress-check/duress_check.py --strict --summary demo/flutter
+python3 -I tools/duress-check/duress_check.py --strict --format markdown demo/flutter > scan.md
+python3 -I tools/duress-check/duress_check.py --strict --json demo/flutter > scan.json
+```
+
+| Reader | Format | Included details |
+| --- | --- | --- |
+| Developer fixing a finding | Default text | File, line, snippet and remediation |
+| Terminal user checking a build | `--summary` | Overall verdict, file count, grouped rules and any device results |
+| Reviewers reading a PR | `--format markdown` | Result tables, strict mode and counts. A static-only report says so explicitly. |
+| Another tool | `--json` or `--format json` | Structured findings and, for combined runs, details of each part |
+
+Summary and Markdown omit app paths, snippets and free-form device messages from standard output.
+Errors on standard error can still contain paths. Keep JSON and raw logs private. Redirect only
+standard output to the report. Always check the process exit code, even when a report file exists.
+
 ## One report for all three parts
 
 The device parts print their result as one line each, `duress-check-report: {JSON}`
@@ -57,11 +79,25 @@ and give it to `duress-check`:
 debugPrint(report.toReportLine(device: Platform.operatingSystem));
 ```
 
+For the included demo, start in the repository root after [building the platform libraries](../../docs/DEVELOPMENT.md#how-to-run-everything).
+Set `DEVICE` to an ID from `flutter devices`. Run the following in Bash. The subshell keeps the
+working directory and shell options local. With `pipefail`, a failed Flutter run stops the script
+even when `tee` wrote a log successfully.
+
 ```bash
-RUN_ID=$(date +%s)-$RANDOM
-flutter test integration_test -d <device> --dart-define=DURESS_CHECK_RUN_ID=$RUN_ID 2>&1 | tee device.log
-python3 tools/duress-check/duress_check.py --all --run-id $RUN_ID --device-report device.log path/to/wallet
+(
+  set -euo pipefail
+  RUN_ID="$(date +%s)-$RANDOM"
+  (cd demo/flutter && flutter test integration_test -d "${DEVICE:?Set DEVICE first}" \
+    --dart-define="DURESS_CHECK_RUN_ID=$RUN_ID") 2>&1 | tee device.log
+  python3 -I tools/duress-check/duress_check.py --all --run-id "$RUN_ID" \
+    --device-report device.log demo/flutter
+)
 ```
+
+For a GitHub Actions step, append `--format markdown` to the checker command and redirect
+its output with `>> "$GITHUB_STEP_SUMMARY"`. Keep the test and checker exit statuses intact.
+A report marked `NOT RUN` means a part was missing. With `--all` this fails the check.
 
 ```text
 Integration checker: all parts
@@ -93,6 +129,29 @@ The verdict is the checker's own, not the line's `result`:
 
 A report line from a newer `package:duress` (another `format`), or one cut by the log, is a usage error (exit 2).
 The demo runs this in CI after its end-to-end tests on the Android emulator and the iOS simulator.
+
+### Interpret warnings and missing runs
+
+Read the process exit code first. A completed check returns `0` for a pass or `1` for a failed
+verdict. Exit `2` means the command or report could not be processed. Fix the invocation or
+collect a complete report before drawing conclusions about the app.
+
+For example, assume the static scan and PIN scenario pass, every timing outcome is present
+and every comparison passes. The timing report contains only 10 samples per outcome.
+
+| Options | Timing row | Overall result | Exit |
+| --- | --- | --- | ---: |
+| `--all` | PASS with a warning | PASS | 0 |
+| `--all --strict` | FAIL with the same warning | FAIL | 1 |
+
+Under `--strict`, the warning remains in `warnings`. A failed JSON part can therefore have no
+`failures` field. Check each `parts[].result` and the top-level `result`. Text, summary and
+Markdown use the same per-run verdict. A passing run on a second device cannot cancel the first.
+
+A missing report is different. If the combined check receives a PIN scenario but no timing
+report, timing appears as `NOT RUN` (`missing` in JSON). With `--all`, the overall check fails
+even if every supplied run passed. A static scan alone without `--all` or a device log has
+no device rows and provides no evidence about device behavior.
 
 ## Rules
 

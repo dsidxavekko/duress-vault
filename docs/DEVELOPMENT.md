@@ -12,15 +12,12 @@
 
 ## How it works (one paragraph)
 
-The default v1 file has a fixed size (16,637 bytes) and holds 4 slots of 4 KB. Empty slots are random bytes,
+The vault file always has the same size (16,637 bytes) and holds 4 slots of 4 KB. Empty slots are random bytes,
 indistinguishable from occupied ones. Every PIN attempt: write the attempt counter → one Argon2id → try all 4 slots
 → depending on what opened (real / decoy / panic), show the profile; panic wipes the real slot in the same write.
-The default minimum is 750 ms, and the file is fully re-encrypted on every write. The session does not tell
+Every attempt takes at least 750 ms, and the file is fully re-encrypted on every write. The session does not tell
 the application which profile is open; management is only possible through `open_admin` with the real PIN.
 Details: `docs/SPEC.md`.
-
-The [v2 preview](SPEC.md#experimental-v2-profile-pin-rotation) requires explicit migration.
-It adds 288 bytes of key envelopes. The measurements and Python reference reader below cover v1.
 
 ## Repository layout
 
@@ -146,9 +143,10 @@ Every change goes through a pull request: the repository ruleset "Protect main" 
 force-pushes and deleting the branch, and nobody can bypass it. It also requires a linear history (only squash
 merges are enabled) and these status checks: `CI result` (`ci.yml`) and CodeQL's `Analyze (rust)`,
 `Analyze (python)` and `Analyze (actions)`. A pull request needs no approving review while the project has one
-maintainer. On a documentation-only pull request the CI jobs are skipped by design (job `changes` in `ci.yml`, see
-[How to run everything](#how-to-run-everything)) and `CI result` still passes; a push of documentation only to
-`main` skips `ci.yml` entirely. Work on a branch, open the pull request with `gh pr create`, and merge it with
+maintainer. The `changes` job routes documentation-only pull requests that touch `README.md` or
+`docs/GETTING-STARTED.md` to [Documentation examples](#check-the-guide-examples). This job counts
+toward `CI result`. Other documentation-only pull requests skip the build jobs. Documentation-only
+pushes to `main` skip `ci.yml` entirely. Work on a branch, open the pull request with `gh pr create`, and merge it with
 `gh pr merge --squash` once the checks are green.
 
 Release tags (`v*`) are protected by the ruleset "Protect release tags": once pushed, a tag cannot be deleted or
@@ -169,10 +167,10 @@ file, the FFI layer 95 %, the build-time Dart generator 74 %). Notable changes g
 
 | Suite | What it checks | Count |
 | --- | --- | --- |
-| `crates/duress-core/tests/vault.rs` | Vault behaviour: PINs, panic, counter, tampering, timing, sizes; every outcome writes the file exactly twice (wrong PIN, auto-wipe, malformed slots and a broken panic decoy included); a decoy re-sealed as primary with a forged directory gets no management; a panic slot naming itself fails safe; damaged decoys are listed, unreadable and removable; `FileStorage` reads an oversized file only up to the v2 size plus one byte and never reuses or follows a planted `.tmp` or `.lock` (the forged-directory and file-storage tests fail without their fixes). Covers concurrent settings edits, slot reuse and I/O failures before and after replacement. Four v2 tests cover migration, rotation, slot reuse, device binding, attempt limits and failed writes. Five tests need `insecure-test-rng` | 44–49 |
+| `crates/duress-core/tests/vault.rs` | Vault behaviour: PINs, panic, counter, tampering, timing, sizes; every outcome writes the file exactly twice (wrong PIN, auto-wipe, malformed slots and a broken panic decoy included); a decoy re-sealed as primary with a forged directory gets no management; a panic slot naming itself fails safe; damaged decoys are listed, unreadable and removable; `FileStorage` reads an oversized file only up to the vault size and never reuses or follows a planted `.tmp` or `.lock` (the forged-directory and file-storage tests fail without their fixes). Covers concurrent settings edits, slot reuse and I/O failures before and after replacement. Five tests need `insecure-test-rng` | 40–45 |
 | `crates/duress-core/tests/attempt_counter.rs` | The attempt counter set directly in the file: a decoy or panic unlock returns only its own attempt; a saturated counter (2³²−1) is never lowered by a wrong, decoy or panic PIN; the primary PIN resets it (fails without the fix) | 3 |
 | `crates/duress-core/tests/timing.rs` | Unlock time does not reveal the outcome: timed unlocks per outcome on fresh vaults (60 with padding, 200 without), Welch's t between every pair below 4.5 with padding. Every outcome writes the file twice, so the control run without padding injects one extra write into wrong-PIN unlocks and must see that difference (the size of leak the test has to catch; with 60 samples the absolute t statistic once reached only 4.14 on a CI runner). The slowest 10 % of each pair is cropped first, as in dudect, so stalls on shared CI runners do not hide a constant leak (checked on synthetic data). Four measurements run separately in CI. The synthetic check runs by default | 5 |
-| `crates/duress-core/tests/storage_faults.rs` | Inject failed locks, denied reads, full storage and read-only writes during creation and settings edits | 2 |
+| `crates/duress-core/tests/storage_faults.rs` | Inject failed locks, denied reads, full storage and read-only writes during creation and settings edits. Retry in the same session and verify after reopening | 2 |
 | `crates/duress-core/tests/released_v1.rs` | Read a shared alpha.1–alpha.8 fixture, edit settings, reopen and check profile isolation and panic behavior | 1 |
 | `crates/duress-core/tests/recovery.rs` | A child process exits with the file lock held before either replacement or after both. Six cases cover primary and panic PINs, staged partial temporary files, counter recovery, decoy access and the point at which the primary PIN stops working. This models process exit only and does not simulate power loss. | 1 |
 | `crates/duress-core/tests/locking.rs` | Locking: two vaults on one file, on one `MemoryStorage` and on a custom storage with an `InProcessLock` count every attempt; another process is blocked by the file lock; the in-process lock is exclusive and released on drop, also on a panic; the lock file is neutral (the lock tests fail with the lock removed) | 6 |
@@ -182,8 +180,9 @@ file, the FFI layer 95 %, the build-time Dart generator 74 %). Notable changes g
 | `crates/duress-core/tests/vectors.rs` | Test vectors; with `insecure-test-rng`, byte-for-byte regeneration, a malformed panic slot wipes in the one final write, a damaged panic slot blocks only a decoy's PIN change | 1–5 |
 | `crates/duress-core/tests/bip85.rs` | Official BIP-85 test vectors, Coldcard indexes | 4 |
 | `crates/duress-ffi/tests/ffi.rs` | The FFI layer from Rust: every exported method, argument conversion (profile ids above one byte are unknown, not truncated; a device secret must be 32 bytes) and the mapping of every core and storage error; separate `withStorage` vaults on one storage count every attempt (fails without the process-wide lock) | 11 |
-| `tests/python/test_doctor.py` | SDK version boundaries and optional platform selection | 2 |
-| `tests/python/test_release_assets.py` | Pack synthetic platform outputs, reject missing, empty, modified and extra assets, check repacking and size comparisons | 7 |
+| `tests/python/test_doctor.py` | Version boundaries, startup diagnostics, optional platforms, JSON and troubleshooting hints | 5 |
+| `tests/ci-android-retry.sh` | Emulator disconnects, timeouts and mixed failure logs without a device | 14 cases |
+| `tests/python/test_release_assets.py` | Pack synthetic platform outputs, check version and file mismatches, repacking, checksums and size warnings | 9 |
 | `tests/python/test_release_notes.py` | Tag selection, dry-run notes, Markdown links and rejection of missing, empty or duplicate changelog sections | 4 |
 | `tests/python/test_bindings.py` | Python bindings | 9 |
 | `tests/python/test_interop.py` | Files between the Python reference and Rust, both ways; the attempt counter saturates at 2³²−1 on both sides, and a decoy or panic unlock does not lower a saturated counter | 4 |
@@ -225,6 +224,27 @@ second needed the seeded RNG and id-aware operations (`known` ids in `vault_ops.
 fuzzer could not predict which slot a new profile lands in. First local runs: `decode_slot` 4.3 M, `parse_inner` 1.4 M,
 `vault_ops` 0.4 M executions without findings.
 
+### V1 validation record, 2026-12-13
+
+The following local checks covered the changes merged in [PR #37](https://github.com/dsidxavekko/duress-vault/pull/37)
+at [893eea5](https://github.com/dsidxavekko/duress-vault/commit/893eea5). They describe that revision.
+For subsequent commits, check the [CI](https://github.com/dsidxavekko/duress-vault/actions/workflows/ci.yml)
+and [Mobile](https://github.com/dsidxavekko/duress-vault/actions/workflows/mobile.yml) runs for the exact SHA.
+
+| Local check | Observed result | Boundary |
+| --- | --- | --- |
+| Locked Rust workspace with the test RNG | 95 passed, four statistical tests skipped | Statistical tests run separately in release mode. |
+| Python tooling | 61 checker, 7 packaging, 4 release-note and 2 doctor tests passed | These 74 tests exclude the generated-binding suite. |
+| Released v1 file | All eight tagged writers reproduced the fixture | One synthetic configuration. |
+| Host file exchange | All 16 writer and reader combinations passed on macOS | Rust, Kotlin/JVM, Swift and Dart used the same core. |
+| Public Rust API | 208 checks passed per crate with cargo-semver-checks 0.52.0 | Renaming a public function in an isolated copy triggered the expected failure. |
+| Package consumers | Debug APK built with both libraries for three ABIs. Swift native call passed on an iPhone simulator. Dart ran on macOS. | The local rehearsal reused the checksum-verified alpha.8 Linux library. It did not run Linux or a physical iPhone. |
+
+For the local benchmark, the medians in microseconds were 61,453 vs 61,173 for creation, 58,553 vs
+62,544 for unlock and 73 vs 74 for settings (alpha.8 first). The core source was unchanged.
+The difference in this run illustrates why [benchmark results](VALIDATION.md#interpret-performance-results)
+need repeat measurements. These numbers exclude the configured minimum delay and device storage.
+
 ## Reproducible builds
 
 The native libraries in the release packages build bit for bit the same from the same commit, independent of the
@@ -253,21 +273,31 @@ Run `tools/duress doctor` from the checkout for core prerequisites. Add `--platf
 `--platform ios`, `--platform dart` or `--platform all` for platform checks. The command exits
 with status 1 if any selected check fails. Set `JAVA_HOME` and `ANDROID_HOME` for Android.
 It checks tool versions, SDK availability and installed Rust targets without installing anything.
+See [Read a doctor report](VALIDATION.md#read-a-doctor-report) for a CI example.
+Failed checks include a suggested fix. Add `--json` for a top-level `ok` flag and a `checks`
+array with `name`, `ok` and `hint` fields. Successful checks have a null hint.
+The Android and iOS jobs each check their own platform and Dart.
 
 CI runs the same commands on every push and pull request (`.github/workflows`): `ci.yml` (Rust, Python, Dart),
 `mobile.yml` (Kotlin tests and the Flutter demo e2e on an Android emulator; Swift tests and the demo e2e on an iOS
-simulator; Flutter pinned to 3.50.1) and `fuzz.yml`. Commits that change only documentation (`*.md`, `docs/`, licences) skip
-these workflows. The required iOS checks (`ios.yml`, called from `mobile.yml`) run on Intel
+simulator; Flutter pinned to 3.50.1) and `fuzz.yml`. See [Changes to main](#changes-to-main) for the documentation-only rules. The required iOS checks (`ios.yml`, called from `mobile.yml`) run on Intel
 (`macos-15-intel`): GitHub often has no macOS arm64 runner free, and a job that never starts fails the whole
 workflow, even with `continue-on-error`. The same checks on Apple Silicon run separately and optionally
 (`ios-arm64.yml`, on pushes and daily). Intel runners are supported by GitHub until August 2027. The Intel job
-runs only the Swift tests: Flutter is dropping Intel Macs and the demo took ~30 minutes there. The iOS demo end to
-end and its native tests (`RunnerTests`) run on Apple Silicon daily and on manual runs (`gh workflow run ios-arm64.yml`, e.g. before a release); the
-Android demo runs on every push. Flutter sometimes loses the app's VM service on CI machines, so the iOS demo
-(`ios.yml`) gets one retry with a 15-minute limit per attempt. On Android, adb drops the emulator instead ("device
-offline"), so `scripts/ci-android-demo.sh` builds the app once first, retries only when an attempt's output shows a
-lost connection or it hung (a real test failure fails at once), and before a retry restarts adb and waits until the
-emulator has answered for 20 seconds in a row; at most three attempts of 10 minutes each.
+runs the Swift tests and host interoperability checks. Flutter is dropping Intel Macs and the demo took
+~30 minutes there. The iOS demo and its native tests (`RunnerTests`) run on Apple Silicon daily
+and on manual runs (`gh workflow run ios-arm64.yml`, e.g. before a release).
+The Android demo runs on every code push. Flutter sometimes loses the app's VM service on CI machines, so the iOS demo
+(`ios.yml`) gets one retry with a 15-minute limit per attempt. For Android, see [Check Android retries](#check-android-retries).
+
+The iOS job selects a simulator and lets Xcode boot it on demand. Swift tests use the staged
+XCFramework in `ios/` while the host exchange builds separate bindings in parallel. Both checks
+must pass. The job logs each duration and Xcode's build timing summary. The Rust cache includes
+dependencies for the Dart generator used by the four-language exchange. The first run with a new
+cache key builds those dependencies. Compare subsequent runs on the same runner architecture.
+Android enables the Gradle build cache for both the library and the Flutter demo.
+
+### Run the build and tests
 
 ```bash
 cargo test --workspace --features duress-core/insecure-test-rng
@@ -313,10 +343,12 @@ scripts/build-ios.sh
 cd ios && xcodebuild test -scheme Duress -destination 'platform=iOS Simulator,name=iPhone 18 Pro' -derivedDataPath DerivedData
 ```
 
-Flutter demo (after `scripts/build-android.sh`, `scripts/build-ios.sh`, `LANGUAGES=dart scripts/gen-bindings.sh`):
+Build the demo's target platform with `scripts/build-android.sh` or `scripts/build-ios.sh`,
+then run `LANGUAGES=dart scripts/gen-bindings.sh`. Set `DEVICE` to an ID from `flutter devices`.
+Run each example below from the repository root in Bash.
 
 ```bash
-cd demo/flutter && flutter test integration_test -d <device-id>
+(cd demo/flutter && flutter test integration_test -d "${DEVICE:?Set DEVICE first}")
 ```
 
 Integration checker (static scan of an app; exit code 1 on errors):
@@ -325,15 +357,21 @@ Integration checker (static scan of an app; exit code 1 on errors):
 python3 tools/duress-check/duress_check.py demo/flutter
 ```
 
-All three parts of the checker, one verdict (the device output from the demo's end-to-end tests):
+To require all three checks, capture the device output and run the checker only if Flutter
+succeeds. The run ID ties both reports to this invocation. Keep the raw log private.
 
 ```bash
-cd demo/flutter && flutter test integration_test -d <device-id> 2>&1 | tee device.log
+(
+  set -euo pipefail
+  RUN_ID="$(date +%s)-$RANDOM"
+  (cd demo/flutter && flutter test integration_test -d "${DEVICE:?Set DEVICE first}" \
+    --dart-define="DURESS_CHECK_RUN_ID=$RUN_ID") 2>&1 | tee demo/flutter/device.log
+  python3 -I tools/duress-check/duress_check.py --strict --all --run-id "$RUN_ID" \
+    --device-report demo/flutter/device.log demo/flutter
+)
 ```
 
-```bash
-python3 tools/duress-check/duress_check.py --strict --all --device-report demo/flutter/device.log demo/flutter
-```
+Run the checker tests independently of the device.
 
 ```bash
 python3 tests/python/test_duress_check.py
@@ -342,7 +380,7 @@ python3 tests/python/test_duress_check.py
 App-level timing test of the demo (about two minutes; more samples with `--dart-define=TIMING_SAMPLES=60`):
 
 ```bash
-cd demo/flutter && flutter test integration_test/unlock_timing_test.dart -d <device-id>
+(cd demo/flutter && flutter test integration_test/unlock_timing_test.dart -d "${DEVICE:?Set DEVICE first}")
 ```
 
 Fuzzing (nightly Rust, `cargo install cargo-fuzz`):
@@ -351,89 +389,135 @@ Fuzzing (nightly Rust, `cargo install cargo-fuzz`):
 cd fuzz && cargo +nightly fuzz run vault_ops -- -max_total_time=600
 ```
 
+### Check the guide examples
+
+Run these commands from the repository root. The [example checker](../scripts/check-doc-examples.py)
+extracts fenced code from `README.md` and `docs/GETTING-STARTED.md` at test time.
+
+```bash
+LANGUAGES=dart scripts/gen-bindings.sh
+(cd dart/duress && dart pub get)
+python3 -I scripts/check-doc-examples.py
+```
+
+On macOS, also run `scripts/interop-v1.sh` with JDK 21, Swift and Dart available. It generates
+host bindings, compiles the Kotlin and Swift snippets alongside the exchange programs and then
+runs the [file exchange tests](VALIDATION.md#compare-readers-and-writers).
+
+| Language | Examples checked | How the check works |
+| --- | --- | --- |
+| Rust | README | Cargo checks a temporary example against the local `duress-core` crate. |
+| Dart | Both guides | The analyzer checks the generated Dart file using the package dependencies. |
+| Kotlin | Both guides | The JVM compiler checks the API calls with stand-ins for Android context, dispatchers and app callbacks. The Gradle dependency block is skipped. |
+| Swift | Both guides | The Swift compiler builds the snippets in the same module as the generated bindings. The app supplies its own device secret and UI callbacks. |
+
+These checks catch API changes such as a missing `try` on Swift's throwing `session.profile()`.
+They do not run the app code, Gradle installation instructions, backup configuration or UI.
+Use the [consumer projects](VALIDATION.md#test-a-clean-installation) and device tests for those
+parts of an integration.
+
+The checker assigns blocks by language and order. When adding, removing or reordering a block,
+update the corresponding unpacking and function parameters in the checker. A Python unpacking
+error usually means the number of blocks changed. For a compiler error, inspect the named
+function in the generated source and compare it with the original snippet before changing
+the placeholder inputs.
+
+For code changes, the bindings job checks Rust and Dart. The iOS job checks Kotlin and Swift
+during host interop. For guide-only pull requests, the dedicated macOS job runs both commands
+without starting an emulator or simulator.
+
+### Check Android retries
+
+Run `bash tests/ci-android-retry.sh` to exercise the retry conditions without Flutter or adb.
+The test loads the same `should_retry` function used by [Android CI](../scripts/ci-android-demo.sh).
+
+| Failed attempt | Runner decision |
+| --- | --- |
+| Test failure marker, even with a disconnect or timeout | Stop immediately. Inspect the first test failure. |
+| Recognized adb or VM service connection loss, or exit 124 or 137 | Retry if attempts remain. |
+| `Failed to load` a Dart file with `registerService: (-32000) Service connection disposed` | Treat as a load failure eligible for retry. |
+| `VmServiceDisappearedException` or VM connection timeout while loading a Dart test file | Retry if attempts remain. |
+| Only `Service connection disposed`, a compilation error or another unrecognized failure | Stop and inspect the log. |
+
+The Android CI entry point [android_ci.dart](../demo/flutter/integration_test/android_ci.dart)
+runs both scenarios in one app process. Each test resets the demo before setup. The job starts
+adb before the emulator. Both tests share one APK installation and one Dart Development Service
+connection. Flutter 3.50.1 uses this service for the integration test event stream.
+The entry point has no `_test.dart` suffix, so directory discovery still runs each standalone test
+once. Register new Android scenarios in the entry point as well.
+
+After `flutter pub get`, the runner builds the debug APK once while checking emulator stability.
+A failed build stops the job before the first test. The runner allows up to three test attempts
+of ten minutes each.
+Before retrying it restarts adb and checks for ten consecutive successful device, boot and package
+manager probes two seconds apart. A failed recovery emits a warning. The next attempt can still run.
+`demo/flutter/device.log` contains only the last attempt. Earlier attempts appear in the job output.
+A retry decision carries no timing verdict.
+
 ### V1 compatibility and performance
 
-On macOS, `scripts/interop-v1.sh` generates host bindings and runs a four-by-four exchange between
-Rust, Kotlin/JVM, Swift and Dart. Each writer creates a synthetic file with binary payload bytes
-and its own settings. Each reader opens a fresh copy. The test uses the Kotlin compiler and desktop
-JNA in the pinned Gradle distribution, JDK 21, Swift and Dart. The iOS workflow runs this on the host.
-The separate Android and iOS jobs exercise their respective mobile builds.
-
-To check the default public Rust API of both `duress-core` and `duress-ffi`, install
-`cargo install cargo-semver-checks --version 0.52.0 --locked` and run `scripts/check-api.sh` with
-the alpha.8 commit available locally. CI runs this before the benchmark. This checks Rust source
-compatibility. The generated-language consumers provide separate coverage for selected calls.
-
-The workspace test `released_v1` opens [a frozen file](../tests/compat/v1.bin) with synthetic data.
-Each release from alpha.1 through alpha.8 produced those same bytes for this scenario. To check the
-writers, run `scripts/check-v1-writers.sh` with those trusted tags available locally. It builds the
-[fixture writer](../tests/compat/write_v1.rs) in temporary source trees with deterministic test randomness.
-Keep the fixture independent of the current reader. One fixture covers a shared configuration, so the
-KDF limits and other compatibility notes in the changelog still apply.
-
-Run `scripts/bench-v1.sh v0.1.0-alpha.8` on an idle host to compare a trusted local release tag with
-the checkout. Both builds run the same Rust example in release mode. It uses in-memory storage, the
-default creation parameters, a synthetic device secret and zero minimum delay. Each operation gets
-one warm-up and eleven samples per run. Settings samples average 50 writes each. The report compares medians across three alternating runs
-in microseconds. Positive changes mean longer operations. Repeat unexpected changes on the same host
-before drawing conclusions. The report appears in the CI job summary without a pass/fail threshold. Keep the statistical timing suite separate.
+Use the [validation guide](VALIDATION.md#compare-readers-and-writers) to reproduce the released
+fixture, run the four-language host exchange and test storage failures. The same guide covers
+[public API checks](VALIDATION.md#check-the-public-api) and [performance reports](VALIDATION.md#interpret-performance-results).
+The CI job **Public API and v1 benchmarks** checks the default Rust interfaces and then reports
+the speed comparison. The separate statistical timing job tests differences between outcomes.
 
 ### Release rehearsal
 
-Run the **Release** workflow manually on a branch for a dry run. It renders the Unreleased section
-against the selected commit and builds packages with a `-dry-run` suffix. The manual path skips
-the prior CI run lookup. Signing and publication require a separate version-tag push and the
-release environment approval. The manual run produces workflow artifacts only.
+Before preparing a tag, follow the [rehearsal checklist](VALIDATION.md#rehearse-a-release).
+It covers the manual workflow, installation tests, archive verification and size report.
+The rehearsal renders the Unreleased section. Run it before renaming that section for the tag.
 
-The release jobs build an Android APK with the AAR and inspect both native libraries for each ABI,
-run a Swift package test on an iPhone simulator, and run a Dart consumer on Linux and macOS.
-For local checks, use a matching set of trusted packages, with one archive per platform in `dist`.
+Once the candidate commit is on `main`, also run the three extended
+[Daytona checks](#run-the-daytona-linux-checks) on it. Start each one only after the previous run has finished: the workflow
+allows one running and one queued run, so a third dispatch cancels the queued one.
 
 ```bash
-scripts/test-package.sh android dist/duress-android-*.aar
-scripts/test-package.sh ios dist/duress-ios-*.zip
-scripts/test-package.sh dart dist/duress-dart-*.zip
-python3 -I scripts/release_sizes.py dist --baseline tests/compat/sizes-alpha.8.json
+gh workflow run daytona.yml --ref main -f check=v1-writers
+gh workflow run daytona.yml --ref main -f check=timing-repeat
+gh workflow run daytona.yml --ref main -f check=model-soak
 ```
 
-Set `SIMULATOR` to choose a device ID for the Swift test. Each consumer uses a temporary project.
-The size report compares archive bytes, uncompressed native libraries and total XCFramework contents.
-The [baseline](../tests/compat/sizes-alpha.8.json) comes from the three published alpha.8 archives
-verified against their released SHA256SUMS. Run `python3 -I scripts/release_sizes.py dist` for
-a fresh JSON snapshot. Keep it outside `dist`. CI uploads it separately as `release-sizes`.
-Differences can include changes in compiler, platform or compression.
+All three must pass before tagging. Together they take about 20 minutes and cost
+well under $0.20.
+
+To package locally, stage the files listed at the top of [package-release.sh](../scripts/package-release.sh).
+Use an empty output directory. The script runs [verify_release.py](../scripts/verify_release.py)
+before returning. Keep the base versions in `Cargo.toml` and `dart/duress/pubspec.yaml` aligned.
+See [Dart version checks](VALIDATION.md#verify-the-dart-version) for the staged manifest and
+[the size report](VALIDATION.md#read-the-size-report) for comparison rules. This example uses
+a local rehearsal version.
+
+```bash
+version="$(awk -F '"' '/^version = / {print $2; exit}' Cargo.toml)-dry-run"
+scripts/package-release.sh "$version" staged dist
+```
 
 ### Release
 
-The maintainer prepares a release with a version starting with the crate version in `Cargo.toml`.
-Before tagging, rename the Unreleased heading in `CHANGELOG.md` to `## VERSION — YYYY-MM-DD`
-without the leading `v`. Keep subsections such as `### Fixed` under that heading. Preview the notes
-from the repository root with the intended tag.
+1. Choose a new version starting with the crate version in `Cargo.toml`. Rename the Unreleased
+   heading to `## VERSION — YYYY-MM-DD` without the leading `v`. Keep subsections such as
+   `### Fixed` under that heading. The notes renderer requires one nonempty matching section.
+2. After the changes merge, check out the intended commit. Set `TAG` to the new tag including the
+   leading `v`. Preview the notes and run the same gate as the workflow with an authenticated
+   GitHub CLI and sufficient local history.
 
 ```bash
-python3 -I scripts/release_notes.py v0.1.0-alpha.8 dsidxavekko/duress-vault
+python3 -I scripts/release_notes.py "${TAG:?Set the candidate tag}" dsidxavekko/duress-vault
+scripts/release-gate.sh HEAD ci.yml mobile.yml fuzz.yml
 ```
 
-The read-only gate renders the tagged version's section under **What's changed** and checks that
-exactly one non-empty entry exists. The publish job reads the rendered Markdown separately from
-the release files. The notes stay out of the downloads and checksums.
+3. Check the three workflow results for the intended commit. The gate can look back up to 50
+   first-parent commits for successful runs if only documentation changed. A code change needs
+   its own successful run. A pending mobile job has no final verdict.
+4. Only when publishing an approved release, create an annotated tag on the verified commit and
+   push that tag. The [Release workflow](../.github/workflows/release.yml) validates the version,
+   builds packages and runs consumers before publication. Review the release job summaries and
+   approve the release environment for signing and publication.
+5. Check the published notes, three archives, checksum list and provenance bundle against the
+   intended tag. The notes and size report are separate from the distribution archives.
 
-After the release changes have merged and passed CI, tag the verified commit.
-
-```bash
-git tag -a v0.1.0-alpha.8 -m "duress-vault 0.1.0-alpha.8" && git push origin v0.1.0-alpha.8
-```
-
-The `Release` workflow first checks that `CI`, `Mobile` and `Fuzz` passed on the tagged commit, or on its newest
-ancestor they ran on when only documentation changed since (`scripts/release-gate.sh`; run it locally before tagging), then
-builds and publishes the pre-release. To check packaging locally, stage the pieces as
-described at the top of `scripts/package-release.sh` and run it with an empty output directory.
-The packager runs `scripts/verify_release.py` before upload. It checks archive structure, CRCs,
-required files, the three Android ABIs, both XCFramework slices and both checksum lists. To repeat
-the checks, run `python3 -I scripts/verify_release.py <version> dist` with the matching version
-and a directory containing only the four release files. The new Swift example is required for
-packages built from this checkout, so use the verifier from the corresponding source revision.
-These structural checks do not run the binaries or authenticate the publisher.
+### Regenerating test vectors
 
 Regenerate the test vectors (only after a deliberate format change):
 
@@ -460,7 +544,7 @@ Technical decisions that do not change the specification:
 
 Test `kdfBenchmark` (`android/`): the library's whole `unlock` (outer layer, Argon2id t=3, p=1, every slot, both
 writes) with in-memory storage and no device secret, median of 3 runs. Not included: the minimum attempt time
-(750 ms), file I/O, and the device-secret HMAC (measured separately). Results are logged in logcat under the `DuressBench` tag.
+(750 ms), file I/O, and the device-secret HMAC (measured separately, FORENSICS.md §7). Results are logged in logcat under the `DuressBench` tag.
 
 | Device | Android | 16 MiB | 32 MiB | 64 MiB (default) | 128 MiB | Library tests | Demo (e2e) |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -610,7 +694,7 @@ was skipped on that phone.
 - Without a device secret a vault is not deniable (SPEC §9); the library refuses decoys and panic PINs there unless
   the app opts out. A panic or auto-wipe destroys the current file only: backups, snapshots and old versions left on
   flash storage can bring the real profile back (SPEC §7, §9). Anti-rollback and crypto-shredding of the whole file
-  remain outside the v2 PIN rotation preview.
+  need a format change (v2).
 
 - iPhone is not tested; iOS only on the simulator (iOS 27.2, locally and in CI).
 - On the Redmi Note 12 (HyperOS without a Mi account) the demo e2e test does not run — see "Device measurements".
@@ -665,3 +749,34 @@ was skipped on that phone.
   `android/duress/src/main/kotlin/uniffi/`, `android/duress/src/main/jniLibs/` (`scripts/build-android.sh`),
   `ios/DuressFFI.xcframework`, `ios/Sources/Duress/duress_ffi.swift` (`scripts/build-ios.sh`).
 - Contribution rules for AI assistants: `CLAUDE.md`.
+
+### Run the Daytona Linux checks
+
+The `Daytona Linux checks` workflow is manual and runs one check, chosen from a
+fixed list, on one disposable sandbox in the EU region:
+
+| Check | What it runs | Command timeout | Sandbox lifetime |
+|---|---|---:|---:|
+| `rust` (default) | the two Rust test commands of the GitHub `Rust` job | 15 min | 20 min |
+| `v1-writers` | `scripts/check-v1-writers.sh`: every `v0.1.0-alpha.*` tag rebuilt, output compared with `tests/compat/v1.bin` | 25 min | 30 min |
+| `timing-repeat` | the ignored statistical timing tests, three rounds in release mode | 25 min | 30 min |
+| `model-soak` | the model-based property test with a new random seed each round for 10 minutes | 25 min | 30 min |
+
+Every run builds from scratch (no cargo cache), so it is slower than the
+cached GitHub jobs; the point is extra coverage on other hardware, not speed.
+Configure the GitHub environment `daytona-ci` to allow deployments from `main`
+only. Store a dedicated Daytona API key with sandbox management access as the
+environment secret `DAYTONA_API_KEY`. Use the Daytona v0 dashboard and API. Run
+the workflow from the Actions tab after its definition is on `main`, or with
+`gh workflow run daytona.yml -f check=<name>`.
+
+Each run requests 4 vCPU, 8 GiB RAM and 10 GiB of ephemeral disk. The
+server-side lifetime starts at creation and also applies when the GitHub job is
+cancelled. Successful creation is followed by explicit deletion on completion
+or test failure. GitHub serializes runs. There are no persistent volumes, GPU
+resources, Mac reservations or ARM64 sandboxes (the Daytona v0 SDK has no
+architecture option). At $0.0504 per vCPU-hour, $0.0162 per GiB-hour and
+$0.000108 per billed GiB-hour, the sandbox costs about $0.33 per hour, so a
+run is capped at about $0.11 (`rust`) or $0.17 (the others). Check the current
+organization rates and use an organization spending limit if you need a
+dollar-denominated cap across runs. Repeated dispatches each have their own budget.

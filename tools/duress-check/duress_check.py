@@ -1261,26 +1261,33 @@ def combine(static: Part, device: list[Part], require_all: bool, strict: bool,
             p.result = "fail"
             p.warnings = [w for w in p.warnings or [] if w != _not_measured(p.missing_outcomes)]
             p.failures = (p.failures or []) + [_not_measured(p.missing_outcomes) + " (required with --all)"]
+        # Apply strict mode after removing warnings promoted by --all.
+        if strict and p.warnings:
+            p.result = "fail"
     parts = [static] + device
     for check in ("pin-scenario", "unlock-timing"):
         if not any(p.check == check for p in device):
             parts.append(Part(check, "missing", "no report line for it in the device reports"))
-    failed = any(p.result == "fail" or (require_all and p.result == "missing") or (strict and p.warnings)
+    failed = any(p.result == "fail" or (require_all and p.result == "missing")
                  for p in parts)
     return parts, failed
 
 
-def report_parts_text(parts: list[Part], failed: bool, require_all: bool, strict: bool, out) -> None:
+def result_label(part: Part) -> str:
+    return "NOT RUN" if part.result == "missing" else part.result.upper()
+
+
+def report_parts_text(parts: list[Part], failed: bool, require_all: bool, out) -> None:
     print("\nIntegration checker: all parts", file=out)
     for p in parts:
-        label = "NOT RUN" if p.result == "missing" else p.result.upper()
+        label = result_label(p)
         where = ", ".join(x for x in (p.device, p.source) if x)
         print(f"  {PARTS[p.check]:14} {label:9}{p.summary}{f' ({where})' if where else ''}", file=out)
         for f in p.failures or []:
             print(f"  {'':14} {'':9}FAIL: {f}", file=out)
         for w in p.warnings or []:
             print(f"  {'':14} {'':9}WARNING: {w}", file=out)
-    bad = sum(p.result == "fail" or (strict and bool(p.warnings)) for p in parts)
+    bad = sum(p.result == "fail" for p in parts)
     missing = [PARTS[p.check] for p in parts if p.result == "missing"]
     if failed:
         why = [f"{bad} part run(s) failed"] if bad else []
@@ -1329,15 +1336,14 @@ def report_text(sc: Scanner, findings: list[Finding], failed: bool, out, combine
               "check on a device, and join all three with --all --device-report.", file=out)
 
 
-def report_summary(files: int, findings: list[Finding], parts: list[Part], failed: bool, strict: bool) -> None:
+def report_summary(files: int, findings: list[Finding], parts: list[Part], failed: bool) -> None:
     # Use only fixed labels and counts. Device messages and source paths can include app data.
     print(f"{'FAIL' if failed else 'PASS'} | {files} files | {parts[0].summary}")
     counts = Counter((f.severity, f.rule) for f in findings)
     for (severity, rule), count in sorted(counts.items()):
         print(f"  {severity.upper()} {rule} x{count} — {RULES[rule][1]}")
     for part in parts[1:]:
-        result = "fail" if strict and part.warnings else part.result
-        label = "NOT RUN" if result == "missing" else result.upper()
+        label = result_label(part)
         print(f"  {PARTS[part.check]} {label} ({len(part.warnings or [])} warnings)")
 
 
@@ -1347,8 +1353,7 @@ def report_markdown(files: int, findings: list[Finding], parts: list[Part], fail
     print(f"{files} files scanned · {parts[0].summary} · strict mode {'on' if strict else 'off'}\n")
     print("| Check | Result | Warnings |\n| --- | --- | ---: |")
     for part in parts:
-        result = "fail" if strict and part.warnings else part.result
-        label = "NOT RUN" if result == "missing" else result.upper()
+        label = result_label(part)
         warnings = (sum(f.severity == "warning" for f in findings)
                     if part.check == "static-scan" else len(part.warnings or []))
         print(f"| {PARTS[part.check]} | {label} | {warnings} |")
@@ -1411,7 +1416,7 @@ def main(argv: list[str] | None = None) -> int:
                   f"{errors} error(s), {len(findings) - errors} warning(s)")
     parts, failed = combine(static, device, a.all, a.strict, a.run_id) if combined else ([static], static_failed)
     if a.summary:
-        report_summary(sc.files_scanned, findings, parts, failed, a.strict)
+        report_summary(sc.files_scanned, findings, parts, failed)
     elif a.format == "markdown":
         report_markdown(sc.files_scanned, findings, parts, failed, a.strict)
     elif a.json or a.format == "json":
@@ -1431,7 +1436,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         report_text(sc, findings, static_failed, sys.stdout, combined)
         if combined:
-            report_parts_text(parts, failed, a.all, a.strict, sys.stdout)
+            report_parts_text(parts, failed, a.all, sys.stdout)
     return 1 if failed else 0
 
 

@@ -233,15 +233,6 @@ profile is open (A5, out of scope).
 - **Notifications:** no amounts or transactions on the lock screen; the real profile's notifications must not
   arrive while a decoy is open.
 
-### Testing the experimental v2 migration
-
-Use disposable data and matching [preview builds](API.md#experimental-v2). Check that all app
-processes and storage adapters accept both file sizes before requesting the one-way upgrade.
-After migration, restart the app and check profile settings and access to existing blob files.
-Rotate a test decoy PIN and verify the new PIN after another restart. Use a separate fixture for
-panic and auto-wipe checks. Record recovery results for interruptions before and after replacement.
-Close stale handles on `InvalidPin` during rotation and reopen before deciding what persisted.
-
 ## 4. OS backups
 
 A backup restored after a panic brings the real profile back, so the vault and SDK files must never leave the

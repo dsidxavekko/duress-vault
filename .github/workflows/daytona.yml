@@ -1,0 +1,41 @@
+name: Daytona Linux checks
+
+on:
+  workflow_dispatch:
+    inputs:
+      check:
+        description: Check to run in one Daytona sandbox
+        type: choice
+        default: rust
+        options:
+          - rust
+          - v1-writers
+          - timing-repeat
+          - model-soak
+
+permissions:
+  contents: read
+
+concurrency:
+  group: daytona-linux-pilot
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: ${{ inputs.check }}
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: daytona-ci
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: python3 -m pip install --require-hashes -r .github/daytona-requirements.txt
+      - run: python3 -I scripts/daytona-ci.py
+        env:
+          DAYTONA_API_KEY: ${{ secrets.DAYTONA_API_KEY }}
+          DAYTONA_CHECK: ${{ inputs.check }}

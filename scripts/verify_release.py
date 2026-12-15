@@ -14,8 +14,15 @@ NATIVE = {
 }
 
 
-def check_sums(manifest, files):
-    expected = sorted(f"{hashlib.sha256(data).hexdigest()}  {name}" for name, data in files.items())
+def check_sums(manifest, files, open_file):
+    expected = []
+    for name in files:
+        digest = hashlib.sha256()
+        with open_file(name) as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+        expected.append(f"{digest.hexdigest()}  {name}")
+    expected.sort()
     if sorted(manifest.decode("utf-8").splitlines()) != expected:
         raise ValueError(f"SHA256SUMS mismatch for {', '.join(sorted(files))}")
 
@@ -40,9 +47,12 @@ def verify(directory, version):
     ios = f"duress-ios-{version}"
     dart = f"duress-dart-{version}"
     assets = [android, ios + ".zip", dart + ".zip"]
-    if {p.name for p in directory.iterdir()} != {*assets, "SHA256SUMS"}:
-        raise ValueError("unexpected or missing release assets")
-    check_sums((directory / "SHA256SUMS").read_bytes(), {n: (directory / n).read_bytes() for n in assets})
+    actual = {p.name for p in directory.iterdir()}
+    expected = {*assets, "SHA256SUMS"}
+    if actual != expected:
+        raise ValueError(f"unexpected or missing release assets: missing={sorted(expected - actual)}, "
+                         f"unexpected={sorted(actual - expected)}")
+    check_sums((directory / "SHA256SUMS").read_bytes(), assets, lambda name: (directory / name).open("rb"))
 
     with ZipFile(directory / android) as aar:
         check_archive(aar, {"AndroidManifest.xml", "classes.jar", "proguard.txt",
@@ -64,12 +74,16 @@ def verify(directory, version):
         required = licenses | {"pubspec.yaml", "hook/build.dart", "lib/duress.dart", "lib/src/duress_ffi.dart",
                                "lib/src/uniffi_runtime.dart", "native/SHA256SUMS", *("native/" + n for n in NATIVE)}
         check_archive(package, required, dart + "/")
+        manifest = package.read(dart + "/pubspec.yaml").decode("utf-8")
+        versions = [line.split(":", 1)[1].strip() for line in manifest.splitlines() if line.startswith("version:")]
+        if versions != [version]:
+            raise ValueError(f"Dart pubspec version: expected {version}, found {versions}")
         root = dart + "/native/"
-        libraries = {n.removeprefix(root): package.read(n) for n in package.namelist()
-                     if n.startswith(root) and n.endswith((".so", ".dylib", ".dll"))}
-        if libraries.keys() != NATIVE:
-            raise ValueError("unexpected Dart native libraries")
-        check_sums(package.read(root + "SHA256SUMS"), libraries)
+        libraries = {n.removeprefix(root) for n in package.namelist()
+                 if n.startswith(root) and n.endswith((".so", ".dylib", ".dll"))}
+        if libraries != NATIVE:
+            raise ValueError(f"unexpected Dart native libraries: {sorted(libraries - NATIVE)}")
+        check_sums(package.read(root + "SHA256SUMS"), libraries, lambda name: package.open(root + name))
 
 
 if __name__ == "__main__":

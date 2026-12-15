@@ -2,7 +2,7 @@
 
 # duress-vault
 
-**Decoy and panic PINs for crypto wallets.**
+**Decoy and panic PINs for any crypto wallet, done once and done right.**
 
 [![CI](https://github.com/dsidxavekko/duress-vault/actions/workflows/ci.yml/badge.svg)](https://github.com/dsidxavekko/duress-vault/actions/workflows/ci.yml)
 [![Mobile](https://github.com/dsidxavekko/duress-vault/actions/workflows/mobile.yml/badge.svg)](https://github.com/dsidxavekko/duress-vault/actions/workflows/mobile.yml)
@@ -60,14 +60,10 @@ PIN, the real PIN is just a wrong PIN.</sub>
 
 ## How it works
 
-The [alpha.8 packages](https://github.com/dsidxavekko/duress-vault/releases/tag/v0.1.0-alpha.8)
-and quick start use **format v1**. This branch also includes an [experimental v2 API](docs/API.md#experimental-v2)
-for changing a profile’s own PIN. Migration is explicit and one-way. Alpha.8 cannot open a migrated file.
-
 ```mermaid
 flowchart LR
     PIN([PIN entered]) --> KDF["One Argon2id<br/>+ hardware device secret"]
-    KDF --> TRY["Try all 4 slots<br/>(no early exit)"]
+    KDF --> TRY["Try all 4 slots<br/>(same work every time)"]
     TRY -->|real| R[Real wallet]
     TRY -->|duress| D[Decoy wallet]
     TRY -->|panic| P["Wipe the real slot<br/>in the same write"] --> D
@@ -75,18 +71,18 @@ flowchart LR
     R & D & W --> PAD["Padded to at least 750 ms"]
 ```
 
-- **One fixed-size file** (16,637 bytes in v1) with four equal encrypted slots. Empty slots are random bytes, so a vault
+- **One fixed-size file** (16,637 bytes) with four equal encrypted slots. Empty slots are random bytes, so a vault
   with one profile looks exactly like a vault with four.
-- **One Argon2id (64 MiB by default) per attempt**, followed by a scan of all four slots. The default
-  minimum is 750 ms. Slower operations can exceed it. Each write re-encrypts the outer layer.
+- **One Argon2id (64 MiB) per attempt**, then every slot is tried, so the work never depends on the outcome. Every
+  attempt is padded to a minimum time, and the file is re-encrypted on every write.
 - **A device secret** from the phone's secure hardware (Android Keystore / StrongBox, iOS Secure Enclave) binds the
   file to the phone: a copied file cannot be brute-forced elsewhere, and the wrong-PIN counter in its header cannot
   be edited without the secret.
 - **The app is never told which profile opened.** `unlock(pin)` returns a session, not a "this is the decoy" flag,
   so the app cannot accidentally behave differently.
-- **Two atomic replacements per completed PIN attempt.** The first records the attempt. For a panic PIN,
-  the second wipes the targets before the app receives the decoy. If interrupted between writes, the attempt
-  remains recorded and the wipe has yet to happen ([SPEC §7](docs/SPEC.md#7-panic-r9)).
+- **The wipe is one atomic write.** A panic PIN wipes the real profile in the same write that opens the decoy; only
+  if the app is killed during the attempt's key derivation (well under a second) does that write not happen, and
+  then nothing is shown either ([SPEC §7](docs/SPEC.md#7-panic-r9)).
 - **Decoys from your main seed** via BIP-85 at Coldcard's indexes: a decoy restores from the same backup (but
   whoever later gets the main seed can prove the decoy came from it; use an independent seed where that matters).
 - **Secrets are wiped from memory** on the Rust side: derived keys and profiles on drop, and every Rust heap block
@@ -94,6 +90,16 @@ flowchart LR
   be wiped at all, and stack temporaries are not reached ([INTEGRATION.md §2](docs/INTEGRATION.md#2-what-to-store-and-where)).
 
 The full design, with every decision, is in the [specification](docs/SPEC.md).
+
+## Start with Codex
+
+Open the cloned repository folder in Codex and ask **“What do I do here?”** in your language.
+The [root instructions](AGENTS.md) guide the first conversation. You can try the Flutter demo,
+integrate an existing app or work on the Rust library. The first demo source check needs only
+Python 3.10+.
+
+[Follow the steps or copy the integration prompt](docs/AI-INTEGRATION.md). Use a disposable
+test app and synthetic data.
 
 ## Quick start
 
@@ -190,8 +196,12 @@ verdict:
 python3 tools/duress-check/duress_check.py --all --device-report device.log path/to/wallet
 ```
 
-The Flutter demo passes all three in CI on Android and iOS. Integrating with a coding agent? Point it at
-[docs/AGENTS.md](docs/AGENTS.md): rules, the decisions to ask you about, a plan and a definition of done.
+Use the [validation guide](docs/VALIDATION.md#collect-integration-evidence) to collect both device
+reports from the same run. The Android emulator and iOS simulator jobs exercise the Flutter demo.
+Check the workflow result for the commit you plan to use.
+
+For an existing wallet, start with the [integration prompt](docs/AI-INTEGRATION.md#integrate-an-existing-app)
+and review the [decisions for the wallet team](docs/AGENTS.md#stop-and-ask-the-human).
 
 ## What it protects against, and what it does not
 
@@ -214,6 +224,9 @@ The threat model in full: [SPEC.md, Appendix A](docs/SPEC.md#appendix-a-threat-m
 | --- | --- |
 | Add duress PINs to my wallet | [Getting started](docs/GETTING-STARTED.md) → [Integration checklist](docs/INTEGRATION.md) |
 | Integrate into an existing native Android wallet | [Android step by step](docs/ANDROID.md) |
+| Run a file-backed Swift example | [Swift session lifecycle](docs/IOS.md) |
+| Check build tools or diagnose a CI failure | [Build prerequisites and doctor JSON](docs/VALIDATION.md#read-a-doctor-report) · [Troubleshooting](docs/VALIDATION.md#diagnose-a-failure) |
+| Check v1 compatibility or rehearse a release | [Validation guide](docs/VALIDATION.md) · [Package installation tests](docs/VALIDATION.md#test-a-clean-installation) |
 | Let a coding agent do the integration | [Instructions for agents](docs/AGENTS.md) |
 | Look up a call or an error | [API reference](docs/API.md) |
 | Review the cryptography and the file format | [Specification](docs/SPEC.md) · [test vectors](test-vectors/v1) |
@@ -227,11 +240,11 @@ The threat model in full: [SPEC.md, Appendix A](docs/SPEC.md#appendix-a-threat-m
 
 | | |
 | --- | --- |
-| **Version** | [`v0.1.0-alpha.8`](https://github.com/dsidxavekko/duress-vault/releases/tag/v0.1.0-alpha.8) (pre-release) · [changelog](CHANGELOG.md) |
-| **Specification** | v0.1 draft · six v1 test vectors checked by an independent Python reader written from the spec alone |
-| **Testing** | Unit, model-based and property tests · continuous fuzzing · statistical timing test · CI on every commit |
+| **Version** | [`v0.1.0-alpha.8`](https://github.com/dsidxavekko/duress-vault/releases) (pre-release) · [changelog](CHANGELOG.md) |
+| **Specification** | v0.1 draft · test vectors checked by an independent Python reader written from the spec alone |
+| **Testing** | Unit, model-based and property tests · continuous fuzzing · statistical timing tests · [v1 compatibility checks](docs/VALIDATION.md#compare-readers-and-writers) |
 | **Devices** | Pixel 10 Pro, Redmi Note 11, Redmi Note 12, Nothing Phone 2a Plus; iOS on the simulator (no physical iPhone yet) |
-| **Reviews** | Pre-release code reviews recorded in the [changelog](CHANGELOG.md) · independent audit pending |
+| **Reviews** | One external code review and five internal security reviews, all findings fixed · external audit planned |
 | **Project health** | OpenSSF Best Practices silver · OpenSSF Baseline level 1 · every change to `main` through a pull request |
 | **In wallets** | First integration into a native Android wallet; wallet partners wanted |
 

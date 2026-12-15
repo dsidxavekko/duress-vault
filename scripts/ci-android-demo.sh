@@ -16,12 +16,26 @@
 # demo/flutter/device.log for the integration checker.
 set -uo pipefail
 
+# A failing test takes precedence over a later disconnect or timeout.
+should_retry() {
+  local rc=$1 log=$2
+  local infra='Failed to start Dart Development Service|device offline|device .* not found|no devices/emulators found|Lost connection to device|Unable to connect to adb daemon|Error waiting for a debug connection'
+  local vm='Failed to load ".*[.]dart": .*(VmServiceDisappearedException|Connecting to the VM Service timed out[.])'
+  local service='Failed to load ".*[.]dart": registerService: [(]-32000[)] Service connection disposed'
+  if grep -Eq 'TestFailure|EXCEPTION CAUGHT BY FLUTTER TEST FRAMEWORK|Expected:|Assertion failed|assertion failed' "$log"; then
+    return 1
+  fi
+  [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ] || grep -Eq "$infra|$service|$vm" "$log"
+}
+
+# Allow the retry policy to be tested without starting the emulator.
+if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
+  return 0
+fi
+
 DEVICE="${1:-emulator-5554}"
 ATTEMPTS=3
 cd "$(dirname "$0")/../demo/flutter" || exit 1
-
-# Output of a run that never got to the tests because the device or the VM service connection was lost.
-INFRA_PATTERN='Failed to start Dart Development Service|device offline|device .* not found|no devices/emulators found|Lost connection to device|Unable to connect to adb daemon|Error waiting for a debug connection'
 
 # True when the device answers shell commands and the package manager is up for 10 checks in a row (2 s apart).
 device_stable() {
@@ -50,20 +64,27 @@ recover_device() {
   adb -s "$DEVICE" uninstall io.duress.duress_demo >/dev/null 2>&1 || true
 }
 
+# The APK build needs no device. Check adb concurrently and join both before installing.
+# mobile.yml already fetched the demo dependencies.
+flutter build apk --debug --no-pub > build.log 2>&1 &
+build_pid=$!
 device_stable || echo "::warning::emulator was not stable before the first attempt"
-flutter build apk --debug > build.log 2>&1 || { cat build.log; exit 1; }
+wait "$build_pid" || { cat build.log; exit 1; }
 
+# One install and one DDS connection per attempt. Flutter 3.50.1 needs DDS
+# for its integration test event stream even when no golden files are used.
 for attempt in $(seq 1 "$ATTEMPTS"); do
-  timeout --kill-after=30 600 flutter test integration_test -d "$DEVICE" \
+  timeout --kill-after=30 600 flutter test --no-pub integration_test/android_ci.dart -d "$DEVICE" \
     --dart-define=DURESS_CHECK_RUN_ID="${DURESS_CHECK_RUN_ID:-}" > device.log 2>&1
   rc=$?
   cat device.log
   [ "$rc" -eq 0 ] && exit 0
+  if ! should_retry "$rc" device.log; then
+    echo "::error::demo e2e failed, no retry"
+    exit 1
+  fi
   if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
     echo "::warning::demo e2e attempt $attempt hung for 10 minutes, stopped it"
-  elif ! grep -Eq "$INFRA_PATTERN" device.log; then
-    echo "::error::demo e2e failed (not an emulator connection problem), no retry"
-    exit 1
   fi
   [ "$attempt" -eq "$ATTEMPTS" ] && break
   echo "::warning::demo e2e attempt $attempt lost the emulator, restarting adb and retrying"

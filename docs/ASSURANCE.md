@@ -6,9 +6,6 @@
 > The library has **not** been audited yet; this document is the argument the audit will test. Requirements
 > (R1–R14), threats (A1–A5) and user goals (G1–G4) are defined in [SPEC.md Appendix A](SPEC.md#appendix-a-threat-model-and-requirements).
 
-This evidence covers **format v1**. The [v2 preview](SPEC.md#experimental-v2-profile-pin-rotation)
-still needs independent vectors, format review, timing measurements and mobile recovery tests.
-
 ## 1. Claim
 
 Used as the integration guide describes, duress-vault lets a person under coercion open a plausible decoy wallet
@@ -40,11 +37,11 @@ build and release path. Every input that crosses a boundary into the library is 
 
 ### 4.1 Nothing reveals whether other profiles exist (G2; R1, R2, R7, R11, R12)
 
-- **File size hides the profile count.** Fixed size (16,637 bytes) for any number of profiles; empty slots are random bytes
+- **The file has no structure.** Fixed size (16,637 bytes) for any number of profiles; empty slots are random bytes
   of the same length as encrypted ones; the whole file is re-encrypted with a fresh nonce on every write, so two
   copies do not show which slot changed. *Evidence:* SPEC §2–3; `tests/vault.rs` (sizes, file changes on every
   write); test vectors read by an independent implementation.
-- **Every completed attempt scans all slots.** One Argon2id, then all four slots tried without early exit; one write
+- **Every attempt does the same work.** One Argon2id, then all four slots tried without early exit; one write
   before and exactly one after; the same minimum time for success and failure. *Evidence:* SPEC §5; statistical
   timing test (Welch's t across real, duress, panic and wrong PINs) in CI, which fails when padding is skipped for
   one outcome; the same test through the app's UI on Android and iOS, which fails on a planted 25 ms delay.
@@ -75,7 +72,7 @@ build and release path. Every input that crosses a boundary into the library is 
 | Principle | How |
 | --- | --- |
 | Economy of mechanism | One small Rust core (about 1,650 lines); three standard primitives (Argon2id, XChaCha20-Poly1305, HKDF/HMAC-SHA256); no network, no server |
-| Fail-safe defaults | Every error is `Corrupt` or `InvalidPin`; 64 MiB Argon2id and 750 ms padding by default; KDF parameters are bounded on read and on create |
+| Fail-safe defaults | Failed authentication does not open a session. Storage errors propagate as `Io`. Default Argon2id memory is 64 MiB with a 750 ms minimum unlock duration. KDF parameters are bounded on read and creation. |
 | Complete mediation | Every operation goes through the locked read–check–write path; management re-checks the real PIN |
 | Least privilege | A session can write only its own slot; only `open_admin` can change other profiles |
 | Separation | The core has no platform code; platform keys (`D`) stay in hardware and enter only as a derived secret |
@@ -94,6 +91,19 @@ build and release path. Every input that crosses a boundary into the library is 
 | Weak cryptography (CWE-327, -330) | Modern AEAD and KDF; OS randomness (`getrandom`); 192-bit random nonces | Code review; RFC vectors |
 | Vulnerable dependencies (CWE-1395) | Locked and pinned dependencies, Dependabot, weekly OSV scan, Gradle dependency verification | CI workflows |
 | Leaks in the app around the library | Integration guide, static scan, PIN scenario and timing checks for the app | Run in CI on the demo and in a real wallet |
+
+### 4.6 Storage failures and compatibility evidence
+
+The [storage fault tests](../crates/duress-core/tests/storage_faults.rs) inject failures before
+replacement. They check that failed creation can be retried and a failed settings edit preserves
+the session and stored bytes. An I/O error can also occur after replacement. In that case the
+change may already be visible. Follow the [recovery procedure](API.md#recovery-after-an-io-error)
+before retrying. The [process interruption tests](../crates/duress-core/tests/recovery.rs) cover
+selected exit points without simulating a power cut.
+
+The [released-file and host exchange tests](VALIDATION.md#compare-readers-and-writers) provide
+evidence of interoperability for specific examples. The independent Python reader checks the
+format separately. A passing package installation verifies only the tested build and runtime paths.
 
 ## 5. Residual risks
 

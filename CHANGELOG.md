@@ -8,19 +8,33 @@ Versions follow [Semantic Versioning](https://semver.org); the vault file format
 [docs/SPEC.md](docs/SPEC.md).
 
 **Upgrading.** Only the latest release is supported ([SECURITY.md](SECURITY.md)); upgrade by replacing the package
-with the new one and checking its checksums and attestation. Releases through alpha.8 use format v1.
-Check the compatibility notes for earlier releases, especially the KDF limits in alpha.7.
+with the new one and checking its checksums and attestation. Every 0.1 pre-release uses vault format v1, so existing
+vault files open unchanged. Changes that need action from an app are listed under **Changed** with the steps to
+take. A future format change will come with a migration in the library: the whole file during a management session,
+otherwise one slot at a time as each PIN is used ([SPEC §10.3](docs/SPEC.md#103-format-migration-full-only-in-a-management-session-otherwise-per-slot)).
 
 ## Unreleased
 
-### Experimental
+### Fixed
 
-- Added explicit one-way migration from v1 to v2 and PIN changes through a primary or decoy session.
-  Creation still writes v1. Before testing migration, update every reader and allow 16,925 bytes in
-  custom storage. Released packages through alpha.8 cannot reopen v2. See the [API notes](docs/API.md#experimental-v2).
+- With `--strict`, a device warning now marks that run as failed in text and JSON, matching the
+  summary, Markdown and process exit status. [How to read the results](tools/duress-check/README.md#interpret-warnings-and-missing-runs).
+- `tools/duress doctor` reads named version lines so numbers in startup warnings cannot satisfy
+  the tool requirements.
+- Corrected the throwing Swift `session.profile()` call in [Getting started](docs/GETTING-STARTED.md#43-unlock).
 
 ### Project
 
+- [Doctor](docs/VALIDATION.md#read-a-doctor-report) now prints a suggested fix for failed checks
+  and supports `--json`. CI checks the tools for each mobile platform and compiles guide examples.
+- Android CI recognizes a VM service disconnect while loading a test. Explicit test failures
+  take precedence over a disconnect or timeout.
+- Storage tests retry a failed settings write in the original session and check the reopened vault.
+- Release packages carry the full version in the staged Dart manifest. Verification streams the
+  checksum inputs and names missing or unexpected assets. The [size report](docs/VALIDATION.md#read-the-size-report)
+  flags growth above 10% per entry.
+- Added a [validation guide](docs/VALIDATION.md) covering app reports, v1 compatibility,
+  release rehearsals and package installation checks.
 - Added grouped and Markdown reports to `duress-check` and environment checks with `tools/duress doctor`.
 - Added four-language file exchange tests, simulated storage failures and Rust API checks against alpha.8.
 - CI reports v1 benchmark results. Release rehearsals compare binary sizes and test installation
@@ -28,7 +42,6 @@ Check the compatibility notes for earlier releases, especially the KDF limits in
 - Added a [Swift session example](docs/IOS.md), a compatibility test using a file produced by
   alpha.1 through alpha.8, and a local benchmark comparing v1 operations across releases.
 - Release packaging now checks the finished Android, iOS and Dart archives and their checksum lists.
-
 - GitHub release notes now include the matching changelog entry and a link to the full changelog at the release tag.
 
 ## 0.1.0-alpha.8 — 2026-12-12
