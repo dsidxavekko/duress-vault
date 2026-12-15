@@ -5,7 +5,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 
-use crate::format::FILE_LEN;
+use crate::format::V2_FILE_LEN as FILE_LEN;
 
 pub trait Storage: Send + Sync {
     /// Returns the stored bytes, or `None` if nothing has been stored yet.

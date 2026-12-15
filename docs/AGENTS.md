@@ -132,9 +132,9 @@ End with a short report for the human:
 ## Lessons from earlier integrations
 
 - The session never says which profile opened. The app learns it from a marker it stored in that slot's settings.
-- Only the real PIN opens `Admin`, so a decoy cannot change its own PIN, and format v1 cannot allow it (SPEC
+- In released v1 packages only the real PIN opens `Admin`, so a decoy cannot change its own PIN (SPEC
   §10.5). Decide with the product owner what a decoy's "Change PIN" does; do not add a call that re-encrypts the
-  decoy's slot from a session, it would break the panic PIN.
+  decoy’s slot directly. That would break the panic PIN. Keep the [v2 preview](API.md#experimental-v2) out of v1 integrations.
 - The library keeps a lock file next to the vault (`<name>.lock`). Tests that list the folder must allow it.
 - Existing tests often assert the old layout (a decoy folder, a suffix). Rewrite them to assert the new promise
   (no file of the decoy's own, same vault size), do not delete them.

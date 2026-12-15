@@ -15,6 +15,12 @@ otherwise one slot at a time as each PIN is used ([SPEC §10.3](docs/SPEC.md#103
 
 ## Unreleased
 
+### Experimental
+
+- Added explicit one-way migration from v1 to v2 and PIN changes through a primary or decoy session.
+  Creation still writes v1. Before testing migration, update every reader and allow 16,925 bytes in
+  custom storage. Released packages through alpha.8 cannot reopen v2. See the [API notes](docs/API.md#experimental-v2).
+
 ### Fixed
 
 - With `--strict`, a device warning now marks that run as failed in text and JSON, matching the

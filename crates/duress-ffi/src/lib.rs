@@ -279,6 +279,15 @@ pub struct Session {
 
 #[uniffi::export]
 impl Session {
+    pub fn upgrade_to_v2(&self) -> Result<()> {
+        open(&self.inner, |s| Ok(s.upgrade_to_v2()?))
+    }
+
+    pub fn change_pin(&self, new_pin: Vec<u8>) -> Result<()> {
+        let pin = zeroize::Zeroizing::new(new_pin);
+        open(&self.inner, |s| Ok(s.change_pin(&pin)?))
+    }
+
     pub fn profile(&self) -> Result<Profile> {
         open(&self.inner, |s| Ok(s.profile().into()))
     }
@@ -319,6 +328,10 @@ pub struct Admin {
 
 #[uniffi::export]
 impl Admin {
+    pub fn upgrade_to_v2(&self) -> Result<()> {
+        open(&self.inner, |a| Ok(a.session_mut().upgrade_to_v2()?))
+    }
+
     /// The primary profile.
     pub fn profile(&self) -> Result<Profile> {
         open(&self.inner, |a| Ok(a.session().profile().into()))
@@ -428,7 +441,13 @@ pub fn heap_wiping_enabled() -> bool {
     cfg!(feature = "wipe-alloc")
 }
 
-/// Total vault file size in bytes (identical for every vault of this format version).
+/// Size after explicit upgrade.
+#[uniffi::export]
+pub fn vault_v2_file_len() -> u64 {
+    core::V2_FILE_LEN as u64
+}
+
+/// Default v1 file size before explicit upgrade.
 #[uniffi::export]
 pub fn vault_file_len() -> u64 {
     core::FILE_LEN as u64

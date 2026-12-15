@@ -60,6 +60,10 @@ PIN, the real PIN is just a wrong PIN.</sub>
 
 ## How it works
 
+The [alpha.8 packages](https://github.com/dsidxavekko/duress-vault/releases/tag/v0.1.0-alpha.8)
+and quick start use **format v1**. This branch also includes an [experimental v2 API](docs/API.md#experimental-v2)
+for changing a profile’s own PIN. Migration is explicit and one-way. Alpha.8 cannot open a migrated file.
+
 ```mermaid
 flowchart LR
     PIN([PIN entered]) --> KDF["One Argon2id<br/>+ hardware device secret"]

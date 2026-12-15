@@ -1,4 +1,4 @@
-//! On-disk format v1 (see `docs/SPEC.md`, sections 2–3).
+//! On-disk formats v1 and v2 (see `docs/SPEC.md`, sections 2–3).
 
 use zeroize::Zeroizing;
 
@@ -15,6 +15,8 @@ pub const HEADER_LEN: usize = 4 * 5 + 32;
 pub const INNER_LEN: usize = HEADER_LEN + SLOT_COUNT * SLOT_LEN;
 pub const FILE_LEN: usize = 1 + NONCE_LEN + INNER_LEN + TAG_LEN;
 
+const WRAP_LEN: usize = NONCE_LEN + 32 + TAG_LEN;
+pub const V2_FILE_LEN: usize = FILE_LEN + SLOT_COUNT * WRAP_LEN;
 const KEY_LEN: usize = 32;
 const SLOT_HEADER_LEN: usize = 1 + 4;
 const DIR_ENTRY_LEN: usize = 1 + 1 + KEY_LEN;
@@ -72,13 +74,14 @@ pub struct Header {
 /// The vault after removing the outer seal: header plus fixed-size slot ciphertexts.
 #[derive(Clone)]
 pub struct VaultFile {
+    pub wraps: Option<Vec<Vec<u8>>>,
     pub header: Header,
     pub slots: Vec<Vec<u8>>,
 }
 
 impl VaultFile {
     pub fn parse(inner: &[u8]) -> Result<Self> {
-        if inner.len() != INNER_LEN {
+        if ![INNER_LEN, INNER_LEN + WRAP_LEN * SLOT_COUNT].contains(&inner.len()) {
             return Err(Error::Corrupt);
         }
         let mut r = Reader::new(&inner[..HEADER_LEN]);
@@ -87,8 +90,10 @@ impl VaultFile {
         let failed_attempts = r.u32()?;
         let salt = r.array32()?;
         kdf.validate().map_err(|_| Error::Corrupt)?;
-        let slots = inner[HEADER_LEN..].as_chunks::<SLOT_LEN>().0.iter().map(|s| s.to_vec()).collect();
-        Ok(Self { header: Header { kdf, max_attempts, failed_attempts, salt }, slots })
+        let slots = inner[HEADER_LEN..INNER_LEN].as_chunks::<SLOT_LEN>().0.iter().map(|s| s.to_vec()).collect();
+        let wraps = (inner.len() > INNER_LEN)
+            .then(|| inner[INNER_LEN..].as_chunks::<WRAP_LEN>().0.iter().map(|w| w.to_vec()).collect());
+        Ok(Self { wraps, header: Header { kdf, max_attempts, failed_attempts, salt }, slots })
     }
 
     pub fn to_bytes(&self) -> Vec<u8> {
@@ -103,13 +108,18 @@ impl VaultFile {
             out.extend_from_slice(s);
         }
         debug_assert_eq!(out.len(), INNER_LEN);
+        if let Some(wraps) = &self.wraps {
+            for wrap in wraps {
+                out.extend_from_slice(wrap);
+            }
+        }
         out
     }
 
     pub fn slot_aad(&self, index: usize) -> Vec<u8> {
         let h = &self.header;
         let mut aad = Vec::with_capacity(SLOT_AAD_LABEL.len() + 1 + 12 + 32);
-        aad.extend_from_slice(SLOT_AAD_LABEL);
+        aad.extend_from_slice(if self.wraps.is_some() { b"duress/v2/slot" } else { SLOT_AAD_LABEL });
         aad.push(index as u8);
         for v in [h.kdf.m_cost_kib, h.kdf.t_cost, h.kdf.p_cost] {
             aad.extend_from_slice(&v.to_le_bytes());
@@ -121,6 +131,55 @@ impl VaultFile {
     /// Fills a slot with fresh random bytes (empty slot / wipe).
     pub fn randomize_slot(&mut self, index: usize) {
         crypto::random_bytes(&mut self.slots[index]);
+        if let Some(wraps) = &mut self.wraps {
+            crypto::random_bytes(&mut wraps[index]);
+        }
+    }
+
+    pub fn init_wraps(&mut self) {
+        let mut wraps = vec![vec![0; WRAP_LEN]; SLOT_COUNT];
+        for w in &mut wraps {
+            crypto::random_bytes(w);
+        }
+        self.wraps = Some(wraps);
+    }
+
+    fn wrap_aad(&self, index: usize) -> Vec<u8> {
+        let mut aad = self.slot_aad(index);
+        aad.extend_from_slice(b"/pin-wrap");
+        aad
+    }
+
+    pub fn bind_pin(&mut self, index: usize, pin: &Key, data: &Key) {
+        let aad = self.wrap_aad(index);
+        if let Some(wraps) = &mut self.wraps {
+            wraps[index] = crypto::seal(pin, &aad, data.as_ref());
+        }
+    }
+
+    pub fn provision(&mut self, index: usize, pin: Key) -> Key {
+        if self.wraps.is_none() {
+            return pin;
+        }
+        let data = crypto::random_key();
+        self.bind_pin(index, &pin, &data);
+        data
+    }
+
+    pub fn resolve(&self, index: usize, pin: &[u8; 32]) -> Option<Key> {
+        match &self.wraps {
+            None => Some(Zeroizing::new(*pin)),
+            Some(wraps) => {
+                let plain = crypto::open(pin, &self.wrap_aad(index), &wraps[index])?;
+                let mut key = Zeroizing::new([0; 32]);
+                key.copy_from_slice(&plain);
+                Some(key)
+            }
+        }
+    }
+
+    pub fn binding(&self, index: usize) -> Option<Vec<u8>> {
+        self.wraps.as_ref().map(|w| w[index].clone())
     }
 
     /// Tries to decrypt a slot; `None` if `key` does not open it.
@@ -151,7 +210,8 @@ impl VaultFile {
     pub fn any_opens(&self, key: &[u8; 32]) -> bool {
         let mut found = false;
         for i in 0..SLOT_COUNT {
-            found |= self.try_open(i, key).is_some();
+            found |=
+                if self.wraps.is_some() { self.resolve(i, key).is_some() } else { self.try_open(i, key).is_some() };
         }
         found
     }
