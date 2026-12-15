@@ -103,15 +103,21 @@ pub trait VaultStorage: Send + Sync {
     fn store(&self, bytes: Vec<u8>) -> std::result::Result<(), StorageError>;
 }
 
-struct ForeignStorage(Arc<dyn VaultStorage>);
+/// The app's storage, and the lock file shared with other processes if the app named one.
+struct ForeignStorage(Arc<dyn VaultStorage>, Option<core::LockFile>);
 
 /// One lock for every foreign storage in the process: two `withStorage` vaults on the same foreign object cannot be
 /// recognised as such, so all of them are serialised together. Apps rarely have more than one vault.
 static FOREIGN_LOCK: std::sync::LazyLock<core::InProcessLock> = std::sync::LazyLock::new(core::InProcessLock::new);
 
 impl core::Storage for ForeignStorage {
+    /// With a lock file, its file lock alone: it excludes other processes and other vaults in this one (as for
+    /// `with_file`), so taking `FOREIGN_LOCK` as well would add nothing.
     fn lock(&self) -> std::io::Result<core::StorageLock> {
-        Ok(FOREIGN_LOCK.acquire())
+        match &self.1 {
+            Some(file) => file.acquire(),
+            None => Ok(FOREIGN_LOCK.acquire()),
+        }
     }
 
     fn load(&self) -> std::io::Result<Option<Vec<u8>>> {
@@ -229,7 +235,20 @@ impl Vault {
     /// Vault stored by the app's own storage implementation.
     #[uniffi::constructor]
     pub fn with_storage(storage: Arc<dyn VaultStorage>, config: VaultConfig) -> Result<Arc<Self>> {
-        Ok(Arc::new(Self { inner: core::Vault::new(ForeignStorage(storage), options(config)?) }))
+        Ok(Arc::new(Self { inner: core::Vault::new(ForeignStorage(storage, None), options(config)?) }))
+    }
+
+    /// Vault stored by the app's own storage, which more than one process can reach (an app and its extension, a
+    /// widget or a second process). Every read–change–write holds a lock on `lock_path`, a file every process
+    /// must name the same way; it holds no data. Pick a neutral name next to the app's other files.
+    #[uniffi::constructor]
+    pub fn with_storage_and_lock_file(
+        storage: Arc<dyn VaultStorage>,
+        lock_path: String,
+        config: VaultConfig,
+    ) -> Result<Arc<Self>> {
+        let lock = Some(core::LockFile::new(lock_path));
+        Ok(Arc::new(Self { inner: core::Vault::new(ForeignStorage(storage, lock), options(config)?) }))
     }
 
     pub fn is_initialized(&self) -> Result<bool> {

@@ -276,4 +276,5 @@ sets from the same IP — which links the decoy to the real wallet. Sync only th
 - No help if the attacker knows the xpub or the expected balance (A3) — then only panic helps.
 - Several processes or Flutter isolates may open the same vault file: `FileStorage` (`Vault.withFile(path, config)` in the
   bindings) takes a lock on `<name>.lock` for every read–change–write. Storage you implement yourself
-  (`VaultStorage`) gets no such lock — serialise writers yourself if more than one process can reach it.
+  (`VaultStorage`) is locked only within the process by `Vault.withStorage`; if more than one process can reach it,
+  use `Vault.withStorageAndLockFile(storage, lockPath, config)` with the same lock path in every process.

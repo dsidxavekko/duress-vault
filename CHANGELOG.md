@@ -15,6 +15,12 @@ otherwise one slot at a time as each PIN is used ([SPEC §10.3](docs/SPEC.md#103
 
 ## Unreleased
 
+### Added
+
+- `Vault.withStorageAndLockFile(storage, lockPath, config)` locks app-implemented storage across
+  processes (an app and its extension or widget) with a lock file every process names. In Rust,
+  `LockFile` gives a custom `Storage` the same lock as `FileStorage`. See the [API notes](docs/API.md).
+
 ### Fixed
 
 - With `--strict`, a device warning now marks that run as failed in text and JSON, matching the

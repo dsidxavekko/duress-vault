@@ -26,6 +26,7 @@ every call that sets a PIN, and every call that changes the vault writes the fil
 | --- | --- | --- |
 | `Vault.withFile(path, config)` | `Vault` | The vault in one file. Locks `<path>.lock` for every operation, so several processes and isolates can share it. Pick a neutral name. |
 | `Vault.withStorage(storage, config)` | `Vault` | The vault in storage you implement (`VaultStorage`). All `withStorage` vaults in the process share one lock, so several `Vault` objects, threads or isolates on the same storage are safe; there is no cross-process lock. `load`/`store` must not call back into a vault. |
+| `Vault.withStorageAndLockFile(storage, lockPath, config)` | `Vault` | As `withStorage`, for storage more than one process can reach (an app and its extension or widget, a second process). Every operation locks the file at `lockPath`, which holds no data; every process must name the same path, and a symlink there is refused. Pick a neutral name. |
 | `isInitialized()` | `bool` | Whether the file exists. Says nothing about the number of profiles. |
 | `create(config, primaryPin, profile)` | `Admin` | Creates a vault with the real profile only. `AlreadyInitialized` if one exists. |
 | `unlock(pin)` | `Session` | Opens whichever profile `pin` belongs to. A panic PIN wipes its targets and returns the decoy it opens. Never reveals which kind was opened. |
@@ -119,7 +120,7 @@ opaque.
 | `load()` | The stored bytes, or `null` if nothing was stored yet. |
 | `store(bytes)` | Replace the bytes **atomically**: a reader sees the old or the new content, never a mix. |
 
-Throw `StorageError.Failed` on I/O errors. If more than one process can reach the storage, serialise writers
+Throw `StorageError.Failed` on I/O errors. If more than one process can reach the storage, use `Vault.withStorageAndLockFile`, serialise writers
 yourself, or use `Vault.withFile`. Never return an older version than the last one stored (no restore from
 snapshots, backups or a write-ahead log): the failed-attempt counter lives in these bytes, and rolling them back
 undoes counted attempts.
