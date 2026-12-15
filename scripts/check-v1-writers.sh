@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-for n in {1..8}; do
+for n in {1..9}; do
   tag="v0.1.0-alpha.$n"
   mkdir "$work/$tag"
   git archive "$tag" Cargo.toml Cargo.lock crates | tar -x -C "$work/$tag"

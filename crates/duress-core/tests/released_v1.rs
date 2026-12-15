@@ -1,4 +1,4 @@
-// The same deterministic file was produced by alpha.1 through alpha.8.
+// The same deterministic file was produced by alpha.1 through alpha.9.
 // See scripts/check-v1-writers.sh. Never regenerate this with the reader under test.
 use duress_core::{Error, FileStorage, Vault, VaultOptions};
 use std::time::Duration;
