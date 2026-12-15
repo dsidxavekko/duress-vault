@@ -211,6 +211,32 @@ class DuressInstrumentedTest {
         }
     }
 
+    /** The bytes stay in the app's storage; the lock file the app names holds no data and is never a symlink. */
+    @Test
+    fun storageWithLockFile() {
+        val dir = File(InstrumentationRegistry.getInstrumentation().targetContext.cacheDir, "lockfile-test")
+        dir.deleteRecursively()
+        dir.mkdirs()
+        try {
+            val lock = File(dir, "c7.lock")
+            val storage = MemStorage()
+            val v = Vault.withStorageAndLockFile(storage, lock.path, noDelay)
+            v.create(fast, b("482915"), prof("real"))
+            assertEquals(vaultFileLen().toInt(), storage.data!!.size)
+            assertEquals(0L, lock.length())
+            assertEquals("real", String(v.unlock(b("482915")).profile().secret))
+            assertThrows<DuressException.InvalidPin> { v.unlock(b("999999")) }
+
+            val linked = File(dir, "linked.lock")
+            android.system.Os.symlink(File(dir, "elsewhere").path, linked.path)
+            val viaLink = Vault.withStorageAndLockFile(storage, linked.path, noDelay)
+            assertThrows<DuressException.Io> { viaLink.unlock(b("482915")) }
+            assertTrue(!File(dir, "elsewhere").exists())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     @Test
     fun bip85() {
         assertEquals(1001u, coldcardDecoyIndex(24u, 1u))

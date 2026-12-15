@@ -3,7 +3,7 @@
 > **For:** wallet developers. **You get:** a working integration on Android (Kotlin), iOS (Swift) or Flutter
 > (Dart), from install to the checks before you ship.
 
-This guide targets **alpha.8 and format v1**. The [experimental migration](API.md#experimental-v2) requires a source build.
+This guide targets **alpha.9 and format v1**. The [experimental migration](API.md#experimental-v2) requires a source build.
 
 **Contents:** [The idea](#1-the-idea-in-five-sentences) · [What you call](#2-what-you-call-and-when) ·
 [Install](#3-install) · [Step by step](#4-step-by-step) · [Easy to get wrong](#5-things-that-are-easy-to-get-wrong) ·
@@ -64,7 +64,7 @@ Prebuilt packages are attached to each [GitHub release](https://github.com/dsidx
 
 ```kotlin
 dependencies {
-    implementation(files("libs/duress-android-0.1.0-alpha.8.aar"))
+    implementation(files("libs/duress-android-0.1.0-alpha.9.aar"))
     implementation("net.java.dev.jna:jna:5.19.1@aar") // the Kotlin bindings call the native library through JNA
 }
 ```
@@ -78,14 +78,14 @@ native wallet: follow [ANDROID.md](ANDROID.md) step by step.
 Dependencies → Add Local…), then `import Duress`. iOS 15+, device (arm64) and simulator (arm64 and x86_64, i.e. Apple Silicon and Intel Macs).
 
 The [Swift example](IOS.md) in the source checkout demonstrates switching profiles and locking
-a file-backed session. It was added after the alpha.8 ZIP. Use the source checkout for this test.
+a file-backed session. It needs alpha.9 or newer. Run it from the source checkout.
 
 **Flutter.** Unzip `duress-dart-<version>.zip` next to your app and add a path dependency:
 
 ```yaml
 dependencies:
   duress:
-    path: ../duress-dart-0.1.0-alpha.8
+    path: ../duress-dart-0.1.0-alpha.9
 ```
 
 The package's build hook (Dart native assets, Dart 3.10+) bundles the right prebuilt library for Android, iOS,

@@ -2,7 +2,7 @@
 # Compare a trusted local release tag with this checkout on the same host.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-tag="${1:-v0.1.0-alpha.8}"
+tag="${1:-v0.1.0-alpha.9}"
 [[ "$tag" =~ ^v[0-9][0-9a-zA-Z.-]*$ ]] || { echo "Expected a release tag" >&2; exit 2; }
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT

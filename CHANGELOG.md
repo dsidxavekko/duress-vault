@@ -15,17 +15,21 @@ otherwise one slot at a time as each PIN is used ([SPEC §10.3](docs/SPEC.md#103
 
 ## Unreleased
 
+### Experimental
+
+- Added explicit one-way migration from v1 to v2 and PIN changes through a primary or decoy session.
+  Creation still writes v1. Before testing migration, update every reader and allow 16,925 bytes in
+  custom storage. Released packages through alpha.9 cannot reopen v2. See the [API notes](docs/API.md#experimental-v2).
+
+## 0.1.0-alpha.9 — 2026-12-15
+
+Vault format v1 is unchanged. The public API only adds `Vault.withStorageAndLockFile` and, in Rust, `LockFile`.
+
 ### Added
 
 - `Vault.withStorageAndLockFile(storage, lockPath, config)` locks app-implemented storage across
   processes (an app and its extension or widget) with a lock file every process names. In Rust,
   `LockFile` gives a custom `Storage` the same lock as `FileStorage`. See the [API notes](docs/API.md).
-
-### Experimental
-
-- Added explicit one-way migration from v1 to v2 and PIN changes through a primary or decoy session.
-  Creation still writes v1. Before testing migration, update every reader and allow 16,925 bytes in
-  custom storage. Released packages through alpha.8 cannot reopen v2. See the [API notes](docs/API.md#experimental-v2).
 
 ### Fixed
 

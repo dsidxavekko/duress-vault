@@ -8,7 +8,7 @@ secrets and reduced costs in the test are synthetic. For a real app, follow the
 ## Run the example
 
 Use a source checkout containing [PR #37](https://github.com/dsidxavekko/duress-vault/pull/37).
-The published alpha.8 ZIP predates this example. On a Mac with the [iOS prerequisites](DEVELOPMENT.md#development-environment),
+Releases before alpha.9 predate this example. On a Mac with the [iOS prerequisites](DEVELOPMENT.md#development-environment),
 start in the repository root.
 
 ```bash
