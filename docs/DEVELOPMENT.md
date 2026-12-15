@@ -468,6 +468,19 @@ Before preparing a tag, follow the [rehearsal checklist](VALIDATION.md#rehearse-
 It covers the manual workflow, installation tests, archive verification and size report.
 The rehearsal renders the Unreleased section. Run it before renaming that section for the tag.
 
+Once the candidate commit is on `main`, also run the three extended
+[Daytona checks](#run-the-daytona-linux-checks) on it. Start each one only after the previous run has finished: the workflow
+allows one running and one queued run, so a third dispatch cancels the queued one.
+
+```bash
+gh workflow run daytona.yml --ref main -f check=v1-writers
+gh workflow run daytona.yml --ref main -f check=timing-repeat
+gh workflow run daytona.yml --ref main -f check=model-soak
+```
+
+All three must pass before tagging. Together they take about 20 minutes and cost
+well under $0.20.
+
 To package locally, stage the files listed at the top of [package-release.sh](../scripts/package-release.sh).
 Use an empty output directory. The script runs [verify_release.py](../scripts/verify_release.py)
 before returning. Keep the base versions in `Cargo.toml` and `dart/duress/pubspec.yaml` aligned.

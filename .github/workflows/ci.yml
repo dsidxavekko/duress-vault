@@ -89,6 +89,26 @@ jobs:
       - name: Cargo.lock unchanged
         run: git diff --exit-code Cargo.lock
 
+  rust-arm64:
+    # The test suite on 64-bit ARM Linux (free GitHub-hosted runner for public repositories). Lints, docs and
+    # formatting are architecture-independent and stay in the Rust job above.
+    name: Rust (Linux ARM64)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.100.1" # pinned: bump by hand together with the other workflows (DEVELOPMENT.md)
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo test --locked --workspace --features duress-core/insecure-test-rng
+      - run: cargo test --locked -p duress-core
+      - name: Cargo.lock unchanged
+        run: git diff --exit-code Cargo.lock
+
   compatibility:
     name: Public API and v1 benchmarks
     needs: changes
@@ -264,7 +284,7 @@ jobs:
   # skipped for a documentation-only change, fails otherwise.
   result:
     name: CI result
-    needs: [changes, rust, compatibility, timing, coverage, msrv, reference, checker, bindings, guide-examples]
+    needs: [changes, rust, rust-arm64, compatibility, timing, coverage, msrv, reference, checker, bindings, guide-examples]
     if: always()
     runs-on: ubuntu-latest
     steps:
