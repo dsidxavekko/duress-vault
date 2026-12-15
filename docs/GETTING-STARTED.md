@@ -76,6 +76,8 @@ native wallet: follow [ANDROID.md](ANDROID.md) step by step.
 **iOS.** Unzip `duress-ios-<version>.zip` and add the folder as a local Swift package (Xcode → Add Package
 Dependencies → Add Local…), then `import Duress`. iOS 15+, device (arm64) and simulator (arm64 and x86_64, i.e. Apple Silicon and Intel Macs).
 
+See the [Swift example](IOS.md) for a file-backed session, profile switching and locking.
+
 **Flutter.** Unzip `duress-dart-<version>.zip` next to your app and add a path dependency:
 
 ```yaml

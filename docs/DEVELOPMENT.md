@@ -33,6 +33,7 @@ It adds 288 bytes of key envelopes. The measurements and Python reference reader
 | `ios/` | Swift package with an XCFramework (iPhone + simulator) and tests; `scripts/build-ios.sh` builds the libraries and generates Swift |
 | `dart/duress` | Dart package: `pubspec`, Native Assets build hook (Android, iOS, macOS, Linux), PIN scenario and timing checks, tests; generated code and libraries are not in git |
 | `demo/flutter` | Flutter demo: real, duress and panic PINs on one screen, device secret; end-to-end test on Android and iOS |
+| `tools/duress` | Local build environment checks for Rust, Android, iOS and Dart |
 | `tools/duress-check` | Integration checker: static scan and the joined pass/fail report |
 | `reference/python` | Independent pure-Python reader written from SPEC only (tests only) |
 | `tests/python` | Tests of the generated Python bindings, interop with the independent reader, tests of the checker |
@@ -171,21 +172,26 @@ file, the FFI layer 95 %, the build-time Dart generator 74 %). Notable changes g
 | `crates/duress-core/tests/vault.rs` | Vault behaviour: PINs, panic, counter, tampering, timing, sizes; every outcome writes the file exactly twice (wrong PIN, auto-wipe, malformed slots and a broken panic decoy included); a decoy re-sealed as primary with a forged directory gets no management; a panic slot naming itself fails safe; damaged decoys are listed, unreadable and removable; `FileStorage` reads an oversized file only up to the v2 size plus one byte and never reuses or follows a planted `.tmp` or `.lock` (the forged-directory and file-storage tests fail without their fixes). Covers concurrent settings edits, slot reuse and I/O failures before and after replacement. Four v2 tests cover migration, rotation, slot reuse, device binding, attempt limits and failed writes. Five tests need `insecure-test-rng` | 44–49 |
 | `crates/duress-core/tests/attempt_counter.rs` | The attempt counter set directly in the file: a decoy or panic unlock returns only its own attempt; a saturated counter (2³²−1) is never lowered by a wrong, decoy or panic PIN; the primary PIN resets it (fails without the fix) | 3 |
 | `crates/duress-core/tests/timing.rs` | Unlock time does not reveal the outcome: timed unlocks per outcome on fresh vaults (60 with padding, 200 without), Welch's t between every pair below 4.5 with padding. Every outcome writes the file twice, so the control run without padding injects one extra write into wrong-PIN unlocks and must see that difference (the size of leak the test has to catch; with 60 samples the absolute t statistic once reached only 4.14 on a CI runner). The slowest 10 % of each pair is cropped first, as in dudect, so stalls on shared CI runners do not hide a constant leak (checked on synthetic data). Four measurements run separately in CI. The synthetic check runs by default | 5 |
+| `crates/duress-core/tests/storage_faults.rs` | Inject failed locks, denied reads, full storage and read-only writes during creation and settings edits | 2 |
+| `crates/duress-core/tests/released_v1.rs` | Read a shared alpha.1–alpha.8 fixture, edit settings, reopen and check profile isolation and panic behavior | 1 |
 | `crates/duress-core/tests/recovery.rs` | A child process exits with the file lock held before either replacement or after both. Six cases cover primary and panic PINs, staged partial temporary files, counter recovery, decoy access and the point at which the primary PIN stops working. This models process exit only and does not simulate power loss. | 1 |
 | `crates/duress-core/tests/locking.rs` | Locking: two vaults on one file, on one `MemoryStorage` and on a custom storage with an `InProcessLock` count every attempt; another process is blocked by the file lock; the in-process lock is exclusive and released on drop, also on a panic; the lock file is neutral (the lock tests fail with the lock removed) | 6 |
-| `tests/python/test_duress_check.py` | Integration checker: a clean app passes; planted leaks in Dart, Kotlin (including Compose interceptor scope), Swift (SwiftUI and UIKit), React Native JSX, manifests and layouts are reported by the right rule at the right line; comments, strings and escapes; ignores; CLI and JSON; device reports joined with the scan (missing parts with and without `--all`, failing runs, reports that claim a pass they do not have, warnings with `--strict`, timing outcomes required with `--all`, empty `--run-id`, unreadable or malformed lines, NaN/Infinity); a long qualifier chain scans in linear time (no regex backtracking). Checked with mutants (each planted checker bug fails a test). Guardrails: `minUnlockMs` 0 or below 750, a `KdfConfig` below the defaults and `Vault.withStorage` are reported in Dart, Kotlin and Swift, not in test directories | 57 |
+| `tests/python/test_duress_check.py` | Integration checker: a clean app passes; planted leaks in Dart, Kotlin (including Compose interceptor scope), Swift (SwiftUI and UIKit), React Native JSX, manifests and layouts are reported by the right rule at the right line; comments, strings and escapes; ignores; CLI, grouped summaries, Markdown and JSON; device reports joined with the scan (missing parts with and without `--all`, failing runs, reports that claim a pass they do not have, warnings with `--strict`, timing outcomes required with `--all`, empty `--run-id`, unreadable or malformed lines, NaN/Infinity); a long qualifier chain scans in linear time (no regex backtracking). Checked with mutants (each planted checker bug fails a test). Guardrails: `minUnlockMs` 0 or below 750, a `KdfConfig` below the defaults and `Vault.withStorage` are reported in Dart, Kotlin and Swift, not in test directories | 61 |
 | `crates/duress-core/tests/model.rs` | 256 random sequences of up to 40 actions against a reference model | 1 (property) |
 | `crates/duress-core/src/format.rs`, `src/vault.rs` | Slot and header parsing on random and corrupted data; only canonical slots decode (zero padding, no duplicate indices); a planted header above the KDF bounds is `Corrupt` before any Argon2id work and `create` refuses one | 9 |
 | `crates/duress-core/tests/vectors.rs` | Test vectors; with `insecure-test-rng`, byte-for-byte regeneration, a malformed panic slot wipes in the one final write, a damaged panic slot blocks only a decoy's PIN change | 1–5 |
 | `crates/duress-core/tests/bip85.rs` | Official BIP-85 test vectors, Coldcard indexes | 4 |
 | `crates/duress-ffi/tests/ffi.rs` | The FFI layer from Rust: every exported method, argument conversion (profile ids above one byte are unknown, not truncated; a device secret must be 32 bytes) and the mapping of every core and storage error; separate `withStorage` vaults on one storage count every attempt (fails without the process-wide lock) | 11 |
-| `tests/python/test_release_notes.py` | Exact tag selection, Markdown links and rejection of missing, empty or duplicate changelog sections | 3 |
+| `tests/python/test_doctor.py` | SDK version boundaries and optional platform selection | 2 |
+| `tests/python/test_release_assets.py` | Pack synthetic platform outputs, reject missing, empty, modified and extra assets, check repacking and size comparisons | 7 |
+| `tests/python/test_release_notes.py` | Tag selection, dry-run notes, Markdown links and rejection of missing, empty or duplicate changelog sections | 4 |
 | `tests/python/test_bindings.py` | Python bindings | 9 |
 | `tests/python/test_interop.py` | Files between the Python reference and Rust, both ways; the attempt counter saturates at 2³²−1 on both sides, and a decoy or panic unlock does not lower a saturated counter | 4 |
 | `reference/python/check_vectors.py` | Independent reader against the test vectors + RFC vectors for the primitives | 6 vectors |
 | `dart/duress/test/duress_test.dart` | Dart bindings, including storage implemented in Dart | 10 |
 | `dart/duress/test/bindings_patches_test.dart` | The `duress-dart-gen` patches in the generated code: the contract check runs before the first native call (also in a fresh isolate without the app calling it) and is memoized; diagnostic messages interpolate their values; `String` arguments round-trip and their UTF-8 copies are zeroed | 8 |
 | `android/duress/src/test/kotlin/io/duress/check/CheckTest.kt` | Kotlin PIN scenario and timing check on the JVM (`:duress:testDebugUnitTest`), the same cases as the Dart tests, `ignoreStateKeys` included | 13 |
+| `ios/Tests/DuressTests/IntegrationExample.swift` | File-backed session lifecycle, settings isolation, failed unlock and explicit lock | 1 |
 | `ios/Tests/DuressTests/DuressTests.swift` | iOS build on the simulator via Swift: PINs, panic, management, Secure Enclave when available, Argon2id timing (Keychain may skip without an entitled host app) | 9 |
 | `dart/duress/test/pin_scenario_test.dart` | PIN scenario against a fake app: a correct integration passes (15 checks, 13 without state); six planted bugs each fail exactly the expected checks; lock only after an open screen; no PIN in logs or details. Checked with mutants. Also the report line (JSON, no PIN values); `ignoreStateKeys`: a changing timestamp fails both state checks without it and passes with it, globs must match the whole key, a key that is not ignored still fails, patterns that ignore every key are refused | 28 |
 | `dart/duress/test/timing_check_test.dart` | Timing harness with a fake clock: Welch's t against a hand-computed value, cropping of stalled samples before it (as in timing.rs; a leak hidden by stalls fails, equal samples with stalls pass), medians, a planted +8 ms leak fails, reset and PIN entry are not timed, shuffled and reproducible order, argument errors. Checked with mutants. Also the report line (medians, pairs, no raw samples); constant samples with different means fail | 36 |
@@ -242,6 +248,11 @@ zip and AAR containers are not byte-identical (archive timestamps); their conten
 the build provenance attestation.
 
 ## How to run everything
+
+Run `tools/duress doctor` from the checkout for core prerequisites. Add `--platform android`,
+`--platform ios`, `--platform dart` or `--platform all` for platform checks. The command exits
+with status 1 if any selected check fails. Set `JAVA_HOME` and `ANDROID_HOME` for Android.
+It checks tool versions, SDK availability and installed Rust targets without installing anything.
 
 CI runs the same commands on every push and pull request (`.github/workflows`): `ci.yml` (Rust, Python, Dart),
 `mobile.yml` (Kotlin tests and the Flutter demo e2e on an Android emulator; Swift tests and the demo e2e on an iOS
@@ -340,6 +351,58 @@ Fuzzing (nightly Rust, `cargo install cargo-fuzz`):
 cd fuzz && cargo +nightly fuzz run vault_ops -- -max_total_time=600
 ```
 
+### V1 compatibility and performance
+
+On macOS, `scripts/interop-v1.sh` generates host bindings and runs a four-by-four exchange between
+Rust, Kotlin/JVM, Swift and Dart. Each writer creates a synthetic file with binary payload bytes
+and its own settings. Each reader opens a fresh copy. The test uses the Kotlin compiler and desktop
+JNA in the pinned Gradle distribution, JDK 21, Swift and Dart. The iOS workflow runs this on the host.
+The separate Android and iOS jobs exercise their respective mobile builds.
+
+To check the default public Rust API of both `duress-core` and `duress-ffi`, install
+`cargo install cargo-semver-checks --version 0.52.0 --locked` and run `scripts/check-api.sh` with
+the alpha.8 commit available locally. CI runs this before the benchmark. This checks Rust source
+compatibility. The generated-language consumers provide separate coverage for selected calls.
+
+The workspace test `released_v1` opens [a frozen file](../tests/compat/v1.bin) with synthetic data.
+Each release from alpha.1 through alpha.8 produced those same bytes for this scenario. To check the
+writers, run `scripts/check-v1-writers.sh` with those trusted tags available locally. It builds the
+[fixture writer](../tests/compat/write_v1.rs) in temporary source trees with deterministic test randomness.
+Keep the fixture independent of the current reader. One fixture covers a shared configuration, so the
+KDF limits and other compatibility notes in the changelog still apply.
+
+Run `scripts/bench-v1.sh v0.1.0-alpha.8` on an idle host to compare a trusted local release tag with
+the checkout. Both builds run the same Rust example in release mode. It uses in-memory storage, the
+default creation parameters, a synthetic device secret and zero minimum delay. Each operation gets
+one warm-up and eleven samples per run. Settings samples average 50 writes each. The report compares medians across three alternating runs
+in microseconds. Positive changes mean longer operations. Repeat unexpected changes on the same host
+before drawing conclusions. The report appears in the CI job summary without a pass/fail threshold. Keep the statistical timing suite separate.
+
+### Release rehearsal
+
+Run the **Release** workflow manually on a branch for a dry run. It renders the Unreleased section
+against the selected commit and builds packages with a `-dry-run` suffix. The manual path skips
+the prior CI run lookup. Signing and publication require a separate version-tag push and the
+release environment approval. The manual run produces workflow artifacts only.
+
+The release jobs build an Android APK with the AAR and inspect both native libraries for each ABI,
+run a Swift package test on an iPhone simulator, and run a Dart consumer on Linux and macOS.
+For local checks, use a matching set of trusted packages, with one archive per platform in `dist`.
+
+```bash
+scripts/test-package.sh android dist/duress-android-*.aar
+scripts/test-package.sh ios dist/duress-ios-*.zip
+scripts/test-package.sh dart dist/duress-dart-*.zip
+python3 -I scripts/release_sizes.py dist --baseline tests/compat/sizes-alpha.8.json
+```
+
+Set `SIMULATOR` to choose a device ID for the Swift test. Each consumer uses a temporary project.
+The size report compares archive bytes, uncompressed native libraries and total XCFramework contents.
+The [baseline](../tests/compat/sizes-alpha.8.json) comes from the three published alpha.8 archives
+verified against their released SHA256SUMS. Run `python3 -I scripts/release_sizes.py dist` for
+a fresh JSON snapshot. Keep it outside `dist`. CI uploads it separately as `release-sizes`.
+Differences can include changes in compiler, platform or compression.
+
 ### Release
 
 The maintainer prepares a release with a version starting with the crate version in `Cargo.toml`.
@@ -364,7 +427,13 @@ git tag -a v0.1.0-alpha.8 -m "duress-vault 0.1.0-alpha.8" && git push origin v0.
 The `Release` workflow first checks that `CI`, `Mobile` and `Fuzz` passed on the tagged commit, or on its newest
 ancestor they ran on when only documentation changed since (`scripts/release-gate.sh`; run it locally before tagging), then
 builds and publishes the pre-release. To check packaging locally, stage the pieces as
-described at the top of `scripts/package-release.sh` and run it.
+described at the top of `scripts/package-release.sh` and run it with an empty output directory.
+The packager runs `scripts/verify_release.py` before upload. It checks archive structure, CRCs,
+required files, the three Android ABIs, both XCFramework slices and both checksum lists. To repeat
+the checks, run `python3 -I scripts/verify_release.py <version> dist` with the matching version
+and a directory containing only the four release files. The new Swift example is required for
+packages built from this checkout, so use the verifier from the corresponding source revision.
+These structural checks do not run the binaries or authenticate the publisher.
 
 Regenerate the test vectors (only after a deliberate format change):
 

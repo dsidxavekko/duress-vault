@@ -57,7 +57,7 @@ Dates depend on funding (grant applications are in progress) and on feedback fro
 - [ ] Talk to wallet teams: three teams (two of them Flutter wallets) contacted on 2026-12-02, then
       other wallets. Ask whether they would integrate the library directly or prefer a ready-made plugin (below);
       their answer sets the order of the next milestones.
-- [ ] Grant applications (HRF, OpenSats, ZCG, MAGIC) with an external audit as a separate milestone.
+- [ ] Grant applications (HRF, OpenSats, Spiral, ZCG, MAGIC, OTF) with an external audit as a separate milestone.
 
 ## Experimental work
 
