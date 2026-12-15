@@ -175,8 +175,35 @@ impl Storage for FileStorage {
     /// `flock` on Unix, `LockFileEx` on Windows, on `<name>.lock`. Advisory: it excludes other users of this
     /// library (any process, any `Vault` instance), not arbitrary programs.
     fn lock(&self) -> io::Result<StorageLock> {
-        let f =
-            private(OpenOptions::new().read(true).write(true).create(true).truncate(false)).open(self.lock_path())?;
+        LockFile::new(self.lock_path()).acquire()
+    }
+}
+
+/// A lock file for storage that more than one process can reach, when the bytes themselves do not live in a
+/// [`FileStorage`] (a database row, a keychain item, an app-group container). [`Storage::lock`] of such a storage
+/// can return [`LockFile::acquire`]; every process must name the same path. Takes the same lock as
+/// [`FileStorage`]: `flock` on Unix, `LockFileEx` on Windows, advisory, so it excludes other users of this library,
+/// not arbitrary programs. Two acquisitions in one process exclude each other too, but the lock is not reentrant.
+///
+/// The file holds no data and is created readable by its owner only; a symlink at the path is refused. Pick a
+/// neutral name (R10), and never the path of the vault data itself if that file is replaced on write.
+#[derive(Clone, Debug)]
+pub struct LockFile {
+    path: PathBuf,
+}
+
+impl LockFile {
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self { path: path.into() }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Blocks until no other holder has the lock, then holds it until the returned value is dropped.
+    pub fn acquire(&self) -> io::Result<StorageLock> {
+        let f = private(OpenOptions::new().read(true).write(true).create(true).truncate(false)).open(&self.path)?;
         f.lock()?;
         Ok(StorageLock { _file: Some(f), held: None })
     }

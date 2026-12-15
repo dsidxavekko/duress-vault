@@ -15,6 +15,12 @@ otherwise one slot at a time as each PIN is used ([SPEC §10.3](docs/SPEC.md#103
 
 ## Unreleased
 
+### Added
+
+- `Vault.withStorageAndLockFile(storage, lockPath, config)` locks app-implemented storage across
+  processes (an app and its extension or widget) with a lock file every process names. In Rust,
+  `LockFile` gives a custom `Storage` the same lock as `FileStorage`. See the [API notes](docs/API.md).
+
 ### Experimental
 
 - Added explicit one-way migration from v1 to v2 and PIN changes through a primary or decoy session.
