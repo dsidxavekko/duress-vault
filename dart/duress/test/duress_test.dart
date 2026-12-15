@@ -167,6 +167,41 @@ void main() {
     expect(sw.elapsedMilliseconds, greaterThanOrEqualTo(100));
   });
 
+  test('storage with a lock file', () {
+    final dir = Directory.systemTemp.createTempSync('c7');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final lock = '${dir.path}/c7.lock';
+    final storage = MemStorage();
+    final lv = Vault.withStorageAndLockFile(
+      storage: storage,
+      lockPath: lock,
+      config: noDelay,
+    );
+    lv.create(config: fast, primaryPin: b('482915'), profile: prof('real'));
+    // The bytes stay in the app's storage; the lock file holds no data.
+    expect(storage.data!.length, vaultFileLen());
+    expect(File(lock).lengthSync(), 0);
+    expect(s(lv.unlock(pin: b('482915')).profile().secret), 'real');
+    expect(
+      () => lv.unlock(pin: b('999999')),
+      throwsA(isA<InvalidPinDuressException>()),
+    );
+
+    // A symlink in place of the lock file is refused, not followed.
+    final other = Directory('${dir.path}/other')..createSync();
+    Link('${other.path}/c7.lock').createSync('${dir.path}/elsewhere');
+    final linked = Vault.withStorageAndLockFile(
+      storage: storage,
+      lockPath: '${other.path}/c7.lock',
+      config: noDelay,
+    );
+    expect(
+      () => linked.unlock(pin: b('482915')),
+      throwsA(isA<IoDuressException>()),
+    );
+    expect(File('${dir.path}/elsewhere').existsSync(), isFalse);
+  });
+
   test('BIP-85', () {
     expect(coldcardDecoyIndex(words: 24, n: 1), 1001);
     expect(

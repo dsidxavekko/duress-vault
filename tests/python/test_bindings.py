@@ -111,5 +111,45 @@ class Bindings(unittest.TestCase):
         self.assertEqual(len(words), 12)
 
 
+class LockFileStorage(unittest.TestCase):
+    """with_storage_and_lock_file keeps the bytes in the app's storage and locks the file the app names."""
+
+    def test_lock_file_holds_no_data_and_serialises_operations(self):
+        import fcntl
+        import threading
+
+        st = MemStorage()
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = os.path.join(tmp, "c7.lock")
+            v = d.Vault.with_storage_and_lock_file(st, lock, CFG)
+            v.create(FAST, b"482915", prof("real"))
+            self.assertEqual(len(st.data), d.vault_file_len())
+            self.assertEqual(os.path.getsize(lock), 0)
+            self.assertEqual(bytes(v.unlock(b"482915").profile().secret), b"real")
+
+            # Another holder of the same lock file (here: this test, as another process would) blocks the vault.
+            with open(lock, "rb") as held:
+                fcntl.flock(held, fcntl.LOCK_EX)
+                done = threading.Event()
+                errors = []
+
+                def wrong_pin():
+                    try:
+                        v.unlock(b"999999")
+                    except d.DuressError.InvalidPin:
+                        pass
+                    except Exception as e:  # noqa: BLE001
+                        errors.append(e)
+                    done.set()
+
+                t = threading.Thread(target=wrong_pin)
+                t.start()
+                self.assertFalse(done.wait(0.4), "unlock ran while another holder had the lock file")
+                fcntl.flock(held, fcntl.LOCK_UN)
+            self.assertTrue(done.wait(10))
+            t.join()
+            self.assertEqual(errors, [])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
