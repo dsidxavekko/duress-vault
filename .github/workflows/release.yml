@@ -176,7 +176,7 @@ jobs:
         run: |
           scripts/package-release.sh "$VERSION" staged dist
           scripts/test-package.sh dart "dist/duress-dart-$VERSION.zip"
-          python3 -I scripts/release_sizes.py dist --baseline tests/compat/sizes-alpha.8.json >> "$GITHUB_STEP_SUMMARY"
+          python3 -I scripts/release_sizes.py dist --baseline tests/compat/sizes-alpha.9.json >> "$GITHUB_STEP_SUMMARY"
           python3 -I scripts/release_sizes.py dist > sizes.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
