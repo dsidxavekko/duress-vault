@@ -3,6 +3,8 @@
 > **For:** wallet developers. **You get:** a working integration on Android (Kotlin), iOS (Swift) or Flutter
 > (Dart), from install to the checks before you ship.
 
+This guide targets **alpha.8 and format v1**. The [experimental migration](API.md#experimental-v2) requires a source build.
+
 **Contents:** [The idea](#1-the-idea-in-five-sentences) · [What you call](#2-what-you-call-and-when) ·
 [Install](#3-install) · [Step by step](#4-step-by-step) · [Easy to get wrong](#5-things-that-are-easy-to-get-wrong) ·
 [Timing](#6-timing-and-parameters) · [Before you ship](#7-before-you-ship)
