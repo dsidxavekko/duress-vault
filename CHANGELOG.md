@@ -13,7 +13,9 @@ vault files open unchanged. Changes that need action from an app are listed unde
 take. A future format change will come with a migration in the library: the whole file during a management session,
 otherwise one slot at a time as each PIN is used ([SPEC §10.3](docs/SPEC.md#103-format-migration-full-only-in-a-management-session-otherwise-per-slot)).
 
-## Unreleased
+## 0.1.0-alpha.9 — 2026-12-15
+
+Vault format v1 is unchanged. The public API only adds `Vault.withStorageAndLockFile` and, in Rust, `LockFile`.
 
 ### Added
 
