@@ -737,21 +737,33 @@ was skipped on that phone.
   `ios/DuressFFI.xcframework`, `ios/Sources/Duress/duress_ffi.swift` (`scripts/build-ios.sh`).
 - Contribution rules for AI assistants: `CLAUDE.md`.
 
-### Run the Daytona Linux pilot
+### Run the Daytona Linux checks
 
-The `Daytona Linux pilot` workflow is manual and runs the two Rust test commands
-on one disposable sandbox in the EU region. Configure the GitHub environment
-`daytona-ci` to allow deployments from `main` only. Store a dedicated Daytona API
-key with sandbox management access as the environment secret `DAYTONA_API_KEY`.
-Use the Daytona v0 dashboard and API. Run the workflow from the Actions tab
-after its definition is on `main`.
+The `Daytona Linux checks` workflow is manual and runs one check, chosen from a
+fixed list, on one disposable sandbox in the EU region:
 
-Each run requests 4 vCPU, 8 GiB RAM and 10 GiB of ephemeral disk. The command
-has a 15-minute timeout. A server-side 20-minute lifetime starts at creation,
-including when the GitHub job is cancelled. Successful creation is followed
-by explicit deletion on completion or test failure. GitHub serializes runs.
-There are no persistent volumes, GPU resources, or Mac reservations. At
-$0.0504 per vCPU-hour, $0.0162 per GiB-hour and $0.000108 per billed GiB-hour,
-20 minutes of the sandbox itself is approximately $0.11. Check the current
+| Check | What it runs | Command timeout | Sandbox lifetime |
+|---|---|---:|---:|
+| `rust` (default) | the two Rust test commands of the GitHub `Rust` job | 15 min | 20 min |
+| `v1-writers` | `scripts/check-v1-writers.sh`: every `v0.1.0-alpha.*` tag rebuilt, output compared with `tests/compat/v1.bin` | 25 min | 30 min |
+| `timing-repeat` | the ignored statistical timing tests, three rounds in release mode | 25 min | 30 min |
+| `model-soak` | the model-based property test with a new random seed each round for 10 minutes | 25 min | 30 min |
+
+Every run builds from scratch (no cargo cache), so it is slower than the
+cached GitHub jobs; the point is extra coverage on other hardware, not speed.
+Configure the GitHub environment `daytona-ci` to allow deployments from `main`
+only. Store a dedicated Daytona API key with sandbox management access as the
+environment secret `DAYTONA_API_KEY`. Use the Daytona v0 dashboard and API. Run
+the workflow from the Actions tab after its definition is on `main`, or with
+`gh workflow run daytona.yml -f check=<name>`.
+
+Each run requests 4 vCPU, 8 GiB RAM and 10 GiB of ephemeral disk. The
+server-side lifetime starts at creation and also applies when the GitHub job is
+cancelled. Successful creation is followed by explicit deletion on completion
+or test failure. GitHub serializes runs. There are no persistent volumes, GPU
+resources, Mac reservations or ARM64 sandboxes (the Daytona v0 SDK has no
+architecture option). At $0.0504 per vCPU-hour, $0.0162 per GiB-hour and
+$0.000108 per billed GiB-hour, the sandbox costs about $0.33 per hour, so a
+run is capped at about $0.11 (`rust`) or $0.17 (the others). Check the current
 organization rates and use an organization spending limit if you need a
 dollar-denominated cap across runs. Repeated dispatches each have their own budget.
