@@ -575,6 +575,23 @@ Even this CPU stays under the 750 ms minimum attempt time at the default, so a u
 format maximum an unlock takes 4.4 s, which is about the most a slow device can bear. The ratio (≈ 10×) matches the
 Argon2 work (m·t, 10.7×): p = 4 gives no speed-up, the lanes run one after another.
 
+Repeated on the same laptop on 2026-12-16 (kernel 6.18.67_1, glibc 2.41, Rust 1.100.1, Dart 3.14.4), `main` @
+`a42ac23` (alpha.9) and the v2 preview branch @ `1f00ecf`, same method, plus unlocks with the right PIN:
+
+| Build | File format | Default, wrong / right PIN | Format maximum, wrong / right PIN |
+| --- | --- | --- | --- |
+| alpha.9 | v1 | 432 / 432 ms | 4368 / 4367 ms |
+| v2 preview | v1 | 431 / 431 ms | 4360 / 4372 ms |
+| v2 preview | v2 (after `upgrade_to_v2`) | 431 / 431 ms | 4354 / 4353 ms |
+
+The v2 envelopes add no measurable time, and a right and a wrong PIN take the same time (within 0.3 %).
+`scripts/bench-v1.sh v0.1.0-alpha.9` on the v2 branch: create −0.0 %, unlock −0.1 %, settings +0.4 % (median µs
+432570 / 432707 / 285). On this host, the workspace tests (`--features duress-core/insecure-test-rng`) pass on both
+(alpha.9: 97 passed, 4 ignored; v2: 101 passed, 4 ignored), `dart test` passes 83 of 83 on both, and the published
+`duress-dart-0.1.0-alpha.9.zip` (SHA256 checked) passes `scripts/test-package.sh dart` in a fresh consumer. Two
+checkouts must not share one `CARGO_TARGET_DIR`: cargo may treat the second checkout as fresh and rerun the first
+one's test binaries.
+
 The Android Keystore device secret works on every phone (`keystoreDeviceSecretBindsTheFile`), including the
 Nothing Phone, which has no StrongBox, so the key falls back to the TEE-backed Keystore as intended. On the Redmi Note 12
 the spread between runs is noticeably larger (32 MiB: 207–500 ms) — likely aggressive CPU frequency management in
