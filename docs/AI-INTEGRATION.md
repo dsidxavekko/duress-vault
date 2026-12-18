@@ -2,8 +2,8 @@
 
 Open the folder containing `Cargo.toml`, `AGENTS.md` and `demo/` in a coding agent such as
 Claude Code, Codex, Cursor, GitHub Copilot or Gemini CLI. Ask **“What do I do here?”** in your
-own language. You can also start with a specific goal below. Codex, Cursor and GitHub Copilot
-read [the instructions](../AGENTS.md) on their own; other agents, Claude Code and Gemini CLI
+own language. You can also start with a specific goal below. Claude Code, Codex, Cursor and
+GitHub Copilot read [the instructions](../AGENTS.md) on their own; other agents, Gemini CLI
 included, read them when you give them the file path.
 
 **Use a disposable test app and synthetic data.** The library is a pre-release awaiting an

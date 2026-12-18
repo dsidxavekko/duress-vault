@@ -95,9 +95,9 @@ The full design, with every decision, is in the [specification](docs/SPEC.md).
 
 Open the cloned repository folder in a coding agent — Claude Code, Codex, Cursor, GitHub Copilot,
 Gemini CLI or another one — and ask **“What do I do here?”** in your language. The
-[root instructions](AGENTS.md) guide the first conversation. Codex, Cursor and GitHub Copilot
-read them on their own; in Claude Code, Gemini CLI and other agents, ask the agent to read
-`AGENTS.md` first. You can try the Flutter demo, integrate an existing app or work on the Rust
+[root instructions](AGENTS.md) guide the first conversation. Claude Code (through `CLAUDE.md`),
+Codex, Cursor and GitHub Copilot read them on their own; in Gemini CLI and other agents, ask the
+agent to read `AGENTS.md` first. You can try the Flutter demo, integrate an existing app or work on the Rust
 library. The first demo source check needs only Python 3.10+.
 
 [Follow the steps or copy the integration prompt](docs/AI-INTEGRATION.md). Use a disposable
