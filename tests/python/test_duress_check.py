@@ -910,6 +910,51 @@ class DeviceReports(unittest.TestCase):
         self.assertEqual((code, result), (1, "fail"))
         self.assertIn(("unlock-timing", "fail"), parts)
 
+    def timing_part(self, line):
+        _, _, _, r = self.parts(scenario_line(), line)
+        return next(p for p in r["parts"] if p["check"] == "unlock-timing")
+
+    def test_timing_judges_the_value_just_below_the_threshold(self):
+        # Producers write t at full precision; a value rounded to 4.500 would fail a run that passed on the device.
+        self.assertEqual(self.timing_part(timing_line(t=4.4998483164))["result"], "pass")
+        self.assertEqual(self.timing_part(timing_line(t=-4.4998483164))["result"], "pass")
+        self.assertEqual(self.timing_part(timing_line(t=4.5))["result"], "fail")
+        self.assertEqual(self.timing_part(timing_line(t=-4.504))["result"], "fail")
+
+    def test_timing_pairs_and_keys_in_any_order(self):
+        # A JSON object has no order: the same report re-encoded with sorted keys must judge the same.
+        line = timing_line(t=0.0)
+        r = json.loads(line[len(dc.REPORT_PREFIX):])
+        for p in r["pairs"]:
+            p["a"], p["b"] = p["b"], p["a"]
+        for encoded in (json.dumps(r, sort_keys=True), json.dumps(r)):
+            with self.subTest(encoded=encoded[:60]):
+                part = self.timing_part(dc.REPORT_PREFIX + encoded)
+                self.assertEqual(part["result"], "pass", part)
+                self.assertIn("< 4.5", part["summary"])
+
+    def test_timing_rejects_self_and_repeated_pairs(self):
+        r = json.loads(timing_line()[len(dc.REPORT_PREFIX):])
+        cases = {
+            "the report compares an outcome with itself": r["pairs"][:-1] + [{"a": "real", "b": "real", "t": 0.1}],
+            "the report compares a pair of outcomes more than once": r["pairs"] + [
+                {"a": "duress", "b": "real", "t": 0.1}],
+        }
+        for failure, pairs in cases.items():
+            with self.subTest(failure=failure):
+                part = self.timing_part(dc.REPORT_PREFIX + json.dumps({**r, "pairs": pairs}))
+                self.assertEqual(part["result"], "fail")
+                self.assertIn(failure, part["failures"])
+
+    def test_timing_summary_sign_follows_t_alone(self):
+        # An incomplete report fails, but its largest t is still below the threshold and the summary says so.
+        r = json.loads(timing_line(t=0.0)[len(dc.REPORT_PREFIX):])
+        part = self.timing_part(dc.REPORT_PREFIX + json.dumps({**r, "pairs": r["pairs"][:-1]}))
+        self.assertEqual(part["result"], "fail")
+        self.assertIn("the report does not compare every pair of outcomes", part["failures"])
+        self.assertIn("< 4.5", part["summary"])
+        self.assertNotIn(">= 4.5", part["summary"])
+
     def test_all_requires_every_timing_outcome(self):
         # Real against wrong alone says nothing: a wrong PIN is visible anyway. Duress and panic are what matter.
         lines = (scenario_line(), timing_line(labels=("real", "wrong")))

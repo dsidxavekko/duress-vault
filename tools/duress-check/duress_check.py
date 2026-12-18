@@ -1175,11 +1175,18 @@ def _timing_part(r: dict, where: str) -> Part:
     missing = sorted(TIMING_OUTCOMES - set(outcomes))
     if missing:
         warnings.append(_not_measured(missing))
-    expected = {(a, b) for i, a in enumerate(outcomes) for b in list(outcomes)[i + 1:]}
-    if {(p["a"], p["b"]) for p in pairs} != expected:
+    # Pairs are unordered and so is a JSON object: a report re-encoded with sorted keys must judge the same.
+    compared = [frozenset((p["a"], p["b"])) for p in pairs]
+    if any(len(c) < 2 for c in compared):
+        failures.append("the report compares an outcome with itself")
+    if len(set(compared)) != len(compared):
+        failures.append("the report compares a pair of outcomes more than once")
+    expected = {frozenset((a, b)) for i, a in enumerate(outcomes) for b in list(outcomes)[i + 1:]}
+    if set(compared) != expected:
         failures.append("the report does not compare every pair of outcomes")
     medians = ", ".join(f"{k} {v['median_ms']:.0f}" for k, v in outcomes.items())
-    summary = (f"largest |t| = {t:.2f} ({worst['a']} vs {worst['b']}) {'>=' if failures else '<'} "
+    # The sign says how t compares with the threshold; other failures are listed on their own.
+    summary = (f"largest |t| = {t:.2f} ({worst['a']} vs {worst['b']}) {'>=' if t >= TIMING_THRESHOLD else '<'} "
                f"{TIMING_THRESHOLD}; n = {n} per outcome; median ms: {medians}")
     return Part("unlock-timing", "fail" if failures else "pass", summary, failures=failures, warnings=warnings,
                 missing_outcomes=missing or None)

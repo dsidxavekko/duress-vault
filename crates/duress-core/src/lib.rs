@@ -10,15 +10,23 @@
 //! bytes. Each attempt costs exactly one Argon2id followed by a check of every slot. Nothing outside
 //! the encrypted slots says which profiles exist. See `docs/SPEC.md` for the format.
 //!
-//! ```no_run
+//! ```
 //! use duress_core::{CreateOptions, FileStorage, Profile, Vault, VaultOptions};
+//! # let dir = tempfile::tempdir().unwrap();
+//! # let path = dir.path().join("c7"); // in an app: a neutral name in a directory excluded from backups
+//! # fn secret_from_keystore() -> [u8; 32] { [7; 32] } // in an app: from the platform's hardware-backed key store
 //!
-//! let vault = Vault::new(FileStorage::new("/data/app/files/c7"), VaultOptions::default());
+//! // Decoys and panic PINs need the device secret: without it a copied file can be guessed offline.
+//! let options = || VaultOptions { device_secret: Some(secret_from_keystore()), ..Default::default() };
+//! let vault = Vault::new(FileStorage::new(&path), options());
 //! let mut admin = vault.create(CreateOptions::default(), b"482915", Profile::new(b"real seed".to_vec(), b"{}".to_vec()))?;
 //! let decoy = admin.add_decoy(b"135791", Profile::new(b"decoy seed".to_vec(), b"{}".to_vec()))?;
 //! admin.add_panic(b"246802", decoy, &[])?;
 //!
+//! // Later, possibly in another process: the same file and the same device secret.
+//! let vault = Vault::new(FileStorage::new(&path), options());
 //! let session = vault.unlock(b"135791")?; // decoy; the app cannot tell, and neither can the attacker
+//! assert_eq!(session.secret(), b"decoy seed");
 //! # Ok::<(), duress_core::Error>(())
 //! ```
 

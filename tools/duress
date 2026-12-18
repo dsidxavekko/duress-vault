@@ -23,6 +23,32 @@ def version_ok(output, prefix, minimum):
     return bool(match and (int(match[1]), int(match[2] or 0)) >= minimum)
 
 
+# Where Homebrew's android-commandlinetools installs the SDK; used when no variable names one.
+ANDROID_SDK_FALLBACK = "/opt/homebrew/share/android-commandlinetools"
+
+
+def _version_key(name):
+    return [int(n) for n in re.findall(r"\d+", name)], name
+
+
+def android_paths(env=None):
+    """The Android SDK and NDK the build uses (scripts/build-android.sh asks for them here), or None for each.
+
+    SDK: ANDROID_HOME, then ANDROID_SDK_ROOT, then Homebrew's location. NDK: ANDROID_NDK_HOME, else the newest
+    installed side-by-side NDK under the SDK; a version directory without source.properties is not an NDK.
+    """
+    env = os.environ if env is None else env
+    sdk = env.get("ANDROID_HOME") or env.get("ANDROID_SDK_ROOT") or ANDROID_SDK_FALLBACK
+    ndk = env.get("ANDROID_NDK_HOME")
+    if not ndk:
+        installed = sorted((p.parent for p in Path(sdk).glob("ndk/*/source.properties")),
+                           key=lambda p: _version_key(p.name))
+        ndk = str(installed[-1]) if installed else None
+    elif not (Path(ndk) / "source.properties").is_file():
+        ndk = None
+    return sdk, ndk
+
+
 def checks(platforms):
     yield "Python >= 3.10", sys.version_info >= (3, 10)
     yield "Rust >= 1.89", version_ok(probe("rustc", "--version"), "rustc", (1, 89))
@@ -35,11 +61,9 @@ def checks(platforms):
         home = os.environ.get("JAVA_HOME")
         java = str(Path(home) / "bin/javac") if home else "javac"
         yield "JDK >= 21", version_ok(probe(java, "-version"), "javac", (21, 0))
-        sdk = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT")
-        yield "Android SDK 36 (ANDROID_HOME)", bool(sdk and (Path(sdk) / "platforms/android-36/android.jar").is_file())
-        ndk = os.environ.get("ANDROID_NDK_HOME")
-        yield "Android NDK", ((Path(ndk) / "source.properties").is_file() if ndk
-                              else bool(sdk and any(Path(sdk).glob("ndk/*/source.properties"))))
+        sdk, ndk = android_paths()
+        yield "Android SDK 36 (ANDROID_HOME)", (Path(sdk) / "platforms/android-36/android.jar").is_file()
+        yield "Android NDK", ndk is not None
         yield "cargo-ndk", bool(probe("cargo", "ndk", "--version"))
         for target in ("aarch64-linux-android", "armv7-linux-androideabi", "x86_64-linux-android"):
             yield f"Rust target {target}", target in targets
@@ -72,11 +96,21 @@ def remedy(label):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    doctor = parser.add_subparsers(required=True).add_parser("doctor", help="check the selected build prerequisites")
+    commands = parser.add_subparsers(dest="command", required=True)
+    doctor = commands.add_parser("doctor", help="check the selected build prerequisites")
     doctor.add_argument("--platform", action="append", choices=("android", "ios", "dart", "all"), default=[],
                         help="also check a platform (repeatable), default is Rust core only")
     doctor.add_argument("--json", action="store_true", help="print results and troubleshooting hints as JSON")
+    commands.add_parser("android-paths", help="print the Android SDK and NDK the build uses, one per line")
     args = parser.parse_args()
+    if args.command == "android-paths":
+        sdk, ndk = android_paths()
+        if ndk is None:
+            print(f"No Android NDK found: {remedy('Android NDK')}", file=sys.stderr)
+            return 1
+        print(sdk)
+        print(ndk)
+        return 0
     platforms = set(args.platform)
     if "all" in platforms:
         platforms = {"android", "ios", "dart"}

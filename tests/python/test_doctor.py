@@ -4,10 +4,14 @@ import json
 import os
 from pathlib import Path
 import runpy
+import shutil
+import subprocess
+import tempfile
 import unittest
 from unittest.mock import patch
 
-doctor = runpy.run_path(str(Path(__file__).resolve().parents[2] / "tools/duress"))
+REPO = Path(__file__).resolve().parents[2]
+doctor = runpy.run_path(str(REPO / "tools/duress"))
 
 
 class Doctor(unittest.TestCase):
@@ -33,7 +37,8 @@ class Doctor(unittest.TestCase):
         return code, out.getvalue()
 
     def test_all_missing_tools_have_hints(self):
-        with patch.dict(doctor["main"].__globals__, probe=lambda *_: ""), patch.dict(os.environ, {}, clear=True):
+        with patch.dict(doctor["main"].__globals__, probe=lambda *_: "", ANDROID_SDK_FALLBACK="/nonexistent"), \
+                patch.dict(os.environ, {}, clear=True):
             code, out = self.cli("--platform", "all", "--json")
             self.assertEqual(code, 1)
             report = json.loads(out)
@@ -60,12 +65,75 @@ class Doctor(unittest.TestCase):
         def probe(tool, *_):
             return f"{tool} 1.100.1" if tool in ("cargo", "rustc", "git") else ""
 
-        with patch.dict(checks.__globals__, probe=probe):
+        with patch.dict(checks.__globals__, probe=probe, ANDROID_SDK_FALLBACK="/nonexistent"):
             self.assertTrue(all(ok for _, ok in checks(set())))
             with patch.dict(os.environ, {}, clear=True):
                 result = dict(checks({"android", "dart", "ios"}))
                 for label in ("Android NDK", "Xcode", "Dart >= 3.10", "Rust target aarch64-apple-ios"):
                     self.assertFalse(result[label])
+
+
+def sdk_with_ndks(root, *versions, empty=()):
+    for version in versions:
+        (root / "ndk" / version).mkdir(parents=True)
+        (root / "ndk" / version / "source.properties").write_text("Pkg.Revision = " + version)
+    for version in empty:
+        (root / "ndk" / version).mkdir(parents=True)
+    return str(root)
+
+
+class AndroidPaths(unittest.TestCase):
+    """The doctor and scripts/build-android.sh choose the same SDK and NDK (one resolver in tools/duress)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        patcher = patch.dict(doctor["android_paths"].__globals__, ANDROID_SDK_FALLBACK=str(self.root / "brew"))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_sdk_root_alone_is_used(self):
+        sdk = sdk_with_ndks(self.root / "sdk", "27.0.1")
+        self.assertEqual(doctor["android_paths"]({"ANDROID_SDK_ROOT": sdk}), (sdk, f"{sdk}/ndk/27.0.1"))
+
+    def test_android_home_wins_and_fallback_is_last(self):
+        home = sdk_with_ndks(self.root / "home", "27.0.1")
+        other = sdk_with_ndks(self.root / "other", "28.0.1")
+        self.assertEqual(doctor["android_paths"]({"ANDROID_HOME": home, "ANDROID_SDK_ROOT": other})[0], home)
+        self.assertEqual(doctor["android_paths"]({}), (str(self.root / "brew"), None))
+
+    def test_newest_complete_ndk_by_version(self):
+        sdk = sdk_with_ndks(self.root / "sdk", "9.0.1", "30.0.14904198", "27.3.1", empty=("31.0.1",))
+        self.assertEqual(doctor["android_paths"]({"ANDROID_HOME": sdk})[1], f"{sdk}/ndk/30.0.14904198")
+
+    def test_ndk_home_must_be_an_ndk(self):
+        sdk = sdk_with_ndks(self.root / "sdk", "27.0.1")
+        self.assertIsNone(doctor["android_paths"]({"ANDROID_HOME": sdk, "ANDROID_NDK_HOME": sdk})[1])
+        ndk = f"{sdk}/ndk/27.0.1"
+        self.assertEqual(doctor["android_paths"]({"ANDROID_HOME": sdk, "ANDROID_NDK_HOME": ndk})[1], ndk)
+
+    @unittest.skipUnless(shutil.which("bash"), "needs bash")
+    def test_build_script_uses_the_checked_paths(self):
+        # A stub cargo records the environment at the first call and stops before anything is built.
+        sdk = sdk_with_ndks(self.root / "sdk", "30.0.1", empty=("31.0.1",))
+        stub = self.root / "bin"
+        stub.mkdir()
+        record = self.root / "env"
+        (stub / "cargo").write_text(f'#!/bin/sh\necho "$ANDROID_HOME|$ANDROID_NDK_HOME" > "{record}"\nexit 3\n')
+        (stub / "cargo").chmod(0o755)
+        env = {"PATH": f"{stub}:{os.environ['PATH']}", "ANDROID_SDK_ROOT": sdk}
+        p = subprocess.run(["bash", str(REPO / "scripts/build-android.sh")], env=env, capture_output=True, text=True)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertEqual(record.read_text().strip(), f"{sdk}|{sdk}/ndk/30.0.1")
+
+        # Without an NDK the script stops with the doctor's hint instead of building with an empty path.
+        env["ANDROID_SDK_ROOT"] = str(self.root / "none")
+        record.unlink()
+        p = subprocess.run(["bash", str(REPO / "scripts/build-android.sh")], env=env, capture_output=True, text=True)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("No Android NDK found", p.stderr)
+        self.assertFalse(record.exists())
 
 
 if __name__ == "__main__":

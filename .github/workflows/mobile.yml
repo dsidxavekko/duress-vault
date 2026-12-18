@@ -75,7 +75,7 @@ jobs:
       - name: Fetch demo dependencies
         working-directory: demo/flutter
         run: flutter pub get
-      - name: Test interrupted demo setup
+      - name: Test demo screens and interrupted setup
         working-directory: demo/flutter
         run: flutter test --no-pub test
       - name: Enable KVM

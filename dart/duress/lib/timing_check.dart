@@ -240,9 +240,10 @@ class TimingReport {
 double _round(double x) => (x * 1000).roundToDouble() / 1000;
 
 /// JSON has no infinity: an infinite t (constant, different samples) is written as ±[_reportTLimit], which fails
-/// any threshold.
+/// any threshold. A finite t keeps full precision: the checker applies the threshold to it, so a rounded value could
+/// turn a pass just below the threshold into a fail.
 const double _reportTLimit = 1e9;
-double _reportT(double t) => t.isFinite ? _round(t) : t.sign * _reportTLimit;
+double _reportT(double t) => t.isFinite ? t : t.sign * _reportTLimit;
 
 String _signed(double t) => '${t >= 0 ? '+' : ''}${t.toStringAsFixed(2)}';
 

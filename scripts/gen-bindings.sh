@@ -8,9 +8,10 @@ cd "$(dirname "$0")/.."
 PROFILE="${PROFILE:-debug}"
 LANGUAGES="${LANGUAGES:-python kotlin swift dart}"
 if [ "$PROFILE" = release ]; then cargo build -p duress-ffi --release --locked; else cargo build -p duress-ffi --locked; fi
+TARGET="$(scripts/cargo-target-dir.sh)"
 case "$(uname)" in
-  Darwin) LIB="target/$PROFILE/libduress_ffi.dylib" ;;
-  *) LIB="target/$PROFILE/libduress_ffi.so" ;;
+  Darwin) LIB="$TARGET/$PROFILE/libduress_ffi.dylib" ;;
+  *) LIB="$TARGET/$PROFILE/libduress_ffi.so" ;;
 esac
 for lang in $LANGUAGES; do
   case "$lang" in
