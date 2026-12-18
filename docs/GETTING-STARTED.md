@@ -204,6 +204,11 @@ Whatever opened — real wallet, decoy, or a decoy after a panic — the app sho
 session.setSettings(newSettingsJson)          // or session.save(Profile(secret, settings))
 ```
 
+If two parts of the app can hold a session of the same profile (a screen and a background sync, two isolates),
+`save` lets the later write replace the earlier one. Use `saveIfUnchanged(profile)` instead: it returns `false` and
+writes nothing when another session saved the profile first, and `profile()` then returns what is stored, ready to
+merge and save again.
+
 The write goes only into the open profile's slot. Never write profile-dependent state anywhere else
 (SharedPreferences, UserDefaults, file names): no `isDuressEnabled`, no "last opened profile", no PIN count.
 Small per-profile state — reminders, tutorial progress, which features were used — belongs in `settings` too, not in

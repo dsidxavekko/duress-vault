@@ -54,6 +54,11 @@ pub fn hkdf32(ikm: &[u8], salt: Option<&[u8]>, info: &[u8]) -> Key {
     out
 }
 
+/// Equality whose time depends only on the lengths, not on where the bytes first differ.
+pub fn same_bytes(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
 pub fn hmac_sha256(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
     let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key).expect("HMAC accepts any key length");
     for p in parts {
