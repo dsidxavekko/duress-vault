@@ -10,8 +10,8 @@ Versions follow [Semantic Versioning](https://semver.org); the vault file format
 **Upgrading.** Only the latest release is supported ([SECURITY.md](SECURITY.md)); upgrade by replacing the package
 with the new one and checking its checksums and attestation. Every 0.1 pre-release uses vault format v1, so existing
 vault files open unchanged. Changes that need action from an app are listed under **Changed** with the steps to
-take. A future format change will come with a migration in the library: the whole file during a management session,
-otherwise one slot at a time as each PIN is used ([SPEC §10.3](docs/SPEC.md#103-format-migration-full-only-in-a-management-session-otherwise-per-slot)).
+take. A format change comes with a one-way migration of the whole file that the app requests explicitly from a
+primary session; ordinary unlocks never change the format ([SPEC §10.3](docs/SPEC.md#103-format-migration)).
 
 ## Unreleased
 

@@ -358,3 +358,81 @@ fn lock_file_is_empty_and_never_a_symlink() {
         assert!(!dir.path().join("elsewhere").exists());
     }
 }
+
+fn stored_len(st: &MemStorage) -> u64 {
+    st.data.lock().unwrap().as_ref().unwrap().len() as u64
+}
+
+/// Experimental v2 through the wrapper: the primary session and the admin migrate the whole file, a decoy session
+/// changes its own PIN and keeps its settings, blob key and blob names, and core errors map as for v1.
+#[test]
+fn v2_migration_and_session_pin_change() {
+    assert_eq!((vault_file_len(), vault_v2_file_len()), (16_637, 16_925));
+    let (st, v, _, _) = setup();
+    assert_eq!(stored_len(&st), vault_file_len());
+
+    let decoy = v.unlock(b"1379".to_vec()).unwrap();
+    decoy.set_settings(b"{\"fiat\":\"EUR\"}".to_vec()).unwrap();
+    let (key, name) = (decoy.blob_key().unwrap(), decoy.blob_name("wallet.db".into()).unwrap());
+    assert!(decoy.upgrade_to_v2().is_err(), "only the primary migrates");
+    assert!(decoy.change_pin(b"2468".to_vec()).is_err(), "v1 has no session PIN change");
+    assert_eq!(stored_len(&st), vault_file_len());
+
+    v.unlock(b"482915".to_vec()).unwrap().upgrade_to_v2().unwrap();
+    assert_eq!(stored_len(&st), vault_v2_file_len());
+    v.open_admin(b"482915".to_vec()).unwrap().upgrade_to_v2().unwrap(); // already v2: nothing to do
+    assert_eq!(stored_len(&st), vault_v2_file_len());
+
+    let decoy = v.unlock(b"1379".to_vec()).unwrap();
+    for taken in [&b"482915"[..], b"0000", b"1379"] {
+        assert!(matches!(decoy.change_pin(taken.to_vec()), Err(DuressError::PinInUse)));
+    }
+    decoy.change_pin(b"2468".to_vec()).unwrap();
+    assert!(matches!(v.unlock(b"1379".to_vec()), Err(DuressError::InvalidPin)));
+    let reopened = Vault::with_storage(st.clone(), cfg()).unwrap().unlock(b"2468".to_vec()).unwrap();
+    let profile = reopened.profile().unwrap();
+    assert_eq!((profile.secret, profile.settings), (b"decoy".to_vec(), b"{\"fiat\":\"EUR\"}".to_vec()));
+    assert_eq!(reopened.blob_key().unwrap(), key);
+    assert_eq!(reopened.blob_name("wallet.db".into()).unwrap(), name);
+
+    let primary = v.unlock(b"482915".to_vec()).unwrap();
+    primary.change_pin(b"135790".to_vec()).unwrap();
+    assert!(matches!(v.open_admin(b"482915".to_vec()), Err(DuressError::InvalidPin)));
+    assert_eq!(v.open_admin(b"135790".to_vec()).unwrap().profile().unwrap().secret, b"real");
+    assert_eq!(secret(&v, b"0000").unwrap(), b"decoy"); // the panic PIN still opens the decoy and wipes the primary
+    assert!(matches!(secret(&v, b"135790"), Err(DuressError::InvalidPin)));
+}
+
+/// A failed write maps to `Io` and leaves the previous file and PIN in place; a retry after the fault succeeds.
+#[test]
+fn v2_storage_errors_keep_the_previous_state() {
+    let (st, v, _, _) = setup();
+    let admin = v.open_admin(b"482915".to_vec()).unwrap();
+    let before = st.data.lock().unwrap().clone();
+    *st.fail.lock().unwrap() = true;
+    assert!(matches!(admin.upgrade_to_v2(), Err(DuressError::Io { .. })));
+    assert_eq!(*st.data.lock().unwrap(), before);
+    *st.fail.lock().unwrap() = false;
+    admin.upgrade_to_v2().unwrap();
+
+    let decoy = v.unlock(b"1379".to_vec()).unwrap();
+    let before = st.data.lock().unwrap().clone();
+    *st.fail.lock().unwrap() = true;
+    assert!(matches!(decoy.change_pin(b"2468".to_vec()), Err(DuressError::Io { .. })));
+    *st.fail.lock().unwrap() = false;
+    assert_eq!(*st.data.lock().unwrap(), before);
+    assert_eq!(secret(&v, b"1379").unwrap(), b"decoy");
+    assert!(matches!(secret(&v, b"2468"), Err(DuressError::InvalidPin)));
+}
+
+#[test]
+fn v2_calls_on_wiped_handles_fail_with_wiped() {
+    let (_, v, _, _) = setup();
+    let session = v.unlock(b"482915".to_vec()).unwrap();
+    session.wipe();
+    assert!(matches!(session.upgrade_to_v2(), Err(DuressError::Wiped)));
+    assert!(matches!(session.change_pin(b"2468".to_vec()), Err(DuressError::Wiped)));
+    let admin = v.open_admin(b"482915".to_vec()).unwrap();
+    admin.wipe();
+    assert!(matches!(admin.upgrade_to_v2(), Err(DuressError::Wiped)));
+}

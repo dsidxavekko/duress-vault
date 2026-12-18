@@ -864,6 +864,23 @@ fn v2_rotation_preserves_admin_panic_settings_and_blob_keys() {
     assert_eq!(secret(&v, b"8642").unwrap(), "decoy");
 }
 
+/// Two primary sessions: one saves new settings, the other migrates. The migration reads the stored profile, so the
+/// new settings survive; the migrating handle keeps its earlier copy, which is why docs/API.md says to close every
+/// handle and reopen after a migration.
+#[test]
+fn v2_migration_keeps_settings_saved_by_another_session() {
+    let (v, st, _) = setup();
+    let mut saver = v.unlock(PRIMARY).unwrap();
+    let mut migrator = v.unlock(PRIMARY).unwrap();
+    saver.set_settings(b"saved elsewhere").unwrap();
+    migrator.upgrade_to_v2().unwrap();
+    assert_eq!(st.inner.snapshot().unwrap().len(), V2_FILE_LEN);
+    let reopened = v.unlock(PRIMARY).unwrap();
+    assert_eq!(reopened.settings(), b"saved elsewhere");
+    assert_eq!(reopened.secret(), b"real");
+    assert_eq!(v.open_admin(PRIMARY).unwrap().session().settings(), b"saved elsewhere");
+}
+
 #[test]
 fn v2_new_profiles_and_reuse() {
     let st = Arc::new(MemoryStorage::new());
