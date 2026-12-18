@@ -37,7 +37,8 @@ otherwise one slot at a time as each PIN is used ([SPEC §10.3](docs/SPEC.md#103
 
 - The Flutter demo recovers from an unlock that fails with a storage or platform error, runs reset and unlock
   one at a time, freezes the setup form while the vault is created, and scrolls on small screens. Widget tests
-  cover each case.
+  cover each case. The setup form is frozen read-only rather than disabled: on Android a field that was disabled
+  and enabled again dropped the next text typed into it, so a corrected value was not saved after a failed attempt.
 - `scripts/gen-bindings.sh`, `build-android.sh`, `build-ios.sh` and `interop-v1.sh` read the libraries from
   Cargo's target directory, so `CARGO_TARGET_DIR` works. `build-android.sh` takes the SDK and NDK that
   `tools/duress doctor` checks (new `tools/duress android-paths`) and skips an NDK directory without
