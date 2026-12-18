@@ -13,6 +13,30 @@ vault files open unchanged. Changes that need action from an app are listed unde
 take. A future format change will come with a migration in the library: the whole file during a management session,
 otherwise one slot at a time as each PIN is used ([SPEC §10.3](docs/SPEC.md#103-format-migration-full-only-in-a-management-session-otherwise-per-slot)).
 
+## Unreleased
+
+### Fixed
+
+- `isInitialized()` takes the same lock as every other operation, so custom storage never sees its read while
+  another operation replaces the bytes. With `Vault.withFile` it now creates the empty `<path>.lock` file.
+- The unlock-timing report line from `package:duress` and the Android library writes each pair's t at full
+  precision. Rounded to three decimals, a t just below 4.5 read 4.500 and failed in `duress-check` although the
+  run had passed on the device.
+- `duress-check` treats timing pairs as unordered: a report re-encoded with sorted keys judges the same. It
+  rejects a pair that compares an outcome with itself or repeats a pair, and the summary's `<` or `>=` follows
+  the largest t alone.
+
+### Project
+
+- The Flutter demo recovers from an unlock that fails with a storage or platform error, runs reset and unlock
+  one at a time, freezes the setup form while the vault is created, and scrolls on small screens. Widget tests
+  cover each case.
+- `scripts/gen-bindings.sh`, `build-android.sh`, `build-ios.sh` and `interop-v1.sh` read the libraries from
+  Cargo's target directory, so `CARGO_TARGET_DIR` works. `build-android.sh` takes the SDK and NDK that
+  `tools/duress doctor` checks (new `tools/duress android-paths`) and skips an NDK directory without
+  `source.properties`.
+- The Rust crate example runs as a documentation test with a device secret.
+
 ## 0.1.0-alpha.9 — 2026-12-15
 
 Vault format v1 is unchanged. The public API only adds `Vault.withStorageAndLockFile` and, in Rust, `LockFile`.

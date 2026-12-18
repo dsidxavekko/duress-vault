@@ -294,7 +294,11 @@ impl Vault {
     }
 
     /// Whether a vault file exists. Says nothing about how many profiles it holds.
+    ///
+    /// Takes the same locks as every other operation, so a [`Storage`] never sees this read while another
+    /// operation is replacing the bytes.
     pub fn is_initialized(&self) -> Result<bool> {
+        let _g = self.shared.guard()?;
         Ok(self.shared.storage.load()?.is_some())
     }
 

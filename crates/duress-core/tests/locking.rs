@@ -108,6 +108,45 @@ fn custom_storage_with_an_in_process_lock_counts_every_attempt() {
     every_attempt_counts(Arc::new(Custom::default()));
 }
 
+/// `is_initialized` reads under the storage lock like every other operation (docs/API.md): it waits for a holder,
+/// and a storage sees `lock` before `load`.
+#[test]
+fn is_initialized_takes_the_storage_lock() {
+    #[derive(Default)]
+    struct Tracing {
+        calls: std::sync::Mutex<Vec<&'static str>>,
+        lock: InProcessLock,
+    }
+    impl Storage for Tracing {
+        fn load(&self) -> std::io::Result<Option<Vec<u8>>> {
+            self.calls.lock().unwrap().push("load");
+            Ok(None)
+        }
+        fn store(&self, _: &[u8]) -> std::io::Result<()> {
+            self.calls.lock().unwrap().push("store");
+            Ok(())
+        }
+        fn lock(&self) -> std::io::Result<StorageLock> {
+            self.calls.lock().unwrap().push("lock");
+            Ok(self.lock.acquire())
+        }
+    }
+    let storage = Arc::new(Tracing::default());
+    let vault = Vault::new(storage.clone(), opts());
+    assert!(!vault.is_initialized().unwrap());
+    assert_eq!(*storage.calls.lock().unwrap(), ["lock", "load"]);
+
+    let held = storage.lock.acquire(); // another process or vault in the middle of a write
+    let query = std::thread::spawn(move || {
+        let t = Instant::now();
+        assert!(!vault.is_initialized().unwrap());
+        t.elapsed()
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    drop(held);
+    assert!(query.join().unwrap() >= Duration::from_millis(250), "the query did not wait for the lock");
+}
+
 /// The in-process lock is released when its holder is dropped, including on a panic, and is exclusive meanwhile.
 #[test]
 fn in_process_lock_is_exclusive_and_released_on_drop() {

@@ -6,11 +6,12 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 LANGUAGES="kotlin swift dart" scripts/gen-bindings.sh
 cargo build -q --locked -p duress-core --example interop_v1
+TARGET="$(scripts/cargo-target-dir.sh)"
 src=tests/compat/matrix
 python3 -I scripts/check-doc-examples.py --mobile-dir "$work"
 swiftc -Xcc "-fmodule-map-file=$PWD/bindings/swift/duress_ffiFFI.modulemap" \
-  bindings/swift/duress_ffi.swift "$src/main.swift" "$work/Examples.swift" -L target/debug -lduress_ffi \
-  -Xlinker -rpath -Xlinker "$PWD/target/debug" -o "$work/swift"
+  bindings/swift/duress_ffi.swift "$src/main.swift" "$work/Examples.swift" -L "$TARGET/debug" -lduress_ffi \
+  -Xlinker -rpath -Xlinker "$TARGET/debug" -o "$work/swift"
 
 # Use the Kotlin compiler and desktop JNA shipped with the pinned Gradle distribution.
 mkdir "$work/gradle"
@@ -37,9 +38,9 @@ exchange() {
   local language="$1"
   shift
   case "$language" in
-    rust) target/debug/examples/interop_v1 "$@" ;;
+    rust) "$TARGET"/debug/examples/interop_v1 "$@" ;;
     swift) "$work/swift" "$@" ;;
-    kotlin) java -Djna.library.path="$PWD/target/debug" -cp "$work/matrix.jar:$classpath" MatrixKt "$@" ;;
+    kotlin) java -Djna.library.path="$TARGET/debug" -cp "$work/matrix.jar:$classpath" MatrixKt "$@" ;;
     dart) (cd "$work/dart" && dart run main.dart "$@") ;;
     *) exit 2 ;;
   esac

@@ -207,6 +207,20 @@ class TimingCheckTest {
         assertFalse(r.passed)
     }
 
+    /** Rounded to three decimals this t would read 4.500 and fail in the checker although it passed here. */
+    @Test
+    fun reportLineKeepsTJustBelowTheThresholdAtFullPrecision() {
+        fun samples(offsetMicros: Int) = List(30) { i -> (750_000 + offsetMicros + if (i % 2 == 0) -908 else 908) / 1000.0 }
+        val r = TimingReport(
+            linkedMapOf("real" to samples(1073), "duress" to samples(0), "panic" to samples(0), "wrong" to samples(0)),
+        )
+        assertTrue(r.format(), r.passed)
+        assertTrue(r.format(), kotlin.math.abs(r.worst.t) > 4.4995 && kotlin.math.abs(r.worst.t) < 4.5)
+        val line = r.toReportLine(device = "android")
+        assertTrue(line, line.contains("\"result\":\"pass\""))
+        for (p in r.pairs) assertTrue(line, line.contains("\"t\":${p.t}"))
+    }
+
     /** Writes sample lines for checking with duress_check.py (see docs/DEVELOPMENT.md). */
     @Test
     fun writeSampleDeviceLog() {

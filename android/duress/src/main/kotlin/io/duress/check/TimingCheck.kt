@@ -144,8 +144,11 @@ class TimingReport(val millis: Map<String, List<Double>>, val threshold: Double 
 
 private fun round3(x: Double): Double = Math.round(x * 1000) / 1000.0
 
-/** JSON has no infinity: an infinite t is reported as ±1e9, far above any threshold. */
-private fun reportT(t: Double): Double = if (t.isFinite()) round3(t) else t.sign * 1e9
+/**
+ * JSON has no infinity: an infinite t is reported as ±1e9, far above any threshold. A finite t keeps full precision:
+ * the checker applies the threshold to it, so a rounded value could turn a pass just below the threshold into a fail.
+ */
+private fun reportT(t: Double): Double = if (t.isFinite()) t else t.sign * 1e9
 
 /** Locale-independent: a comma decimal separator would not match the Dart output or the docs. */
 private fun fmt(x: Double, digits: Int): String = String.format(Locale.ROOT, "%.${digits}f", x)
