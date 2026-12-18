@@ -1,0 +1,222 @@
+//! The storage conformance checks: the library's own storages pass, and each kind of broken storage fails the check
+//! meant for it (and is not reported as passing anywhere it matters).
+
+use std::io;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use duress_core::conformance::{check_storage, Check, Outcome};
+use duress_core::*;
+
+fn outcome(checks: &[Check], name: &str) -> Outcome {
+    checks.iter().find(|c| c.name == name).unwrap_or_else(|| panic!("no check {name}: {checks:?}")).outcome
+}
+
+fn assert_clean(checks: &[Check]) {
+    for c in checks {
+        assert!(matches!(c.outcome, Outcome::Passed), "{c:?}");
+    }
+}
+
+const ALL: [&str; 8] = [
+    "starts_empty",
+    "vault_round_trip",
+    "round_trip",
+    "binary_safe",
+    "replaces",
+    "same_location",
+    "whole_files_while_writing",
+    "lock_excludes",
+];
+
+#[test]
+fn memory_storage_passes_every_check() {
+    let st = Arc::new(MemoryStorage::new());
+    let checks = check_storage(st.clone(), Some(st), true);
+    assert_eq!(checks.iter().map(|c| c.name).collect::<Vec<_>>(), ALL);
+    assert_clean(&checks);
+}
+
+#[test]
+fn file_storage_passes_every_check_through_a_second_instance() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("c7");
+    let checks = check_storage(Arc::new(FileStorage::new(&path)), Some(Arc::new(FileStorage::new(&path))), true);
+    assert_clean(&checks);
+}
+
+#[test]
+fn optional_checks_are_skipped_not_passed() {
+    let checks = check_storage(Arc::new(MemoryStorage::new()), None, false);
+    assert_eq!(outcome(&checks, "same_location"), Outcome::Skipped);
+    assert_eq!(outcome(&checks, "whole_files_while_writing"), Outcome::Skipped);
+    assert_eq!(outcome(&checks, "vault_round_trip"), Outcome::Passed);
+}
+
+#[test]
+fn storage_that_holds_data_is_refused_and_left_untouched() {
+    let st = Arc::new(MemoryStorage::new());
+    st.replace(Some(b"a real vault".to_vec()));
+    let checks = check_storage(st.clone(), Some(st.clone()), true);
+    assert_eq!(checks.len(), 1);
+    assert_eq!(checks[0].outcome, Outcome::Failed);
+    assert!(checks[0].detail.contains("nothing was written"), "{:?}", checks[0]);
+    assert_eq!(st.snapshot().unwrap(), b"a real vault");
+}
+
+type Bytes = Mutex<Option<Vec<u8>>>;
+type LoadFn = fn(&Bytes) -> io::Result<Option<Vec<u8>>>;
+type StoreFn = fn(&Bytes, &[u8]) -> io::Result<()>;
+
+/// A storage whose `load` and `store` are given by closures over shared bytes, with a working in-process lock.
+struct Fake {
+    data: Arc<Mutex<Option<Vec<u8>>>>,
+    lock: Option<InProcessLock>,
+    load: LoadFn,
+    store: StoreFn,
+}
+
+impl Fake {
+    fn new(load: LoadFn, store: StoreFn) -> Self {
+        Self { data: Arc::default(), lock: Some(InProcessLock::new()), load, store }
+    }
+}
+
+fn plain_load(d: &Mutex<Option<Vec<u8>>>) -> io::Result<Option<Vec<u8>>> {
+    Ok(d.lock().unwrap().clone())
+}
+
+fn plain_store(d: &Mutex<Option<Vec<u8>>>, b: &[u8]) -> io::Result<()> {
+    *d.lock().unwrap() = Some(b.to_vec());
+    Ok(())
+}
+
+impl Storage for Fake {
+    fn load(&self) -> io::Result<Option<Vec<u8>>> {
+        (self.load)(&self.data)
+    }
+    fn store(&self, bytes: &[u8]) -> io::Result<()> {
+        (self.store)(&self.data, bytes)
+    }
+    fn lock(&self) -> io::Result<StorageLock> {
+        Ok(match &self.lock {
+            Some(l) => l.acquire(),
+            None => StorageLock::none(),
+        })
+    }
+}
+
+fn run(fake: Fake) -> Vec<Check> {
+    let st = Arc::new(fake);
+    check_storage(st.clone(), Some(st), true)
+}
+
+#[test]
+fn the_fake_with_plain_operations_passes() {
+    assert_clean(&run(Fake::new(plain_load, plain_store)));
+}
+
+#[test]
+fn a_storage_that_drops_the_last_byte_fails_round_trip() {
+    let checks = run(Fake::new(plain_load, |d, b| plain_store(d, &b[..b.len() - 1])));
+    assert_eq!(outcome(&checks, "round_trip"), Outcome::Failed);
+    assert!(checks[2].detail.contains("bytes"), "{:?}", checks[2]);
+    assert_eq!(outcome(&checks, "vault_round_trip"), Outcome::Failed);
+}
+
+#[test]
+fn a_storage_that_goes_through_text_fails_binary_safe() {
+    let checks = run(Fake::new(plain_load, |d, b| plain_store(d, String::from_utf8_lossy(b).as_bytes())));
+    assert_eq!(outcome(&checks, "binary_safe"), Outcome::Failed);
+}
+
+#[test]
+fn a_storage_that_ignores_later_stores_fails_replaces() {
+    let checks = run(Fake::new(plain_load, |d, b| {
+        let mut d = d.lock().unwrap();
+        if d.is_none() {
+            *d = Some(b.to_vec());
+        }
+        Ok(())
+    }));
+    assert_eq!(outcome(&checks, "replaces"), Outcome::Failed);
+}
+
+#[test]
+fn a_storage_kept_only_in_the_instance_fails_same_location() {
+    let a = Arc::new(Fake::new(plain_load, plain_store));
+    let b = Arc::new(Fake::new(plain_load, plain_store));
+    let checks = check_storage(a, Some(b), true);
+    assert_eq!(outcome(&checks, "round_trip"), Outcome::Passed);
+    assert_eq!(outcome(&checks, "same_location"), Outcome::Failed);
+    assert_eq!(outcome(&checks, "vault_round_trip"), Outcome::Failed);
+}
+
+#[test]
+fn a_storage_that_writes_in_place_fails_whole_files_while_writing() {
+    let checks = run(Fake::new(plain_load, |d, b| {
+        let half = b.len() / 2;
+        {
+            let mut d = d.lock().unwrap();
+            let file = d.get_or_insert_with(|| vec![0; b.len()]);
+            file[..half].copy_from_slice(&b[..half]);
+        }
+        std::thread::sleep(Duration::from_micros(200));
+        d.lock().unwrap().as_mut().unwrap()[half..].copy_from_slice(&b[half..]);
+        Ok(())
+    }));
+    assert_eq!(outcome(&checks, "round_trip"), Outcome::Passed);
+    assert_eq!(outcome(&checks, "whole_files_while_writing"), Outcome::Failed);
+}
+
+#[test]
+fn a_storage_that_empties_before_writing_fails_whole_files_while_writing() {
+    let checks = run(Fake::new(plain_load, |d, b| {
+        *d.lock().unwrap() = None;
+        std::thread::sleep(Duration::from_micros(200));
+        plain_store(d, b)
+    }));
+    assert_eq!(outcome(&checks, "whole_files_while_writing"), Outcome::Failed);
+}
+
+#[test]
+fn a_storage_without_a_lock_gets_a_warning() {
+    let mut fake = Fake::new(plain_load, plain_store);
+    fake.lock = None;
+    let checks = run(fake);
+    assert_eq!(outcome(&checks, "lock_excludes"), Outcome::Warning);
+    assert_eq!(outcome(&checks, "vault_round_trip"), Outcome::Passed);
+}
+
+#[test]
+fn errors_are_reported_with_the_operation() {
+    let checks = run(Fake::new(plain_load, |_, _| Err(io::Error::other("disk full"))));
+    let round_trip = &checks[2];
+    assert_eq!(round_trip.outcome, Outcome::Failed);
+    assert!(round_trip.detail.contains("store failed: disk full"), "{round_trip:?}");
+    let checks = run(Fake::new(|_| Err(io::Error::other("denied")), plain_store));
+    assert_eq!(checks.len(), 1);
+    assert!(checks[0].detail.contains("denied"), "{:?}", checks[0]);
+}
+
+#[test]
+fn file_storage_with_a_lock_file_excludes_across_instances() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("c7");
+    // Two instances never share an in-process lock: only the lock file can make the second wait.
+    struct Two(FileStorage);
+    impl Storage for Two {
+        fn load(&self) -> io::Result<Option<Vec<u8>>> {
+            self.0.load()
+        }
+        fn store(&self, b: &[u8]) -> io::Result<()> {
+            self.0.store(b)
+        }
+        fn lock(&self) -> io::Result<StorageLock> {
+            LockFile::new(self.0.path().with_extension("lk")).acquire()
+        }
+    }
+    let checks =
+        check_storage(Arc::new(Two(FileStorage::new(&path))), Some(Arc::new(Two(FileStorage::new(&path)))), true);
+    assert_clean(&checks);
+}

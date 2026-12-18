@@ -223,4 +223,23 @@ void main() {
       12,
     );
   });
+
+  test('storage checks run on Dart storage on its own thread only', () {
+    final storage = MemStorage();
+    final checks = checkStorage(
+      storage: storage,
+      reopen: storage,
+      lockPath: null,
+    );
+    expect(checks, hasLength(8));
+    for (final c in checks) {
+      final expected = c.name == 'whole_files_while_writing'
+          ? CheckOutcome.skipped
+          : CheckOutcome.passed;
+      expect(c.outcome, expected, reason: '${c.name}: ${c.detail}');
+    }
+    final again = checkStorage(storage: storage, reopen: null, lockPath: null);
+    expect(again.single.name, 'starts_empty');
+    expect(again.single.outcome, CheckOutcome.failed);
+  });
 }

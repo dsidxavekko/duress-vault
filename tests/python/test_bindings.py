@@ -160,5 +160,24 @@ class LockFileStorage(unittest.TestCase):
             self.assertEqual(errors, [])
 
 
+class StorageChecks(unittest.TestCase):
+    def test_working_storage_passes_with_threads(self):
+        st = MemStorage()
+        checks = d.check_storage(st, st, None, True)
+        self.assertEqual(len(checks), 8)
+        for c in checks:
+            self.assertEqual(c.outcome, d.CheckOutcome.PASSED, c)
+
+    def test_text_storage_fails_binary_safe(self):
+        class TextStorage(MemStorage):
+            def store(self, b):
+                self.data = bytes(b).decode("utf-8", "replace").encode()
+
+        st = TextStorage()
+        outcomes = {c.name: c.outcome for c in d.check_storage(st, st, None, False)}
+        self.assertEqual(outcomes["binary_safe"], d.CheckOutcome.FAILED)
+        self.assertEqual(outcomes["whole_files_while_writing"], d.CheckOutcome.SKIPPED)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

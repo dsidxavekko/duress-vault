@@ -113,6 +113,7 @@ opaque.
 | `coldcardDecoyIndex(words, n)` | index | Coldcard-compatible decoy index, `n` = 1…3 (1001–1003 for 24 words, 2001–2003 for 12). |
 | `vaultFileLen()` | `16637` | Size of every vault file of this format version. |
 | `maxProfileDataLen()` | `3948` | Limit for `secret` + `settings`. |
+| `checkStorage(storage, reopen, lockPath, threads)` | list of `StorageCheck` | Checks a `VaultStorage` implementation on a new, empty location ([below](#checking-an-implementation)). |
 
 ## VaultStorage (implemented by the app)
 
@@ -125,6 +126,29 @@ Throw `StorageError.Failed` on I/O errors. If more than one process can reach th
 yourself, or use `Vault.withFile`. Never return an older version than the last one stored (no restore from
 snapshots, backups or a write-ahead log): the failed-attempt counter lives in these bytes, and rolling them back
 undoes counted attempts.
+
+### Checking an implementation
+
+`checkStorage(storage, reopen, lockPath, threads)` (Dart: no `threads`) runs the storage against this contract
+and returns one `StorageCheck` (`name`, `outcome`, `detail`) per check; `outcome` is `passed`, `warning`, `failed` or
+`skipped`. Call it from an instrumented test or a debug build, on a **new, empty** location of the same kind the app
+uses (same file API, database or keychain class). It writes test data and leaves it behind; storage that already
+holds anything is refused before anything is written. Never call it on the vault itself.
+
+| Check | Fails when |
+| --- | --- |
+| `starts_empty` | The storage already holds bytes (then no other check runs), or `load` fails. |
+| `vault_round_trip` | A vault created through `storage` cannot be unlocked through `reopen` with each PIN. |
+| `round_trip` | `load` does not return exactly the bytes stored (length, content, an error). |
+| `binary_safe` | All-zero, all-`0xFF`, every byte value, or bytes with CR, LF, NUL and invalid UTF-8 come back changed (a text or string conversion on the way). |
+| `replaces` | A later `store` does not replace an earlier one. |
+| `same_location` | What one instance stores is not what the other (`reopen`) loads. Skipped without `reopen`. |
+| `whole_files_while_writing` | A `load` during a `store` on another thread returns neither the old nor the new file, or nothing (in-place writes; a crash would leave a broken vault). Skipped unless `threads`; the Dart bindings always skip it, because a Dart callback on another thread aborts the process. |
+| `lock_excludes` | The lock the vault would take (the in-process lock, or `lockPath`) is granted twice at once or never released. |
+
+`reopen` is a second instance on the same location, as the app creates after a restart; pass the same object if
+there is only one. Match on `name`, not on the order. In Rust the same checks are `duress_core::conformance::check_storage`;
+there a `Storage` whose `lock` takes nothing gets a `warning` from `lock_excludes`.
 
 ## Errors
 
