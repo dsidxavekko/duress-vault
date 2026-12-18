@@ -773,6 +773,57 @@ fn settings_limit_uses_current_secret_and_failure_preserves_both_views() {
 }
 
 #[test]
+fn conditional_save_refuses_a_stale_view_and_then_holds_the_stored_profile() {
+    let (v, st, id) = setup();
+    for pin in [PRIMARY, DECOY] {
+        let mut stale = v.unlock(pin).unwrap();
+        let mut other = v.unlock(pin).unwrap();
+        other.set_settings(b"other").unwrap();
+        let writes = st.stores.load(Ordering::SeqCst);
+        assert!(!stale.save_if_unchanged(p("lost update")).unwrap());
+        assert_eq!(st.stores.load(Ordering::SeqCst), writes, "a conflict writes nothing");
+        assert_eq!(v.unlock(pin).unwrap().settings(), b"other");
+        // The session now holds the stored profile, so a retry after merging succeeds.
+        assert_eq!(stale.settings(), b"other");
+        let merged = Profile::new(stale.secret().to_vec(), b"other+mine".to_vec());
+        assert!(stale.save_if_unchanged(merged).unwrap());
+        let current = v.unlock(pin).unwrap();
+        assert_eq!(current.settings(), b"other+mine");
+        // A session's own writes never make its next conditional save conflict.
+        assert!(stale.save_if_unchanged(p("again")).unwrap());
+        assert!(stale.save_if_unchanged(p("and again")).unwrap());
+        // Another handle's change of the secret alone is a conflict too.
+        let mut late = v.unlock(pin).unwrap();
+        other.save(Profile::new(b"rotated".to_vec(), late.settings().to_vec())).unwrap();
+        assert!(!late.save_if_unchanged(p("x")).unwrap());
+        assert_eq!(late.secret(), b"rotated");
+    }
+    // An admin edit of a decoy is seen by the decoy's own sessions.
+    let mut stale = v.unlock(DECOY).unwrap();
+    v.open_admin(PRIMARY).unwrap().update_decoy(id, p("admin edit")).unwrap();
+    assert!(!stale.save_if_unchanged(p("decoy edit")).unwrap());
+    assert_eq!(secret(&v, DECOY).unwrap(), "admin edit");
+}
+
+#[test]
+fn conditional_save_keeps_the_other_checks() {
+    let (v, _, _) = setup();
+    let mut s = v.unlock(PRIMARY).unwrap();
+    let too_big = Profile::new(vec![1; MAX_PROFILE_DATA_LEN + 1], vec![]);
+    assert!(matches!(s.save_if_unchanged(too_big), Err(Error::ProfileTooLarge { .. })));
+    let mut admin = v.open_admin(PRIMARY).unwrap();
+    let id = admin.add_decoy(b"third", p("old")).unwrap();
+    let mut stale = v.unlock(b"third").unwrap();
+    admin.remove(id).unwrap();
+    admin.add_decoy(b"third", p("replacement")).unwrap();
+    assert!(matches!(stale.save_if_unchanged(p("old")), Err(Error::Corrupt)));
+    assert_eq!(secret(&v, b"third").unwrap(), "replacement");
+    // Unchanged data is still saved.
+    assert!(s.save_if_unchanged(p("real-2")).unwrap());
+    assert_eq!(secret(&v, PRIMARY).unwrap(), "real-2");
+}
+
+#[test]
 fn io_error_can_precede_or_follow_replacement() {
     struct Fault {
         inner: MemoryStorage,

@@ -418,19 +418,48 @@ impl Session {
     /// Replaces this profile's secret and settings.
     pub fn save(&mut self, profile: Profile) -> Result<()> {
         check_profile_size(profile.secret.len(), profile.settings.len())?;
-        self.update_profile(|current| {
+        self.update_profile(|current, _| {
             current.secret = profile.secret;
             current.settings = profile.settings;
+            true
+        })
+        .map(drop)
+    }
+
+    /// Replaces this profile's secret and settings only if the stored ones still equal [`Session::profile`], that
+    /// is, if no other session or handle has saved this profile since this session last read or wrote it.
+    ///
+    /// Returns `Ok(true)` when saved. Returns `Ok(false)` and writes nothing when the stored profile has changed;
+    /// the session then holds the stored profile, so read [`Session::profile`], merge and call this again.
+    /// Contents are compared, not versions: a change that another handle saved and later undid is not a conflict.
+    #[must_use = "`false` means nothing was saved"]
+    pub fn save_if_unchanged(&mut self, profile: Profile) -> Result<bool> {
+        check_profile_size(profile.secret.len(), profile.settings.len())?;
+        self.update_profile(|current, seen| {
+            if !crypto::same_bytes(&current.secret, &seen.secret)
+                | !crypto::same_bytes(&current.settings, &seen.settings)
+            {
+                return false;
+            }
+            current.secret = profile.secret;
+            current.settings = profile.settings;
+            true
         })
     }
 
     /// Preserves the latest stored secret even if another handle changed it since unlock.
     pub fn set_settings(&mut self, settings: impl Into<Vec<u8>>) -> Result<()> {
         let settings = Zeroizing::new(settings.into());
-        self.update_profile(|current| current.settings = settings)
+        self.update_profile(|current, _| {
+            current.settings = settings;
+            true
+        })
+        .map(drop)
     }
 
-    fn update_profile(&mut self, update: impl FnOnce(&mut StoredProfile)) -> Result<()> {
+    /// Reads the stored profile under the lock and passes it, with the profile this session last saw, to
+    /// `update`. Writes only if `update` returns `true`; either way the session then holds the stored profile.
+    fn update_profile(&mut self, update: impl FnOnce(&mut StoredProfile, &StoredProfile) -> bool) -> Result<bool> {
         let _g = self.shared.guard()?;
         let mut file = self.shared.load()?;
         let i = self.index as usize;
@@ -443,13 +472,16 @@ impl Session {
         if current.storage_key != self.profile.storage_key {
             return Err(Error::Corrupt);
         }
-        update(current);
+        if !update(current, &self.profile) {
+            self.profile = current.clone();
+            return Ok(false);
+        }
         check_profile_size(current.secret.len(), current.settings.len())?;
         let new = current.clone();
         file.write_slot(i, &self.key, &content)?;
         self.shared.store(&file)?;
         self.profile = new;
-        Ok(())
+        Ok(true)
     }
 }
 

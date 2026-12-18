@@ -68,6 +68,7 @@ What `unlock` returns. The same type for the real profile and for decoys.
 | --- | --- | --- |
 | `profile()` | `Profile` | `secret` and `settings` of the open profile. A copy the app owns: wipe it when done (INTEGRATION.md §2). |
 | `save(profile)` | — | Replaces this profile's secret and settings. Writes only this profile's slot. |
+| `saveIfUnchanged(profile)` | `bool` | As `save`, but only if the stored profile still equals `profile()`, i.e. no other session or handle saved this profile since this session last read or wrote it. `false`: nothing was written and `profile()` now returns the stored profile; merge and call again. Contents are compared, not versions. |
 | `setSettings(settings)` | — | Replaces only the settings. Reads the latest stored secret under the write lock and refreshes this session on success. |
 | `blobName(logical)` | `String` | Neutral, per-profile file name for an SDK file, e.g. `blobName("bdk.sqlite")` → 32 hex characters. |
 | `blobKey()` | bytes (32) | Key for encrypting this profile's SDK files. Destroyed with the slot, so files under it become unreadable after a wipe. |
@@ -90,7 +91,7 @@ opaque.
 
 | Method | Returns | Notes |
 | --- | --- | --- |
-| `profile()`, `save(profile)`, `blobName`, `blobKey` | | As on `Session`, for the real profile. |
+| `profile()`, `save(profile)`, `saveIfUnchanged(profile)`, `blobName`, `blobKey` | | As on `Session`, for the real profile. |
 | `profiles()` | `List<ProfileInfo>` | Decoys and panic PINs: `id`, `kind` (`Decoy`/`Panic`), `opens` (the decoy a panic PIN opens; empty for a damaged panic slot, which can still be removed). A damaged panic slot blocks only changing a decoy's PIN (`InUse`). The list shows what the real profile's directory records, not whether each slot still reads: a damaged decoy (only a damaged or crafted file has one) is listed as a normal `Decoy`, `readDecoy` returns `Corrupt` for it, and it can be removed. |
 | `addDecoy(pin, profile)` | id | `PinInUse` if the PIN opens another profile, `NoFreeSlot` when all four slots are used. |
 | `addPanic(pin, opens, alsoWipe)` | id | Panic PIN that wipes the real profile (plus the profiles in `alsoWipe`) and opens decoy `opens`. Cannot wipe the decoy it opens. |

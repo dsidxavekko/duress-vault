@@ -318,6 +318,12 @@ impl Session {
         open(&self.inner, |s| Ok(s.save(profile.into())?))
     }
 
+    /// Saves only if no other session or handle has saved this profile since this session last read or wrote it.
+    /// `false`: nothing was written and `profile()` now returns the stored profile; merge and call again.
+    pub fn save_if_unchanged(&self, profile: Profile) -> Result<bool> {
+        open(&self.inner, |s| Ok(s.save_if_unchanged(profile.into())?))
+    }
+
     pub fn set_settings(&self, settings: Vec<u8>) -> Result<()> {
         open(&self.inner, |s| Ok(s.set_settings(settings)?))
     }
@@ -345,6 +351,11 @@ impl Admin {
 
     pub fn save(&self, profile: Profile) -> Result<()> {
         open(&self.inner, |a| Ok(a.session_mut().save(profile.into())?))
+    }
+
+    /// As `Session.save_if_unchanged`, for the primary profile.
+    pub fn save_if_unchanged(&self, profile: Profile) -> Result<bool> {
+        open(&self.inner, |a| Ok(a.session_mut().save_if_unchanged(profile.into())?))
     }
 
     pub fn blob_key(&self) -> Result<Vec<u8>> {

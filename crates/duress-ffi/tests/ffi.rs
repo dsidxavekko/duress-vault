@@ -80,6 +80,28 @@ fn session_methods_round_trip() {
 }
 
 #[test]
+fn conditional_save_reports_a_conflict_and_refreshes_the_session() {
+    let (_, v, _, _) = setup();
+    let stale = v.unlock(b"1379".to_vec()).unwrap();
+    v.unlock(b"1379".to_vec()).unwrap().set_settings(b"other".to_vec()).unwrap();
+    assert!(!stale.save_if_unchanged(prof("lost")).unwrap());
+    assert_eq!(secret(&v, b"1379").unwrap(), b"decoy");
+    assert_eq!(stale.profile().unwrap().settings, b"other");
+    assert!(stale.save_if_unchanged(prof("merged")).unwrap());
+    assert_eq!(secret(&v, b"1379").unwrap(), b"merged");
+
+    let admin = v.open_admin(b"482915".to_vec()).unwrap();
+    v.unlock(b"482915".to_vec()).unwrap().save(prof("elsewhere")).unwrap();
+    assert!(!admin.save_if_unchanged(prof("lost")).unwrap());
+    assert_eq!(admin.profile().unwrap().secret, b"elsewhere");
+    assert!(admin.save_if_unchanged(prof("real-2")).unwrap());
+    assert_eq!(secret(&v, b"482915").unwrap(), b"real-2");
+
+    stale.wipe();
+    assert!(matches!(stale.save_if_unchanged(prof("x")), Err(DuressError::Wiped)));
+}
+
+#[test]
 fn admin_manages_profiles() {
     let (_, v, decoy, panic) = setup();
     assert!(matches!(v.open_admin(b"1379".to_vec()), Err(DuressError::InvalidPin)));

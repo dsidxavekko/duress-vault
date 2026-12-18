@@ -64,6 +64,15 @@ class Bindings(unittest.TestCase):
         self.assertEqual(self.secret(b"1379"), "decoy-2")
         self.assertEqual(len(s.blob_name("bdk.sqlite")), 32)
 
+    def test_save_if_unchanged(self):
+        stale = self.v.unlock(b"1379")
+        self.v.unlock(b"1379").set_settings(b"other")
+        self.assertFalse(stale.save_if_unchanged(prof("lost")))
+        self.assertEqual(self.secret(b"1379"), "decoy")
+        self.assertEqual(bytes(stale.profile().settings), b"other")
+        self.assertTrue(stale.save_if_unchanged(prof("merged")))
+        self.assertEqual(self.secret(b"1379"), "merged")
+
     def test_device_secret_and_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "c7")
