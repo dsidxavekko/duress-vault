@@ -302,6 +302,10 @@ than six digits should be replaced (SPEC §10.2).
 services, other processes and Flutter isolates may open the same vault. A `VaultStorage` you implement yourself
 gets no such lock.
 
+**Storage you implement yourself.** Run `checkStorage` on it once, in an instrumented test, on a new and empty
+location of the same kind ([API.md](API.md#checking-an-implementation)): it shows a storage that is not binary-safe,
+keeps data only in the instance, or writes in place, before a user's vault depends on it.
+
 ## 6. Timing and parameters
 
 - `minUnlockMs` (default 750 ms): every `unlock` and `openAdmin` takes at least this long, whatever the outcome.

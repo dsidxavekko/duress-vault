@@ -17,6 +17,11 @@ otherwise one slot at a time as each PIN is used ([SPEC §10.3](docs/SPEC.md#103
 
 ### Added
 
+- `checkStorage(storage, reopen, lockPath, threads)` (Rust: `duress_core::conformance::check_storage`): conformance
+  checks for storage an app implements itself — exact and binary-safe round trips, replacement, data reaching the
+  location through a second instance, whole files while another thread writes, the lock, and a real vault created
+  and unlocked through it. Storage that already holds data is refused before anything is written. The Dart function has no
+  `threads` parameter: a Dart callback on another thread aborts the process.
 - `Session.saveIfUnchanged(profile)` and `Admin.saveIfUnchanged(profile)`: save only if no other session or handle
   has saved the profile since this session last read or wrote it. Returns `false` and writes nothing otherwise; the
   session then holds the stored profile, so the app can merge and retry. `save` keeps its last-writer-wins

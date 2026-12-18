@@ -380,3 +380,39 @@ fn lock_file_is_empty_and_never_a_symlink() {
         assert!(!dir.path().join("elsewhere").exists());
     }
 }
+
+fn outcomes(checks: &[StorageCheck]) -> Vec<(&str, CheckOutcome)> {
+    checks.iter().map(|c| (c.name.as_str(), c.outcome)).collect()
+}
+
+#[test]
+fn storage_checks_pass_for_working_storage_with_and_without_a_lock_file() {
+    let st = Arc::new(MemStorage::default());
+    let checks = check_storage(st.clone(), Some(st), None, true);
+    assert_eq!(checks.len(), 8);
+    assert!(checks.iter().all(|c| c.outcome == CheckOutcome::Passed), "{checks:?}");
+
+    let dir = tempfile::tempdir().unwrap();
+    let lock = dir.path().join("c7.lk").to_string_lossy().into_owned();
+    let st = Arc::new(MemStorage::default());
+    let checks = check_storage(st.clone(), Some(st), Some(lock), false);
+    let skipped = checks.iter().find(|c| c.name == "whole_files_while_writing").unwrap();
+    assert_eq!(skipped.outcome, CheckOutcome::Skipped);
+    assert!(checks.iter().filter(|c| c.name != skipped.name).all(|c| c.outcome == CheckOutcome::Passed), "{checks:?}");
+}
+
+#[test]
+fn storage_checks_refuse_storage_that_holds_data_and_report_broken_storage() {
+    let st = Arc::new(MemStorage::default());
+    *st.data.lock().unwrap() = Some(b"a real vault".to_vec());
+    let checks = check_storage(st.clone(), None, None, true);
+    assert_eq!(outcomes(&checks), [("starts_empty", CheckOutcome::Failed)]);
+    assert_eq!(st.data.lock().unwrap().as_deref(), Some(&b"a real vault"[..]));
+
+    let st = Arc::new(MemStorage::default());
+    *st.fail.lock().unwrap() = true;
+    let checks = check_storage(st, None, None, true);
+    let round_trip = checks.iter().find(|c| c.name == "round_trip").unwrap();
+    assert_eq!(round_trip.outcome, CheckOutcome::Failed);
+    assert!(round_trip.detail.contains("disk full"), "{round_trip:?}");
+}
