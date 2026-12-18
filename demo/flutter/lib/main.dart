@@ -209,6 +209,38 @@ class _RootState extends State<Root> {
   String? _loadError;
   bool _unreadable = false;
   WalletView? _open;
+  bool _working = false; // an unlock or a reset is running
+
+  /// Runs unlock and reset one at a time: a reset must never delete the files while an unlock reads or writes them.
+  Future<T> _exclusive<T>(Future<T> Function() work) async {
+    if (_working) throw StateError('another action is in progress');
+    _working = true;
+    try {
+      return await work();
+    } finally {
+      _working = false;
+    }
+  }
+
+  /// Deletes the demo vault, then shows the screen that matches the files left behind.
+  Future<void> _reset() async {
+    try {
+      await _exclusive(() async {
+        try {
+          await resetDemo();
+        } finally {
+          if (mounted) {
+            setState(() {
+              _unreadable = false;
+              _setupState = SetupFiles(_path!).state;
+            });
+          }
+        }
+      });
+    } catch (e) {
+      if (mounted) setState(() => _loadError = 'Could not reset the demo: $e');
+    }
+  }
 
   @override
   void initState() {
@@ -308,29 +340,20 @@ class _RootState extends State<Root> {
       );
     }
     if (_unreadable) {
-      return UnreadableScreen(
-        onReset: () async {
-          await resetDemo();
-          setState(() {
-            _unreadable = false;
-            _setupState = SetupState.empty;
-          });
-        },
-      );
+      return UnreadableScreen(onReset: _reset);
     }
     return LockScreen(
-      onUnlock: (pin) async {
+      onUnlock: (pin) => _exclusive(() async {
         final r = await _unlock(_path!, pin);
-        setState(() {
-          _open = r.wallet;
-          _unreadable = r.unreadable;
-        });
+        if (mounted) {
+          setState(() {
+            _open = r.wallet;
+            _unreadable = r.unreadable;
+          });
+        }
         return r.wallet != null;
-      },
-      onReset: () async {
-        await resetDemo();
-        setState(() => _setupState = SetupState.empty);
-      },
+      }),
+      onReset: _reset,
     );
   }
 }
@@ -364,6 +387,8 @@ class _SetupScreenState extends State<SetupScreen> {
     child: TextField(
       key: Key(key),
       controller: _c[key],
+      // Frozen while the vault is being created: the values on screen are the ones being saved.
+      enabled: !_busy,
       obscureText: pin,
       keyboardType: pin ? TextInputType.number : TextInputType.text,
       // Keep PINs out of the keyboard's learned words and suggestions (docs/INTEGRATION.md §3).
@@ -463,8 +488,15 @@ class LockScreen extends StatefulWidget {
 
 class _LockScreenState extends State<LockScreen> {
   final _pin = TextEditingController();
-  bool _busy = false;
+  bool _busy = false; // an unlock or a reset is running
   bool _wrong = false;
+  bool _failed = false; // the check itself failed (storage or platform), which says nothing about the PIN
+
+  @override
+  void dispose() {
+    _pin.dispose();
+    super.dispose();
+  }
 
   // Manual confirmation (no auto-submit on the N-th digit), so PIN length reveals nothing (R14).
   Future<void> _submit() async {
@@ -472,14 +504,32 @@ class _LockScreenState extends State<LockScreen> {
     setState(() {
       _busy = true;
       _wrong = false;
+      _failed = false;
     });
-    final ok = await widget.onUnlock(_pin.text);
+    bool? ok;
+    try {
+      ok = await widget.onUnlock(_pin.text);
+    } catch (_) {
+      // No automatic retry: the attempt may already be counted. The user decides when to try again
+      // (docs/API.md, "Recovery after an I/O error").
+    }
     if (!mounted) return;
     _pin.clear();
     setState(() {
       _busy = false;
-      _wrong = !ok;
+      _wrong = ok == false;
+      _failed = ok == null;
     });
+  }
+
+  Future<void> _reset() async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      await widget.onReset();
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   @override
@@ -488,49 +538,61 @@ class _LockScreenState extends State<LockScreen> {
       title: const Text('Wallet'),
       actions: [
         PopupMenuButton<String>(
-          onSelected: (_) => widget.onReset(),
+          key: const Key('menu'),
+          enabled: !_busy,
+          onSelected: (_) => _reset(),
           itemBuilder: (_) => [
             const PopupMenuItem(value: 'reset', child: Text('Reset demo')),
           ],
         ),
       ],
     ),
-    body: Padding(
-      padding: const EdgeInsets.all(24),
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          const Icon(Icons.lock_outline, size: 48),
-          const SizedBox(height: 16),
-          TextField(
-            key: const Key('pinField'),
-            controller: _pin,
-            obscureText: true,
-            keyboardType: TextInputType.number,
-            textAlign: TextAlign.center,
-            enableSuggestions: false,
-            autocorrect: false,
-            enableIMEPersonalizedLearning: false,
-            onSubmitted: (_) => _submit(),
-            decoration: const InputDecoration(
-              labelText: 'PIN',
-              border: OutlineInputBorder(),
+    // Scrolls when the keyboard or a large text size leaves too little room, so Unlock stays reachable.
+    body: Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.lock_outline, size: 48),
+            const SizedBox(height: 16),
+            TextField(
+              key: const Key('pinField'),
+              controller: _pin,
+              obscureText: true,
+              keyboardType: TextInputType.number,
+              textAlign: TextAlign.center,
+              enableSuggestions: false,
+              autocorrect: false,
+              enableIMEPersonalizedLearning: false,
+              onSubmitted: (_) => _submit(),
+              decoration: const InputDecoration(
+                labelText: 'PIN',
+                border: OutlineInputBorder(),
+              ),
             ),
-          ),
-          const SizedBox(height: 12),
-          FilledButton(
-            key: const Key('unlock'),
-            onPressed: _busy ? null : _submit,
-            child: Text(_busy ? 'Checking…' : 'Unlock'),
-          ),
-          const SizedBox(height: 12),
-          if (_wrong)
-            Text(
-              'Wrong PIN',
-              key: const Key('wrongPin'),
-              style: TextStyle(color: Theme.of(context).colorScheme.error),
+            const SizedBox(height: 12),
+            FilledButton(
+              key: const Key('unlock'),
+              onPressed: _busy ? null : _submit,
+              child: Text(_busy ? 'Checking…' : 'Unlock'),
             ),
-        ],
+            const SizedBox(height: 12),
+            if (_wrong)
+              Text(
+                'Wrong PIN',
+                key: const Key('wrongPin'),
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              ),
+            if (_failed)
+              Text(
+                'Could not check the PIN. Try again.',
+                key: const Key('unlockFailed'),
+                textAlign: TextAlign.center,
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              ),
+          ],
+        ),
       ),
     ),
   );
@@ -545,25 +607,29 @@ class WalletScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: Text(wallet.name, key: const Key('walletName'))),
+    // A long balance scrolls instead of pushing Lock off the screen.
     body: Center(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text('Balance', style: Theme.of(context).textTheme.titleMedium),
-          const SizedBox(height: 8),
-          Text(
-            wallet.balance,
-            key: const Key('balance'),
-            style: Theme.of(context).textTheme.displaySmall,
-          ),
-          const SizedBox(height: 32),
-          OutlinedButton.icon(
-            key: const Key('lock'),
-            onPressed: onLock,
-            icon: const Icon(Icons.lock),
-            label: const Text('Lock'),
-          ),
-        ],
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text('Balance', style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: 8),
+            Text(
+              wallet.balance,
+              key: const Key('balance'),
+              style: Theme.of(context).textTheme.displaySmall,
+            ),
+            const SizedBox(height: 32),
+            OutlinedButton.icon(
+              key: const Key('lock'),
+              onPressed: onLock,
+              icon: const Icon(Icons.lock),
+              label: const Text('Lock'),
+            ),
+          ],
+        ),
       ),
     ),
   );
@@ -580,19 +646,21 @@ class UnreadableScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: const Text('Wallet')),
-    body: Padding(
-      padding: const EdgeInsets.all(24),
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          const Text(
-            'This vault cannot be opened on this device.',
-            key: Key('unreadable'),
-            textAlign: TextAlign.center,
-          ),
-          const SizedBox(height: 16),
-          OutlinedButton(onPressed: onReset, child: const Text('Reset demo')),
-        ],
+    body: Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text(
+              'This vault cannot be opened on this device.',
+              key: Key('unreadable'),
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 16),
+            OutlinedButton(onPressed: onReset, child: const Text('Reset demo')),
+          ],
+        ),
       ),
     ),
   );

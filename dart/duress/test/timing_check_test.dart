@@ -292,6 +292,31 @@ void main() {
       expect((worst['t'] as num).abs(), closeTo(report.worst.t.abs(), 0.001));
     });
 
+    test('a t just below the threshold is written at full precision', () {
+      // Rounded to three decimals this t would read 4.500 and fail in the checker although it passed here.
+      List<double> samples(int offsetMicros) => [
+        for (var i = 0; i < 30; i++)
+          (750000 + offsetMicros + (i.isEven ? -908 : 908)) / 1000,
+      ];
+      final r = TimingReport({
+        'real': samples(1073),
+        'duress': samples(0),
+        'panic': samples(0),
+        'wrong': samples(0),
+      });
+      expect(r.passed, isTrue);
+      expect(r.worst.t.abs(), inExclusiveRange(4.4995, 4.5));
+      final json =
+          jsonDecode(r.toReportLine().substring(reportLinePrefix.length))
+              as Map<String, Object?>;
+      expect(json['result'], 'pass');
+      expect((json['worst'] as Map)['t'], r.worst.t);
+      expect(
+        [for (final p in json['pairs'] as List) (p as Map)['t']],
+        [for (final p in r.pairs) p.t],
+      );
+    });
+
     test(
       'constant, different samples fail and encode t as a finite number',
       () {
