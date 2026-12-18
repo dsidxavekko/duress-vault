@@ -572,6 +572,14 @@ Even this CPU stays under the 750 ms minimum attempt time at the default, so a u
 format maximum an unlock takes 4.4 s, which is about the most a slow device can bear. The ratio (≈ 10×) matches the
 Argon2 work (m·t, 10.7×): p = 4 gives no speed-up, the lanes run one after another.
 
+Repeated on the same laptop on 2026-12-16 (kernel 6.18.67_1, glibc 2.41, Rust 1.100.1, Dart 3.14.4), `main` @
+`a42ac23` (alpha.9), same method, plus unlocks with the right PIN: default 432 ms for a wrong and for the right
+PIN, format maximum 4368 / 4367 ms. A right and a wrong PIN take the same time (within 0.1 %). On this host the
+workspace tests (`--features duress-core/insecure-test-rng`) pass (97 passed, 4 ignored), `dart test` passes 83 of
+83, and the published `duress-dart-0.1.0-alpha.9.zip` (SHA256 checked) passes `scripts/test-package.sh dart` in a
+fresh consumer. Two checkouts must not share one `CARGO_TARGET_DIR`: cargo may treat the second checkout as fresh
+and rerun the first one's test binaries.
+
 The Android Keystore device secret works on every phone (`keystoreDeviceSecretBindsTheFile`), including the
 Nothing Phone, which has no StrongBox, so the key falls back to the TEE-backed Keystore as intended. On the Redmi Note 12
 the spread between runs is noticeably larger (32 MiB: 207–500 ms) — likely aggressive CPU frequency management in

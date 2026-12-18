@@ -1,8 +1,10 @@
 # Start with an AI assistant
 
-Open the folder containing `Cargo.toml`, `AGENTS.md` and `demo/` in Codex. Ask **“What do I do
-here?”** in your own language. You can also start with a specific goal below. Other assistants
-can read [the same instructions](../AGENTS.md) when you give them the file path.
+Open the folder containing `Cargo.toml`, `AGENTS.md` and `demo/` in a coding agent such as
+Claude Code, Codex, Cursor, GitHub Copilot or Gemini CLI. Ask **“What do I do here?”** in your
+own language. You can also start with a specific goal below. Claude Code, Codex, Cursor and
+GitHub Copilot read [the instructions](../AGENTS.md) on their own; other agents, Gemini CLI
+included, read them when you give them the file path.
 
 **Use a disposable test app and synthetic data.** The library is a pre-release awaiting an
 independent audit. Never paste a PIN, seed phrase, private key, wallet file or raw device log
