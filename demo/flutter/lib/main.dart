@@ -387,8 +387,10 @@ class _SetupScreenState extends State<SetupScreen> {
     child: TextField(
       key: Key(key),
       controller: _c[key],
-      // Frozen while the vault is being created: the values on screen are the ones being saved.
-      enabled: !_busy,
+      // Frozen while the vault is being created: the values on screen are the ones being saved. Read-only rather
+      // than disabled: on Android a field that is disabled and enabled again loses its input connection, and the
+      // next text sent to it after a failed attempt is dropped.
+      readOnly: _busy,
       obscureText: pin,
       keyboardType: pin ? TextInputType.number : TextInputType.text,
       // Keep PINs out of the keyboard's learned words and suggestions (docs/INTEGRATION.md §3).

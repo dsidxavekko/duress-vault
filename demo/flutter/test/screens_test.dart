@@ -229,8 +229,8 @@ void main() {
       expect(submitted, values);
       for (final key in values.keys) {
         expect(
-          tester.widget<TextField>(find.byKey(Key(key))).enabled,
-          isFalse,
+          tester.widget<TextField>(find.byKey(Key(key))).readOnly,
+          isTrue,
           reason: key,
         );
       }
@@ -240,8 +240,8 @@ void main() {
       expect(find.textContaining('Could not create the vault'), findsOneWidget);
       for (final key in values.keys) {
         expect(
-          tester.widget<TextField>(find.byKey(Key(key))).enabled,
-          isTrue,
+          tester.widget<TextField>(find.byKey(Key(key))).readOnly,
+          isFalse,
           reason: key,
         );
       }
