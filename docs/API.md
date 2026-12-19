@@ -68,6 +68,7 @@ What `unlock` returns. The same type for the real profile and for decoys.
 | --- | --- | --- |
 | `profile()` | `Profile` | `secret` and `settings` of the open profile. A copy the app owns: wipe it when done (INTEGRATION.md §2). |
 | `save(profile)` | — | Replaces this profile's secret and settings. Writes only this profile's slot. |
+| `saveIfUnchanged(profile)` | `bool` | As `save`, but only if the stored profile still equals `profile()`, i.e. no other session or handle saved this profile since this session last read or wrote it. `false`: nothing was written and `profile()` now returns the stored profile; merge and call again. Contents are compared, not versions. |
 | `setSettings(settings)` | — | Replaces only the settings. Reads the latest stored secret under the write lock and refreshes this session on success. |
 | `blobName(logical)` | `String` | Neutral, per-profile file name for an SDK file, e.g. `blobName("bdk.sqlite")` → 32 hex characters. |
 | `blobKey()` | bytes (32) | Key for encrypting this profile's SDK files. Destroyed with the slot, so files under it become unreadable after a wipe. |
@@ -90,7 +91,7 @@ opaque.
 
 | Method | Returns | Notes |
 | --- | --- | --- |
-| `profile()`, `save(profile)`, `blobName`, `blobKey` | | As on `Session`, for the real profile. |
+| `profile()`, `save(profile)`, `saveIfUnchanged(profile)`, `blobName`, `blobKey` | | As on `Session`, for the real profile. |
 | `profiles()` | `List<ProfileInfo>` | Decoys and panic PINs: `id`, `kind` (`Decoy`/`Panic`), `opens` (the decoy a panic PIN opens; empty for a damaged panic slot, which can still be removed). In v1 a damaged panic slot blocks only changing a decoy's PIN (`InUse`). The list shows what the real profile's directory records, not whether each slot still reads: a damaged decoy (only a damaged or crafted file has one) is listed as a normal `Decoy`, `readDecoy` returns `Corrupt` for it, and it can be removed. |
 | `addDecoy(pin, profile)` | id | `PinInUse` if the PIN opens another profile, `NoFreeSlot` when all four slots are used. |
 | `addPanic(pin, opens, alsoWipe)` | id | Panic PIN that wipes the real profile (plus the profiles in `alsoWipe`) and opens decoy `opens`. Cannot wipe the decoy it opens. |
@@ -129,6 +130,7 @@ On a storage error, reopen and check the persisted state before retrying. Never 
 | `coldcardDecoyIndex(words, n)` | index | Coldcard-compatible decoy index, `n` = 1…3 (1001–1003 for 24 words, 2001–2003 for 12). |
 | `vaultFileLen()` | `16637` | Default v1 size, even when called from a v2-capable build. |
 | `maxProfileDataLen()` | `3948` | Limit for `secret` + `settings`. |
+| `checkStorage(storage, reopen, lockPath, threads)` | list of `StorageCheck` | Checks a `VaultStorage` implementation on a new, empty location ([below](#checking-an-implementation)). |
 
 ## VaultStorage (implemented by the app)
 
@@ -141,6 +143,29 @@ Throw `StorageError.Failed` on I/O errors. If more than one process can reach th
 yourself, or use `Vault.withFile`. Never return an older version than the last one stored (no restore from
 snapshots, backups or a write-ahead log): the failed-attempt counter lives in these bytes, and rolling them back
 undoes counted attempts.
+
+### Checking an implementation
+
+`checkStorage(storage, reopen, lockPath, threads)` (Dart: no `threads`) runs the storage against this contract
+and returns one `StorageCheck` (`name`, `outcome`, `detail`) per check; `outcome` is `passed`, `warning`, `failed` or
+`skipped`. Call it from an instrumented test or a debug build, on a **new, empty** location of the same kind the app
+uses (same file API, database or keychain class). It writes test data and leaves it behind; storage that already
+holds anything is refused before anything is written. Never call it on the vault itself.
+
+| Check | Fails when |
+| --- | --- |
+| `starts_empty` | The storage already holds bytes (then no other check runs), or `load` fails. |
+| `vault_round_trip` | A vault created through `storage` cannot be unlocked through `reopen` with each PIN. |
+| `round_trip` | `load` does not return exactly the bytes stored (length, content, an error). |
+| `binary_safe` | All-zero, all-`0xFF`, every byte value, or bytes with CR, LF, NUL and invalid UTF-8 come back changed (a text or string conversion on the way). |
+| `replaces` | A later `store` does not replace an earlier one. |
+| `same_location` | What one instance stores is not what the other (`reopen`) loads. Skipped without `reopen`. |
+| `whole_files_while_writing` | A `load` during a `store` on another thread returns neither the old nor the new file, or nothing (in-place writes; a crash would leave a broken vault). Skipped unless `threads`; the Dart bindings always skip it, because a Dart callback on another thread aborts the process. |
+| `lock_excludes` | The lock the vault would take (the in-process lock, or `lockPath`) is granted twice at once or never released. |
+
+`reopen` is a second instance on the same location, as the app creates after a restart; pass the same object if
+there is only one. Match on `name`, not on the order. In Rust the same checks are `duress_core::conformance::check_storage`;
+there a `Storage` whose `lock` takes nothing gets a `warning` from `lock_excludes`.
 
 ## Errors
 

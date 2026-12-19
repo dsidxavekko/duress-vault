@@ -64,6 +64,15 @@ class Bindings(unittest.TestCase):
         self.assertEqual(self.secret(b"1379"), "decoy-2")
         self.assertEqual(len(s.blob_name("bdk.sqlite")), 32)
 
+    def test_save_if_unchanged(self):
+        stale = self.v.unlock(b"1379")
+        self.v.unlock(b"1379").set_settings(b"other")
+        self.assertFalse(stale.save_if_unchanged(prof("lost")))
+        self.assertEqual(self.secret(b"1379"), "decoy")
+        self.assertEqual(bytes(stale.profile().settings), b"other")
+        self.assertTrue(stale.save_if_unchanged(prof("merged")))
+        self.assertEqual(self.secret(b"1379"), "merged")
+
     def test_device_secret_and_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "c7")
@@ -149,6 +158,25 @@ class LockFileStorage(unittest.TestCase):
             self.assertTrue(done.wait(10))
             t.join()
             self.assertEqual(errors, [])
+
+
+class StorageChecks(unittest.TestCase):
+    def test_working_storage_passes_with_threads(self):
+        st = MemStorage()
+        checks = d.check_storage(st, st, None, True)
+        self.assertEqual(len(checks), 8)
+        for c in checks:
+            self.assertEqual(c.outcome, d.CheckOutcome.PASSED, c)
+
+    def test_text_storage_fails_binary_safe(self):
+        class TextStorage(MemStorage):
+            def store(self, b):
+                self.data = bytes(b).decode("utf-8", "replace").encode()
+
+        st = TextStorage()
+        outcomes = {c.name: c.outcome for c in d.check_storage(st, st, None, False)}
+        self.assertEqual(outcomes["binary_safe"], d.CheckOutcome.FAILED)
+        self.assertEqual(outcomes["whole_files_while_writing"], d.CheckOutcome.SKIPPED)
 
 
 if __name__ == "__main__":

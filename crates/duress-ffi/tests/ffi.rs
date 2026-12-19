@@ -80,6 +80,28 @@ fn session_methods_round_trip() {
 }
 
 #[test]
+fn conditional_save_reports_a_conflict_and_refreshes_the_session() {
+    let (_, v, _, _) = setup();
+    let stale = v.unlock(b"1379".to_vec()).unwrap();
+    v.unlock(b"1379".to_vec()).unwrap().set_settings(b"other".to_vec()).unwrap();
+    assert!(!stale.save_if_unchanged(prof("lost")).unwrap());
+    assert_eq!(secret(&v, b"1379").unwrap(), b"decoy");
+    assert_eq!(stale.profile().unwrap().settings, b"other");
+    assert!(stale.save_if_unchanged(prof("merged")).unwrap());
+    assert_eq!(secret(&v, b"1379").unwrap(), b"merged");
+
+    let admin = v.open_admin(b"482915".to_vec()).unwrap();
+    v.unlock(b"482915".to_vec()).unwrap().save(prof("elsewhere")).unwrap();
+    assert!(!admin.save_if_unchanged(prof("lost")).unwrap());
+    assert_eq!(admin.profile().unwrap().secret, b"elsewhere");
+    assert!(admin.save_if_unchanged(prof("real-2")).unwrap());
+    assert_eq!(secret(&v, b"482915").unwrap(), b"real-2");
+
+    stale.wipe();
+    assert!(matches!(stale.save_if_unchanged(prof("x")), Err(DuressError::Wiped)));
+}
+
+#[test]
 fn admin_manages_profiles() {
     let (_, v, decoy, panic) = setup();
     assert!(matches!(v.open_admin(b"1379".to_vec()), Err(DuressError::InvalidPin)));
@@ -435,4 +457,40 @@ fn v2_calls_on_wiped_handles_fail_with_wiped() {
     let admin = v.open_admin(b"482915".to_vec()).unwrap();
     admin.wipe();
     assert!(matches!(admin.upgrade_to_v2(), Err(DuressError::Wiped)));
+}
+
+fn outcomes(checks: &[StorageCheck]) -> Vec<(&str, CheckOutcome)> {
+    checks.iter().map(|c| (c.name.as_str(), c.outcome)).collect()
+}
+
+#[test]
+fn storage_checks_pass_for_working_storage_with_and_without_a_lock_file() {
+    let st = Arc::new(MemStorage::default());
+    let checks = check_storage(st.clone(), Some(st), None, true);
+    assert_eq!(checks.len(), 8);
+    assert!(checks.iter().all(|c| c.outcome == CheckOutcome::Passed), "{checks:?}");
+
+    let dir = tempfile::tempdir().unwrap();
+    let lock = dir.path().join("c7.lk").to_string_lossy().into_owned();
+    let st = Arc::new(MemStorage::default());
+    let checks = check_storage(st.clone(), Some(st), Some(lock), false);
+    let skipped = checks.iter().find(|c| c.name == "whole_files_while_writing").unwrap();
+    assert_eq!(skipped.outcome, CheckOutcome::Skipped);
+    assert!(checks.iter().filter(|c| c.name != skipped.name).all(|c| c.outcome == CheckOutcome::Passed), "{checks:?}");
+}
+
+#[test]
+fn storage_checks_refuse_storage_that_holds_data_and_report_broken_storage() {
+    let st = Arc::new(MemStorage::default());
+    *st.data.lock().unwrap() = Some(b"a real vault".to_vec());
+    let checks = check_storage(st.clone(), None, None, true);
+    assert_eq!(outcomes(&checks), [("starts_empty", CheckOutcome::Failed)]);
+    assert_eq!(st.data.lock().unwrap().as_deref(), Some(&b"a real vault"[..]));
+
+    let st = Arc::new(MemStorage::default());
+    *st.fail.lock().unwrap() = true;
+    let checks = check_storage(st, None, None, true);
+    let round_trip = checks.iter().find(|c| c.name == "round_trip").unwrap();
+    assert_eq!(round_trip.outcome, CheckOutcome::Failed);
+    assert!(round_trip.detail.contains("disk full"), "{round_trip:?}");
 }

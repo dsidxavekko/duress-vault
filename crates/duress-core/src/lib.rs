@@ -35,6 +35,7 @@
 
 #[cfg(feature = "bip85")]
 pub mod bip85;
+pub mod conformance;
 mod crypto;
 mod error;
 mod format;

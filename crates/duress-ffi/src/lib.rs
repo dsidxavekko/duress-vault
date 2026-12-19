@@ -327,6 +327,12 @@ impl Session {
         open(&self.inner, |s| Ok(s.save(profile.into())?))
     }
 
+    /// Saves only if no other session or handle has saved this profile since this session last read or wrote it.
+    /// `false`: nothing was written and `profile()` now returns the stored profile; merge and call again.
+    pub fn save_if_unchanged(&self, profile: Profile) -> Result<bool> {
+        open(&self.inner, |s| Ok(s.save_if_unchanged(profile.into())?))
+    }
+
     pub fn set_settings(&self, settings: Vec<u8>) -> Result<()> {
         open(&self.inner, |s| Ok(s.set_settings(settings)?))
     }
@@ -358,6 +364,11 @@ impl Admin {
 
     pub fn save(&self, profile: Profile) -> Result<()> {
         open(&self.inner, |a| Ok(a.session_mut().save(profile.into())?))
+    }
+
+    /// As `Session.save_if_unchanged`, for the primary profile.
+    pub fn save_if_unchanged(&self, profile: Profile) -> Result<bool> {
+        open(&self.inner, |a| Ok(a.session_mut().save_if_unchanged(profile.into())?))
     }
 
     pub fn blob_key(&self) -> Result<Vec<u8>> {
@@ -476,4 +487,60 @@ pub fn vault_file_len() -> u64 {
 #[uniffi::export]
 pub fn max_profile_data_len() -> u64 {
     core::MAX_PROFILE_DATA_LEN as u64
+}
+
+// ---------------------------------------------------------------- storage conformance
+
+/// How one storage check ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum CheckOutcome {
+    Passed,
+    /// Acceptable in some setups only; the detail says which.
+    Warning,
+    Failed,
+    /// Not run: the detail says why.
+    Skipped,
+}
+
+/// One storage check. `name` is stable and can be matched on; `detail` is for people.
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct StorageCheck {
+    pub name: String,
+    pub outcome: CheckOutcome,
+    pub detail: String,
+}
+
+/// Checks the app's `VaultStorage` against what the vault needs: binary-safe and complete reads, replacement,
+/// data reaching the location (through `reopen`, a second instance on the same location), whole files while a
+/// store runs, the lock, and a real vault created through `storage` and unlocked through `reopen`. For a test or a
+/// debug build only.
+///
+/// Run it on a new, empty location of the same kind the app uses: it writes test data and leaves it behind, and if
+/// the storage already holds anything it writes nothing and returns one failed check. With `lock_path`, the checks
+/// use the lock file as `Vault.withStorageAndLockFile` would. `threads` lets one check call `load` and `store` from
+/// two other threads at once, to see that a load never returns a half-written file. The Dart bindings have no
+/// `threads` parameter and always pass `false`: a Dart callback called from another thread aborts the process.
+#[uniffi::export]
+pub fn check_storage(
+    storage: Arc<dyn VaultStorage>,
+    reopen: Option<Arc<dyn VaultStorage>>,
+    lock_path: Option<String>,
+    threads: bool,
+) -> Vec<StorageCheck> {
+    let wrap = |s: Arc<dyn VaultStorage>| -> Arc<dyn core::Storage> {
+        Arc::new(ForeignStorage(s, lock_path.as_ref().map(core::LockFile::new)))
+    };
+    core::conformance::check_storage(wrap(storage), reopen.map(wrap), threads)
+        .into_iter()
+        .map(|c| StorageCheck {
+            name: c.name.into(),
+            outcome: match c.outcome {
+                core::conformance::Outcome::Passed => CheckOutcome::Passed,
+                core::conformance::Outcome::Warning => CheckOutcome::Warning,
+                core::conformance::Outcome::Failed => CheckOutcome::Failed,
+                core::conformance::Outcome::Skipped => CheckOutcome::Skipped,
+            },
+            detail: c.detail,
+        })
+        .collect()
 }

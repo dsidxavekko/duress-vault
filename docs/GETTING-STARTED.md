@@ -206,6 +206,11 @@ Whatever opened — real wallet, decoy, or a decoy after a panic — the app sho
 session.setSettings(newSettingsJson)          // or session.save(Profile(secret, settings))
 ```
 
+If two parts of the app can hold a session of the same profile (a screen and a background sync, two isolates),
+`save` lets the later write replace the earlier one. Use `saveIfUnchanged(profile)` instead: it returns `false` and
+writes nothing when another session saved the profile first, and `profile()` then returns what is stored, ready to
+merge and save again.
+
 The write goes only into the open profile's slot. Never write profile-dependent state anywhere else
 (SharedPreferences, UserDefaults, file names): no `isDuressEnabled`, no "last opened profile", no PIN count.
 Small per-profile state — reminders, tutorial progress, which features were used — belongs in `settings` too, not in
@@ -298,6 +303,10 @@ than six digits should be replaced (SPEC §10.2).
 **More than one process.** `Vault.withFile` locks the file (`c7.lock`) for every operation, so background
 services, other processes and Flutter isolates may open the same vault. A `VaultStorage` you implement yourself
 gets no such lock.
+
+**Storage you implement yourself.** Run `checkStorage` on it once, in an instrumented test, on a new and empty
+location of the same kind ([API.md](API.md#checking-an-implementation)): it shows a storage that is not binary-safe,
+keeps data only in the instance, or writes in place, before a user's vault depends on it.
 
 ## 6. Timing and parameters
 

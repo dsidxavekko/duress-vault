@@ -86,7 +86,9 @@ R8 keep rules if the package does not carry them, the dependency-verification en
 app keeps. Build debug and, if allowed, release.
 
 **Phase 2 — device secret and vault file.** Hardware-backed device secret with a neutral alias; one neutral vault
-path in storage that is excluded from OS backups; created with the first wallet, even without a decoy.
+path in storage that is excluded from OS backups; created with the first wallet, even without a decoy. If the app
+implements `VaultStorage` itself, add an instrumented test that runs `checkStorage` on a new, empty location of the
+same kind and fails on any `failed` outcome (API.md, Checking an implementation).
 
 **Phase 3 — slot layout.** Decide `secret` and `settings` per profile (ANDROID.md §3): a kind marker inside
 `settings`, decoy bookkeeping inside the real profile's settings, decoys without files of their own.

@@ -15,6 +15,18 @@ primary session; ordinary unlocks never change the format ([SPEC §10.3](docs/SP
 
 ## Unreleased
 
+### Added
+
+- `checkStorage(storage, reopen, lockPath, threads)` (Rust: `duress_core::conformance::check_storage`): conformance
+  checks for storage an app implements itself — exact and binary-safe round trips, replacement, data reaching the
+  location through a second instance, whole files while another thread writes, the lock, and a real vault created
+  and unlocked through it. Storage that already holds data is refused before anything is written. The Dart function has no
+  `threads` parameter: a Dart callback on another thread aborts the process.
+- `Session.saveIfUnchanged(profile)` and `Admin.saveIfUnchanged(profile)`: save only if no other session or handle
+  has saved the profile since this session last read or wrote it. Returns `false` and writes nothing otherwise; the
+  session then holds the stored profile, so the app can merge and retry. `save` keeps its last-writer-wins
+  behaviour. No change to the vault format.
+
 ### Experimental
 
 - Added explicit one-way migration from v1 to v2 and PIN changes through a primary or decoy session.
@@ -36,7 +48,8 @@ primary session; ordinary unlocks never change the format ([SPEC §10.3](docs/SP
 
 - The Flutter demo recovers from an unlock that fails with a storage or platform error, runs reset and unlock
   one at a time, freezes the setup form while the vault is created, and scrolls on small screens. Widget tests
-  cover each case.
+  cover each case. The setup form is frozen read-only rather than disabled: on Android a field that was disabled
+  and enabled again dropped the next text typed into it, so a corrected value was not saved after a failed attempt.
 - `scripts/gen-bindings.sh`, `build-android.sh`, `build-ios.sh` and `interop-v1.sh` read the libraries from
   Cargo's target directory, so `CARGO_TARGET_DIR` works. `build-android.sh` takes the SDK and NDK that
   `tools/duress doctor` checks (new `tools/duress android-paths`) and skips an NDK directory without

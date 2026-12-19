@@ -98,6 +98,16 @@ void main() {
     expect(v.unlock(pin: b('1379')).blobName(logical: 'bdk.sqlite').length, 32);
   });
 
+  test('conditional save refuses a stale view', () {
+    final stale = v.unlock(pin: b('1379'));
+    v.unlock(pin: b('1379')).setSettings(settings: b('other'));
+    expect(stale.saveIfUnchanged(profile: prof('lost')), isFalse);
+    expect(secretOf('1379'), 'decoy');
+    expect(s(stale.profile().settings), 'other');
+    expect(stale.saveIfUnchanged(profile: prof('merged')), isTrue);
+    expect(secretOf('1379'), 'merged');
+  });
+
   test('device secret binds the file; bad input is rejected', () {
     final dir = Directory.systemTemp.createTempSync('duress');
     addTearDown(() => dir.deleteSync(recursive: true));
@@ -212,5 +222,24 @@ void main() {
       ).split(' ').length,
       12,
     );
+  });
+
+  test('storage checks run on Dart storage on its own thread only', () {
+    final storage = MemStorage();
+    final checks = checkStorage(
+      storage: storage,
+      reopen: storage,
+      lockPath: null,
+    );
+    expect(checks, hasLength(8));
+    for (final c in checks) {
+      final expected = c.name == 'whole_files_while_writing'
+          ? CheckOutcome.skipped
+          : CheckOutcome.passed;
+      expect(c.outcome, expected, reason: '${c.name}: ${c.detail}');
+    }
+    final again = checkStorage(storage: storage, reopen: null, lockPath: null);
+    expect(again.single.name, 'starts_empty');
+    expect(again.single.outcome, CheckOutcome.failed);
   });
 }

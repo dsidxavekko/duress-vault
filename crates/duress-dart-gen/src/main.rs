@@ -2,7 +2,8 @@
 //!
 //! Generates the Dart bindings with uniffi-dart, then patches the output: restores the string interpolation that
 //! uniffi-dart's templates lose (see [`fix_interpolation`]), runs the UniFFI contract-version and API checksum checks
-//! before the first call into Rust (see [`INIT_PATCHES`]), and zeroes the scratch copies the generated code makes of
+//! before the first call into Rust (see [`INIT_PATCHES`]), keeps `checkStorage` on the isolate's thread (see
+//! [`THREAD_PATCHES`]), and zeroes the scratch copies the generated code makes of
 //! arguments on their way to Rust (see [`wipe_scratch`]).
 
 use camino::{Utf8Path, Utf8PathBuf};
@@ -25,6 +26,7 @@ fn main() -> anyhow::Result<()> {
         std::fs::write(&path, fixed)?;
     }
     apply(&out, INIT_PATCHES, "the initialization patch")?;
+    apply(&out, THREAD_PATCHES, "the storage-check patch")?;
     wipe_scratch(&out)
 }
 
@@ -177,6 +179,15 @@ const INIT_PATCHES: &[Patch] = &[
         to: "ensureInitialized();\n  final status = calloc<RustCallStatus>();\n  try {\n    final rawResult = ffiCall(status);",
     },
 ];
+
+/// `checkStorage(threads: true)` calls the app's `VaultStorage` from other threads, and a Dart callback called
+/// outside its isolate's thread aborts the whole process. The Dart API therefore has no `threads` parameter and
+/// always passes `false`; Kotlin and Swift keep it.
+const THREAD_PATCHES: &[Patch] = &[Patch {
+    file: "duress_ffi.dart",
+    from: "required String? lockPath, required bool threads, }) {",
+    to: "required String? lockPath,\n}) {\n  // Dart callbacks must run on the isolate's own thread (see duress-dart-gen).\n  const threads = false;",
+}];
 
 /// Zeroes the scratch buffers the generated Dart code fills with arguments before handing them to Rust. On the
 /// Rust side the zeroing allocator wipes the copies (`duress-ffi`'s `wipe_alloc`), but these belong to the Dart

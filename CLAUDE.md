@@ -1,5 +1,10 @@
 # Rules for Claude in this repository
 
+The instructions for everyone who opens this repository, including the first conversation in a fresh clone, are in
+AGENTS.md and apply here too:
+
+@AGENTS.md
+
 ## Git and authorship
 
 - Every commit is authored by the repository owner only: `user.name=dsidxavekko`,
