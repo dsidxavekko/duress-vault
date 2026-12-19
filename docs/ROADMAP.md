@@ -54,7 +54,7 @@ Dates depend on funding (grant applications are in progress) and on feedback fro
       conformance checks).
 - [x] Required iOS checks on Intel, the iOS demo daily on Apple Silicon and the Android demo on code changes.
 - [x] [V1 compatibility checks](VALIDATION.md#compare-readers-and-writers) for released files, four host languages,
-      storage errors and the public Rust API. CI also reports performance against alpha.9.
+      storage errors and the public Rust API. CI also reports performance against alpha.10.
 - [x] [Release rehearsal](VALIDATION.md#rehearse-a-release) with archive verification, size comparisons
       and clean Android, Swift and Dart consumers. These tools are first released in alpha.9.
 - [x] Secrets wiped from memory on the Rust side of the bindings, including UniFFI's own copies; guidance for
