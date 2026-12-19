@@ -13,7 +13,11 @@ vault files open unchanged. Changes that need action from an app are listed unde
 take. A future format change will come with a migration in the library: the whole file during a management session,
 otherwise one slot at a time as each PIN is used ([SPEC §10.3](docs/SPEC.md#103-format-migration-full-only-in-a-management-session-otherwise-per-slot)).
 
-## Unreleased
+## 0.1.0-alpha.10 — 2026-12-19
+
+Vault format v1 is unchanged. The public API only adds `checkStorage` (with the `StorageCheck` record and
+`CheckOutcome` enum) and `saveIfUnchanged` on `Session` and `Admin`; in Rust, `duress_core::conformance` and
+`Session::save_if_unchanged`.
 
 ### Added
 
