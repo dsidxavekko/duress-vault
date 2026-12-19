@@ -55,6 +55,33 @@ final class DuressTests: XCTestCase {
         XCTAssertEqual(UInt64(st.data!.count), vaultFileLen())
     }
 
+    func testV2MigrationAndSessionPinChange() throws {
+        var decoySession = try vault.unlock(pin: b("1379"))
+        try decoySession.setSettings(settings: b("{\"fiat\":\"EUR\"}"))
+        let key = try decoySession.blobKey()
+        let name = try decoySession.blobName(logical: "wallet.db")
+        XCTAssertThrowsError(try decoySession.upgradeToV2(), "only the primary migrates")
+        XCTAssertThrowsError(try decoySession.changePin(newPin: b("2468")), "v1 has no session PIN change")
+        XCTAssertEqual(UInt64(st.data!.count), vaultFileLen())
+
+        try vault.unlock(pin: b("482915")).upgradeToV2()
+        XCTAssertEqual(UInt64(st.data!.count), vaultV2FileLen())
+
+        decoySession = try vault.unlock(pin: b("1379"))
+        for taken in ["482915", "0000", "1379"] {
+            XCTAssertThrowsError(try decoySession.changePin(newPin: b(taken))) { error in
+                guard case DuressError.PinInUse = error else { return XCTFail("expected PinInUse for \(taken), got \(error)") }
+            }
+        }
+        try decoySession.changePin(newPin: b("2468"))
+        assertInvalidPin { _ = try vault.unlock(pin: b("1379")) }
+        let reopened = try Vault.withStorage(storage: st, config: noDelay).unlock(pin: b("2468"))
+        XCTAssertEqual(try reopened.profile().settings, b("{\"fiat\":\"EUR\"}"))
+        XCTAssertEqual(try reopened.blobKey(), key)
+        XCTAssertEqual(try reopened.blobName(logical: "wallet.db"), name)
+        XCTAssertEqual(try secretOf("0000"), "decoy") // the panic PIN still opens the decoy
+    }
+
     func testWipeClearsTheHandle() throws {
         let session = try vault.unlock(pin: b("1379"))
         session.wipe()

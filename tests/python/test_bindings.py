@@ -73,6 +73,32 @@ class Bindings(unittest.TestCase):
         self.assertTrue(stale.save_if_unchanged(prof("merged")))
         self.assertEqual(self.secret(b"1379"), "merged")
 
+    def test_v2_migration_and_session_pin_change(self):
+        decoy = self.v.unlock(b"1379")
+        decoy.set_settings(b'{"fiat":"EUR"}')
+        key, name = bytes(decoy.blob_key()), decoy.blob_name("wallet.db")
+        with self.assertRaises(d.DuressError):
+            decoy.upgrade_to_v2()  # only the primary migrates
+        with self.assertRaises(d.DuressError):
+            decoy.change_pin(b"2468")  # v1 has no session PIN change
+        self.assertEqual(len(self.st.data), d.vault_file_len())
+
+        self.v.unlock(b"482915").upgrade_to_v2()
+        self.assertEqual(len(self.st.data), d.vault_v2_file_len())
+
+        decoy = self.v.unlock(b"1379")
+        for taken in (b"482915", b"0000", b"1379"):
+            with self.assertRaises(d.DuressError.PinInUse):
+                decoy.change_pin(taken)
+        decoy.change_pin(b"2468")
+        with self.assertRaises(d.DuressError.InvalidPin):
+            self.v.unlock(b"1379")
+        reopened = d.Vault.with_storage(self.st, CFG).unlock(b"2468")
+        self.assertEqual(bytes(reopened.profile().settings), b'{"fiat":"EUR"}')
+        self.assertEqual(bytes(reopened.blob_key()), key)
+        self.assertEqual(reopened.blob_name("wallet.db"), name)
+        self.assertEqual(self.secret(b"0000"), "decoy")  # the panic PIN still opens the decoy
+
     def test_device_secret_and_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "c7")

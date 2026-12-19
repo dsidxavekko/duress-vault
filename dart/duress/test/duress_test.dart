@@ -108,6 +108,45 @@ void main() {
     expect(secretOf('1379'), 'merged');
   });
 
+  test('v2 migration and a session changing its own PIN', () {
+    var decoySession = v.unlock(pin: b('1379'));
+    decoySession.setSettings(settings: b('{"fiat":"EUR"}'));
+    final key = decoySession.blobKey();
+    final name = decoySession.blobName(logical: 'wallet.db');
+    // Only the primary migrates, and v1 has no session PIN change.
+    expect(decoySession.upgradeToV2, throwsA(isA<DuressException>()));
+    expect(
+      () => decoySession.changePin(newPin: b('2468')),
+      throwsA(isA<DuressException>()),
+    );
+    expect(st.data!.length, vaultFileLen());
+
+    v.unlock(pin: b('482915')).upgradeToV2();
+    expect(st.data!.length, vaultV2FileLen());
+
+    decoySession = v.unlock(pin: b('1379'));
+    for (final taken in ['482915', '0000', '1379']) {
+      expect(
+        () => decoySession.changePin(newPin: b(taken)),
+        throwsA(isA<PinInUseDuressException>()),
+        reason: taken,
+      );
+    }
+    decoySession.changePin(newPin: b('2468'));
+    expect(
+      () => v.unlock(pin: b('1379')),
+      throwsA(isA<InvalidPinDuressException>()),
+    );
+    final reopened = Vault.withStorage(
+      storage: st,
+      config: noDelay,
+    ).unlock(pin: b('2468'));
+    expect(s(reopened.profile().settings), '{"fiat":"EUR"}');
+    expect(reopened.blobKey(), key);
+    expect(reopened.blobName(logical: 'wallet.db'), name);
+    expect(secretOf('0000'), 'decoy'); // the panic PIN still opens the decoy
+  });
+
   test('device secret binds the file; bad input is rejected', () {
     final dir = Directory.systemTemp.createTempSync('duress');
     addTearDown(() => dir.deleteSync(recursive: true));

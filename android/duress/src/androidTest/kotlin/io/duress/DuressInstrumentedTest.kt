@@ -29,6 +29,7 @@ import uniffi.duress_ffi.bip85MnemonicFromSeed
 import uniffi.duress_ffi.coldcardDecoyIndex
 import uniffi.duress_ffi.heapWipingEnabled
 import uniffi.duress_ffi.vaultFileLen
+import uniffi.duress_ffi.vaultV2FileLen
 
 /** Runs on a device or emulator: the real Android build of duress-ffi through the Kotlin bindings. */
 @RunWith(AndroidJUnit4::class)
@@ -73,6 +74,32 @@ class DuressInstrumentedTest {
             return
         }
         throw AssertionError("expected ${T::class.simpleName}")
+    }
+
+    @Test
+    fun v2MigrationAndSessionPinChange() {
+        var decoySession = vault.unlock(b("1379"))
+        decoySession.setSettings(b("{\"fiat\":\"EUR\"}"))
+        val key = decoySession.blobKey()
+        val name = decoySession.blobName("wallet.db")
+        assertThrows<DuressException> { decoySession.upgradeToV2() } // only the primary migrates
+        assertThrows<DuressException> { decoySession.changePin(b("2468")) } // v1 has no session PIN change
+        assertEquals(vaultFileLen(), st.data!!.size.toULong())
+
+        vault.unlock(b("482915")).upgradeToV2()
+        assertEquals(vaultV2FileLen(), st.data!!.size.toULong())
+
+        decoySession = vault.unlock(b("1379"))
+        for (taken in listOf("482915", "0000", "1379")) {
+            assertThrows<DuressException.PinInUse> { decoySession.changePin(b(taken)) }
+        }
+        decoySession.changePin(b("2468"))
+        assertThrows<DuressException.InvalidPin> { vault.unlock(b("1379")) }
+        val reopened = Vault.withStorage(st, noDelay).unlock(b("2468"))
+        assertEquals("{\"fiat\":\"EUR\"}", String(reopened.profile().settings))
+        assertTrue(reopened.blobKey().contentEquals(key))
+        assertEquals(name, reopened.blobName("wallet.db"))
+        assertEquals("decoy", secretOf("0000")) // the panic PIN still opens the decoy
     }
 
     @Test
