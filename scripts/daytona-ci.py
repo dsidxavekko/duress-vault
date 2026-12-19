@@ -23,7 +23,7 @@ cargo test --locked -p duress-core
     # Every published alpha writer must still produce the frozen v1 fixture byte for byte.
     "v1-writers": (1500, """
 unset RUSTFLAGS  # old releases are rebuilt as published; new compiler warnings are not failures here
-for n in 1 2 3 4 5 6 7 8 9; do
+for n in 1 2 3 4 5 6 7 8 9 10; do
   git fetch -q --depth=1 origin "refs/tags/v0.1.0-alpha.$n:refs/tags/v0.1.0-alpha.$n"
 done
 scripts/check-v1-writers.sh

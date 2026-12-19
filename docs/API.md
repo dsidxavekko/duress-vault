@@ -106,7 +106,7 @@ opaque.
 ## Experimental v2
 
 These calls require matching bindings and native code built from this branch. Packages through
-alpha.9 support v1 only. Use disposable test data. See the [format description](SPEC.md#experimental-v2-profile-pin-rotation).
+alpha.10 support v1 only. Use disposable test data. See the [format description](SPEC.md#experimental-v2-profile-pin-rotation).
 
 | Call | Behaviour |
 | --- | --- |

@@ -15,6 +15,18 @@ primary session; ordinary unlocks never change the format ([SPEC §10.3](docs/SP
 
 ## Unreleased
 
+### Experimental
+
+- Added explicit one-way migration from v1 to v2 and PIN changes through a primary or decoy session.
+  Creation still writes v1. Before testing migration, update every reader and allow 16,925 bytes in
+  custom storage. Released packages through alpha.10 cannot reopen v2. See the [API notes](docs/API.md#experimental-v2).
+
+## 0.1.0-alpha.10 — 2026-12-19
+
+Vault format v1 is unchanged. The public API only adds `checkStorage` (with the `StorageCheck` record and
+`CheckOutcome` enum) and `saveIfUnchanged` on `Session` and `Admin`; in Rust, `duress_core::conformance` and
+`Session::save_if_unchanged`.
+
 ### Added
 
 - `checkStorage(storage, reopen, lockPath, threads)` (Rust: `duress_core::conformance::check_storage`): conformance
@@ -26,12 +38,6 @@ primary session; ordinary unlocks never change the format ([SPEC §10.3](docs/SP
   has saved the profile since this session last read or wrote it. Returns `false` and writes nothing otherwise; the
   session then holds the stored profile, so the app can merge and retry. `save` keeps its last-writer-wins
   behaviour. No change to the vault format.
-
-### Experimental
-
-- Added explicit one-way migration from v1 to v2 and PIN changes through a primary or decoy session.
-  Creation still writes v1. Before testing migration, update every reader and allow 16,925 bytes in
-  custom storage. Released packages through alpha.9 cannot reopen v2. See the [API notes](docs/API.md#experimental-v2).
 
 ### Fixed
 

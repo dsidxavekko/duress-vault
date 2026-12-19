@@ -60,9 +60,9 @@ PIN, the real PIN is just a wrong PIN.</sub>
 
 ## How it works
 
-The [alpha.9 packages](https://github.com/dsidxavekko/duress-vault/releases/tag/v0.1.0-alpha.9)
+The [alpha.10 packages](https://github.com/dsidxavekko/duress-vault/releases/tag/v0.1.0-alpha.10)
 and quick start use **format v1**. This branch also includes an [experimental v2 API](docs/API.md#experimental-v2)
-for changing a profile’s own PIN. Migration is explicit and one-way. Alpha.9 and older cannot open a migrated file.
+for changing a profile’s own PIN. Migration is explicit and one-way. Alpha.10 and older cannot open a migrated file.
 
 ```mermaid
 flowchart LR
@@ -246,7 +246,7 @@ The threat model in full: [SPEC.md, Appendix A](docs/SPEC.md#appendix-a-threat-m
 
 | | |
 | --- | --- |
-| **Version** | [`v0.1.0-alpha.9`](https://github.com/dsidxavekko/duress-vault/releases) (pre-release) · [changelog](CHANGELOG.md) |
+| **Version** | [`v0.1.0-alpha.10`](https://github.com/dsidxavekko/duress-vault/releases) (pre-release) · [changelog](CHANGELOG.md) |
 | **Specification** | v0.1 draft · test vectors checked by an independent Python reader written from the spec alone |
 | **Testing** | Unit, model-based and property tests · continuous fuzzing · statistical timing tests · [v1 compatibility checks](docs/VALIDATION.md#compare-readers-and-writers) |
 | **Devices** | Pixel 10 Pro, Redmi Note 11, Redmi Note 12, Nothing Phone 2a Plus; iOS on the simulator (no physical iPhone yet) |
