@@ -49,8 +49,9 @@ Dates depend on funding (grant applications are in progress) and on feedback fro
       `v0.1.0-alpha.4` with the audit fixes, R8 rules in the AAR and the checks in Kotlin, `v0.1.0-alpha.5` with
       fixes from a second internal review, `v0.1.0-alpha.6` with fixes from three more reviews and the provenance
       bundle as a release file, `v0.1.0-alpha.7` with the fixes from two independent reviews, and
-      `v0.1.0-alpha.8` with session update and demo setup fixes, and `v0.1.0-alpha.9` with the cross-process lock
-      file for app storage and the first signed tag).
+      `v0.1.0-alpha.8` with session update and demo setup fixes, `v0.1.0-alpha.9` with the cross-process lock
+      file for app storage and the first signed tag, and `v0.1.0-alpha.10` with conditional saves and storage
+      conformance checks).
 - [x] Required iOS checks on Intel, the iOS demo daily on Apple Silicon and the Android demo on code changes.
 - [x] [V1 compatibility checks](VALIDATION.md#compare-readers-and-writers) for released files, four host languages,
       storage errors and the public Rust API. CI also reports performance against alpha.9.
