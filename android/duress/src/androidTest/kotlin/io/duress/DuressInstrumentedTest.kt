@@ -12,10 +12,12 @@ import java.util.concurrent.TimeUnit
 import javax.crypto.KeyGenerator
 import javax.crypto.Mac
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import uniffi.duress_ffi.CheckOutcome
 import uniffi.duress_ffi.CreateConfig
 import uniffi.duress_ffi.DuressException
 import uniffi.duress_ffi.KdfConfig
@@ -25,6 +27,7 @@ import uniffi.duress_ffi.Vault
 import uniffi.duress_ffi.VaultConfig
 import uniffi.duress_ffi.VaultStorage
 import uniffi.duress_ffi.bip85MnemonicBytesFromSeed
+import uniffi.duress_ffi.checkStorage
 import uniffi.duress_ffi.bip85MnemonicFromSeed
 import uniffi.duress_ffi.coldcardDecoyIndex
 import uniffi.duress_ffi.heapWipingEnabled
@@ -232,6 +235,64 @@ class DuressInstrumentedTest {
             val viaLink = Vault.withStorageAndLockFile(storage, linked.path, noDelay)
             assertThrows<DuressException.Io> { viaLink.unlock(b("482915")) }
             assertTrue(!File(dir, "elsewhere").exists())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    /** A session whose view is stale writes nothing and takes the stored profile, so the next save can merge. */
+    @Test
+    fun conditionalSaveRefusesAStaleView() {
+        val stale = vault.unlock(b("1379"))
+        vault.unlock(b("1379")).setSettings(b("other"))
+        assertFalse(stale.saveIfUnchanged(prof("lost")))
+        assertEquals("decoy", secretOf("1379"))
+        assertEquals("other", String(stale.profile().settings))
+        assertTrue(stale.saveIfUnchanged(prof("merged")))
+        assertEquals("merged", secretOf("1379"))
+
+        val admin = vault.openAdmin(b("482915"))
+        vault.unlock(b("482915")).setSettings(b("other"))
+        assertFalse(admin.saveIfUnchanged(prof("lost")))
+        assertEquals("real", secretOf("482915"))
+        assertTrue(admin.saveIfUnchanged(prof("real-2")))
+        assertEquals("real-2", secretOf("482915"))
+    }
+
+    /** Storage that `checkStorage` may call from two threads at once. */
+    open class LockedStorage : VaultStorage {
+        private var data: ByteArray? = null
+        open fun transform(bytes: ByteArray): ByteArray = bytes.copyOf()
+        @Synchronized override fun load(): ByteArray? = data
+        override fun store(bytes: ByteArray) {
+            val kept = transform(bytes)
+            synchronized(this) { data = kept }
+        }
+    }
+
+    /** Keeps only what survives a round trip through UTF-8 text, as a text-only preference store would. */
+    class TextStorage : LockedStorage() {
+        override fun transform(bytes: ByteArray) = String(bytes, Charsets.UTF_8).toByteArray(Charsets.UTF_8)
+    }
+
+    @Test
+    fun storageChecks() {
+        val dir = File(InstrumentationRegistry.getInstrumentation().targetContext.cacheDir, "storage-check-test")
+        dir.deleteRecursively()
+        dir.mkdirs()
+        try {
+            val storage = LockedStorage()
+            val checks = checkStorage(storage, storage, File(dir, "c7.lock").path, true)
+            assertEquals(8, checks.size)
+            for (c in checks) assertEquals("${c.name}: ${c.detail}", CheckOutcome.PASSED, c.outcome)
+            val again = checkStorage(storage, null, null, false)
+            assertEquals(listOf("starts_empty"), again.map { it.name })
+            assertEquals(CheckOutcome.FAILED, again.single().outcome)
+
+            val text = TextStorage()
+            val outcomes = checkStorage(text, text, null, false).associate { it.name to it.outcome }
+            assertEquals(CheckOutcome.FAILED, outcomes["binary_safe"])
+            assertEquals(CheckOutcome.SKIPPED, outcomes["whole_files_while_writing"])
         } finally {
             dir.deleteRecursively()
         }

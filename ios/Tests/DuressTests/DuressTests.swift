@@ -159,6 +159,64 @@ final class DuressTests: XCTestCase {
         XCTAssertLessThan(ms, 30_000)
     }
 
+    /// A session whose view is stale writes nothing and takes the stored profile, so the next save can merge.
+    func testConditionalSaveRefusesAStaleView() throws {
+        let stale = try vault.unlock(pin: b("1379"))
+        try vault.unlock(pin: b("1379")).setSettings(settings: b("other"))
+        XCTAssertFalse(try stale.saveIfUnchanged(profile: prof("lost")))
+        XCTAssertEqual(try secretOf("1379"), "decoy")
+        XCTAssertEqual(String(decoding: try stale.profile().settings, as: UTF8.self), "other")
+        XCTAssertTrue(try stale.saveIfUnchanged(profile: prof("merged")))
+        XCTAssertEqual(try secretOf("1379"), "merged")
+
+        let admin = try vault.openAdmin(pin: b("482915"))
+        try vault.unlock(pin: b("482915")).setSettings(settings: b("other"))
+        XCTAssertFalse(try admin.saveIfUnchanged(profile: prof("lost")))
+        XCTAssertEqual(try secretOf("482915"), "real")
+        XCTAssertTrue(try admin.saveIfUnchanged(profile: prof("real-2")))
+        XCTAssertEqual(try secretOf("482915"), "real-2")
+    }
+
+    /// Storage that `check_storage` may call from two threads at once.
+    class LockedStorage: VaultStorage, @unchecked Sendable {
+        private let lock = NSLock()
+        private var data: Data?
+        func load() throws -> Data? { lock.withLock { data } }
+        func store(bytes: Data) throws {
+            let kept = transform(bytes)
+            lock.withLock { data = kept }
+        }
+        func transform(_ bytes: Data) -> Data { bytes }
+    }
+
+    /// Keeps only what survives a round trip through UTF-8 text, as a text-only preference store would.
+    final class TextStorage: LockedStorage, @unchecked Sendable {
+        override func transform(_ bytes: Data) -> Data { Data(String(decoding: bytes, as: UTF8.self).utf8) }
+    }
+
+    func testStorageChecks() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let lock = dir.appendingPathComponent("c7.lock").path
+
+        let storage = LockedStorage()
+        let checks = checkStorage(storage: storage, reopen: storage, lockPath: lock, threads: true)
+        XCTAssertEqual(checks.count, 8)
+        for c in checks {
+            XCTAssertEqual(c.outcome, .passed, "\(c.name): \(c.detail)")
+        }
+        let again = checkStorage(storage: storage, reopen: nil, lockPath: nil, threads: false)
+        XCTAssertEqual(again.map(\.name), ["starts_empty"])
+        XCTAssertEqual(again.first?.outcome, .failed)
+
+        let text = TextStorage()
+        let outcomes = Dictionary(uniqueKeysWithValues:
+            checkStorage(storage: text, reopen: text, lockPath: nil, threads: false).map { ($0.name, $0.outcome) })
+        XCTAssertEqual(outcomes["binary_safe"], .failed)
+        XCTAssertEqual(outcomes["whole_files_while_writing"], .skipped)
+    }
+
     func testBip85() throws {
         XCTAssertEqual(try coldcardDecoyIndex(words: 24, n: 1), 1001)
     }
