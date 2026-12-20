@@ -21,6 +21,13 @@ primary session; ordinary unlocks never change the format ([SPEC §10.3](docs/SP
   Creation still writes v1. Before testing migration, update every reader and allow 16,925 bytes in
   custom storage. Released packages through alpha.10 cannot reopen v2. See the [API notes](docs/API.md#experimental-v2).
 
+### Project
+
+- `tools/duress android-paths --export` prints `export ANDROID_HOME=…` and `export ANDROID_NDK_HOME=…` for the SDK
+  and NDK the build uses, so `eval "$(python3 -I tools/duress android-paths --export)"` sets up a shell for the
+  Kotlin JVM tests and Flutter. A missing NDK is only a note there (those need just the SDK); a missing SDK is an
+  error.
+
 ## 0.1.0-alpha.10 — 2026-12-19
 
 Vault format v1 is unchanged. The public API only adds `checkStorage` (with the `StorageCheck` record and

@@ -184,7 +184,7 @@ file, the FFI layer 95 %, the build-time Dart generator 74 %). Notable changes g
 | `crates/duress-core/tests/vectors.rs` | Test vectors; with `insecure-test-rng`, byte-for-byte regeneration, a malformed panic slot wipes in the one final write, a damaged panic slot blocks only a decoy's PIN change | 1–5 |
 | `crates/duress-core/tests/bip85.rs` | Official BIP-85 test vectors, Coldcard indexes | 4 |
 | `crates/duress-ffi/tests/ffi.rs` | The FFI layer from Rust: every exported method, argument conversion (profile ids above one byte are unknown, not truncated; a device secret must be 32 bytes) and the mapping of every core and storage error; separate `withStorage` vaults on one storage count every attempt (fails without the process-wide lock); two processes on one foreign storage with a lock file count every attempt (fails without the lock file) and a symlinked lock file is refused. Experimental v2: migration from the primary session and the admin, a decoy and the primary changing their own PIN (settings, blob key and names kept; `PinInUse`), storage errors mapped to `Io` with the previous file kept, and `Wiped` on closed handles | 19 |
-| `tests/python/test_doctor.py` | Version boundaries, startup diagnostics, optional platforms, JSON and troubleshooting hints; the Android SDK and NDK the doctor checks are the ones `scripts/build-android.sh` uses (`ANDROID_SDK_ROOT` alone, an empty newer NDK directory, version order, a missing NDK stops the build) | 10 |
+| `tests/python/test_doctor.py` | Version boundaries, startup diagnostics, optional platforms, JSON and troubleshooting hints; the Android SDK and NDK the doctor checks are the ones `scripts/build-android.sh` uses (`ANDROID_SDK_ROOT` alone, an empty newer NDK directory, version order, a missing NDK stops the build); `android-paths --export` lines quote paths, work under `eval`, skip a missing NDK and refuse a missing SDK | 14 |
 | `tests/ci-android-retry.sh` | Emulator disconnects, timeouts and mixed failure logs without a device | 14 cases |
 | `tests/python/test_release_assets.py` | Pack synthetic platform outputs, check version and file mismatches, repacking, checksums and size warnings | 9 |
 | `tests/python/test_release_notes.py` | Tag selection, dry-run notes, Markdown links and rejection of missing, empty or duplicate changelog sections | 4 |
@@ -281,6 +281,8 @@ It checks tool versions, SDK availability and installed Rust targets without ins
 The Android SDK is `ANDROID_HOME`, then `ANDROID_SDK_ROOT`, then Homebrew's location; the NDK is
 `ANDROID_NDK_HOME`, else the newest version under the SDK's `ndk/` that has `source.properties`.
 `tools/duress android-paths` prints both, and `scripts/build-android.sh` builds with exactly those.
+To set both in the current shell (the Kotlin JVM tests and Flutter need `ANDROID_HOME` too), run
+`eval "$(python3 -I tools/duress android-paths --export)"`.
 The build scripts read libraries from Cargo's target directory, so `CARGO_TARGET_DIR` is honoured.
 See [Read a doctor report](VALIDATION.md#read-a-doctor-report) for a CI example.
 Failed checks include a suggested fix. Add `--json` for a top-level `ok` flag and a `checks`
@@ -766,7 +768,8 @@ was skipped on that phone.
 - Test emulator: AVD `duress_test` (Android 16, arm64).
 - Gradle 9.9.2 (wrapper in `android/`), Android Gradle Plugin 9.5.3, JNA 5.19.1.
 - Flutter 3.50.1 via Homebrew (`/opt/homebrew/share/flutter`). Material comes from the `material_ui` package. For
-  Android, Flutter needs `JAVA_HOME=/opt/homebrew/opt/openjdk@21` and `ANDROID_HOME`.
+  Android, Flutter needs `JAVA_HOME=/opt/homebrew/opt/openjdk@21` and `ANDROID_HOME` (`eval "$(python3 -I tools/duress
+  android-paths --export)"` sets it).
 - Xcode 27.2, iOS SDK 27.2, iPhone simulators; Rust targets `aarch64-apple-ios`, `aarch64-apple-ios-sim`.
 
 ## Repository
