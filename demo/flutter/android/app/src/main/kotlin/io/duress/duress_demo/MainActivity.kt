@@ -1,6 +1,7 @@
 package io.duress.duress_demo
 
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import android.os.Build
 import android.os.Bundle
 import android.security.keystore.KeyGenParameterSpec
@@ -18,9 +19,15 @@ class MainActivity : FlutterActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // No screenshots, and a blank card in recent apps: the task switcher must not keep a picture of the open
-        // wallet (docs/INTEGRATION.md §3). This also blanks screenshots taken over adb.
-        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        // wallet (docs/INTEGRATION.md §3). This also blanks screenshots taken over adb, so a debuggable build started
+        // with `--ez allow_screenshots true` leaves the flag off to retake the docs/demo screenshots
+        // (docs/DEVELOPMENT.md). A release build ignores the extra.
+        if (!(debuggable() && intent.getBooleanExtra("allow_screenshots", false))) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
     }
+
+    private fun debuggable() = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
