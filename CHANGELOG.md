@@ -15,6 +15,13 @@ otherwise one slot at a time as each PIN is used ([SPEC §10.3](docs/SPEC.md#103
 
 ## Unreleased
 
+### Added
+
+- `duress-check` checks the Android backup rules against the vault's path: it follows the path `Vault.withFile`
+  opens from `filesDir`, `noBackupFilesDir`, `getApplicationSupportDirectory()` and the other app directories, and
+  reports an error when the rules exclude other files but not the vault (a warning when part of the path is a name
+  it cannot follow). Before, any `<exclude>` in a section passed.
+
 ### Project
 
 - `tools/duress android-paths --export` prints `export ANDROID_HOME=…` and `export ANDROID_NDK_HOME=…` for the SDK
