@@ -735,9 +735,13 @@ was skipped on that phone.
   ProfileInstaller's `files/profileInstalled` appears a few seconds after the first launch and failed the first
   run); the demo skips it by name.
 - `flutter test` runs of the demo cannot share the project directory: two at once (e.g. Android and iOS in
-  parallel) break each other's build (`build/test/listener_0.dart`). Run them one after another.
-- The demo sets `FLAG_SECURE`, so screenshots of it over adb are black. The `docs/demo` screenshots come from the
-  iOS simulator (iPhone 17), which is not affected: add `debugShowCheckedModeBanner: false` to the demo's
+  parallel) break each other's build (`build/test/listener_0.dart`). Run them one after another;
+  `scripts/demo-test.sh` (arguments go to `flutter test`, e.g. `scripts/demo-test.sh integration_test -d
+  emulator-5554`) holds a lock for the run, so a second one stops at once (exit 75) and names the run in progress.
+- The demo sets `FLAG_SECURE`, so screenshots of it over adb are black. A debuggable build leaves the flag off when
+  started with `adb shell am start -S -n io.duress.duress_demo/.MainActivity --ez allow_screenshots true` (after
+  `flutter run` or `flutter install --debug`; a release build ignores the extra). The `docs/demo` screenshots come
+  from the iOS simulator (iPhone 17), which is not affected: add `debugShowCheckedModeBanner: false` to the demo's
   `MaterialApp` in a local build, `xcrun simctl status_bar <udid> override --time 9:41 --batteryState charged
   --batteryLevel 100`, `flutter run`, then `xcrun simctl io <udid> screenshot <file>` per screen and
   `sips -Z 874 <file>` to scale it to 402 × 874.
