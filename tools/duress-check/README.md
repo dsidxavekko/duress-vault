@@ -179,7 +179,7 @@ is a UI string, not a setting.
 | `app-storage` | warning | `Vault.withStorage(…)` or `Vault.withStorageAndLockFile(…)`: the app's storage must replace bytes atomically and never go back to an older copy; with `withStorage` it must also be opened from one process only; `Vault.withFile` does all of this |
 | `pin-keyboard` | error | Flutter `TextField`s (also `TextFormField`, `CupertinoTextField`, `EditableText`) for PINs or seeds (obscured, or named pin/password/seed/mnemonic) without `enableIMEPersonalizedLearning: false`; Android password `EditText`s without `flagNoPersonalizedLearning`; Jetpack Compose fields (`TextField`, `OutlinedTextField`, `BasicTextField`, the `SecureTextField`s) for PINs or seeds when no `InterceptPlatformTextInput` in the app sets `IME_FLAG_NO_PERSONALIZED_LEARNING`. If the scanner finds an interceptor but cannot verify that it wraps the field, it warns. See [Keyboard warnings](#keyboard-warnings) for UIKit and React Native. Only `enableSuggestions`/`autocorrect`/`autoCorrectEnabled` missing is a warning. SwiftUI `TextField`s for PINs or seeds are warnings: use `SecureField` for a PIN, `.autocorrectionDisabled()` on a seed field, and reject custom keyboards (`shouldAllowExtensionPointIdentifier`) |
 | `pin-auto-submit` | warning | `onCompleted:` handlers and `onChanged` that compare the input length (inline, or in the function a tear-off such as `onChanged: _onPinChanged` names in the same file): a PIN checked at a fixed length reveals which PIN is which |
-| `android-backup` | error | The app manifest leaves backup on without rules that exclude the vault from cloud backup, device-to-device transfer and Android ≤ 11 backup. `allowBackup="false"` without `<device-transfer>` rules is a warning (Android 12+ still transfers) |
+| `android-backup` | error | The app manifest leaves backup on without rules that exclude the vault from cloud backup, device-to-device transfer and Android ≤ 11 backup. `allowBackup="false"` without `<device-transfer>` rules is a warning (Android 12+ still transfers). Rules that exist but leave out the path `Vault.withFile` opens are an error: the scan follows that path from `filesDir`, `noBackupFilesDir`, `getApplicationSupportDirectory()` and the other app directories through variables and functions in the same file and string constants anywhere, and reports a warning when part of the path is a name it cannot follow |
 | `ios-backup` | error | Nothing in the code sets `isExcludedFromBackup` (a line that sets it to `false` or `@NO` does not count). Set it on the vault's directory, not the file: the library replaces the file by rename on every write |
 | `android-recents` | warning | No `FLAG_SECURE` (outside `clearFlags`) / `setRecentsScreenshotEnabled(false)` or a known plugin for it |
 | `ios-snapshot` | warning | No blur or cover for the app-switcher snapshot (`UIVisualEffectView`, `AppLifecycleState.inactive`, a known plugin, …) |
@@ -217,7 +217,9 @@ reported.
 - Notifications, network sync of several profiles, biometrics and PIN length policy (`docs/INTEGRATION.md` §3, §5).
   The library accepts any non-empty PIN: requiring 6 or more digits is the wallet's job, and the scan cannot see a
   length rule in UI code.
-- Whether the files excluded from backup are actually the vault and SDK databases.
+- Whether the files excluded from backup are the SDK databases, and on iOS whether the excluded directory is the
+  vault's. On Android the vault's path is checked when the scan can follow it from a known app directory in Kotlin,
+  Java or Dart; a path built in another file (`paths.vaultFile()`) is not judged.
 - Data flow beyond one step inside a file: a file name or log message built in another function or file, a value
   passed through fields or parameters, or a device secret cleared after construction
   (`config.copyWith(deviceSecret: null)`) or one taken from a helper that can return null. Names are judged by

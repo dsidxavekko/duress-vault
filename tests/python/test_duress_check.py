@@ -408,6 +408,91 @@ fun leaks(ctx: Context, profileId: Int) {
         self.assertEqual(f, [("android-backup", "error", 2)])
         self.assertIn("rules file not found", raw[0].message)
 
+    def vault_rules(self, kotlin, cloud, transfer=None, attrs='android:dataExtractionRules="@xml/extraction" '
+                    'android:fullBackupContent="@xml/legacy"', legacy=None, extra=None):
+        """Findings for an app whose vault is opened by `kotlin` (instead of the Dart vaultPath()) and backed up
+        under the given rules sections."""
+        app = good_app()
+        app["lib/main.dart"] = GOOD_DART.replace("Vault.withFile(path: await vaultPath(), ", "Vault.open(")
+        app["android/app/src/main/kotlin/w/Store.kt"] = kotlin
+        app.update(extra or {})
+        app["android/app/src/main/AndroidManifest.xml"] = GOOD_MANIFEST.replace(
+            'android:allowBackup="false" android:dataExtractionRules="@xml/extraction"', attrs)
+        app["android/app/src/main/res/xml/extraction.xml"] = (
+            f"<data-extraction-rules><cloud-backup>{cloud}</cloud-backup>"
+            f"<device-transfer>{transfer if transfer is not None else cloud}</device-transfer></data-extraction-rules>")
+        app["android/app/src/main/res/xml/legacy.xml"] = f"<full-backup-content>{legacy or cloud}</full-backup-content>"
+        found = [f for f in scan(app) if f.rule == "android-backup"]
+        return [(f.severity, f.line) for f in found], [f.message for f in found]
+
+    KOTLIN_VAULT = """\
+fun open(context: Context, config: VaultConfig): Vault {
+    val dir = File(context.filesDir, "s").apply { mkdirs() }
+    return Vault.withFile(File(dir, "c7").path, config)
+}
+"""
+
+    def test_rules_that_exclude_the_vault_directory_pass(self):
+        for rule in ('<exclude domain="file" path="s"/>', '<exclude domain="file" path="s/c7"/>',
+                     '<exclude domain="file" path="./s/"/>', '<exclude domain="root" path="files/s"/>',
+                     '<exclude domain="file"/>', '<include domain="sharedpref" path="settings.xml"/>'):
+            with self.subTest(rule=rule):
+                self.assertEqual(self.vault_rules(self.KOTLIN_VAULT, rule), ([], []))
+
+    def test_rules_that_leave_the_vault_out_are_an_error(self):
+        f, msg = self.vault_rules(self.KOTLIN_VAULT, '<exclude domain="file" path="wallet.db"/>',
+                                  legacy='<exclude domain="file" path="s"/>')
+        self.assertEqual(f, [("error", 2)])
+        self.assertIn("files/s/c7", msg[0])
+        self.assertIn("Store.kt:3", msg[0])
+        self.assertIn("cloud backup", msg[0])
+        self.assertIn("device-to-device transfer", msg[0])
+        self.assertNotIn("Android 11", msg[0])
+        # An include of the whole files domain copies the vault even with other files excluded.
+        f, msg = self.vault_rules(self.KOTLIN_VAULT, '<include domain="file" path="."/>'
+                                  '<exclude domain="database" path="s"/>')
+        self.assertEqual(f, [("error", 2)])
+
+    def test_allow_backup_false_checks_only_device_transfer(self):
+        attrs = 'android:allowBackup="false" android:dataExtractionRules="@xml/extraction"'
+        f, msg = self.vault_rules(self.KOTLIN_VAULT, '<exclude domain="file" path="x"/>',
+                                  '<exclude domain="database" path="s"/>', attrs=attrs)
+        self.assertEqual(f, [("error", 2)])
+        self.assertIn("from: device-to-device transfer", msg[0])
+        self.assertEqual(self.vault_rules(self.KOTLIN_VAULT, '<exclude domain="file" path="x"/>',
+                                          '<exclude domain="file" path="s"/>', attrs=attrs), ([], []))
+
+    def test_vault_android_never_backs_up_needs_no_rule(self):
+        kotlin = self.KOTLIN_VAULT.replace("context.filesDir", "context.noBackupFilesDir")
+        self.assertEqual(self.vault_rules(kotlin, '<exclude domain="file" path="x"/>'), ([], []))
+
+    def test_vault_path_from_a_constant_in_another_file(self):
+        kotlin = self.KOTLIN_VAULT.replace('"s"', "VAULT_DIR")
+        extra = {"android/app/src/main/kotlin/w/Paths.kt": 'object Paths {\n    const val VAULT_DIR = "v"\n}\n'}
+        f, msg = self.vault_rules(kotlin, '<exclude domain="file" path="s"/>', extra=extra)
+        self.assertEqual(f, [("error", 2)])
+        self.assertIn("files/v/c7", msg[0])
+        self.assertEqual(self.vault_rules(kotlin, '<exclude domain="file" path="v"/>', extra=extra), ([], []))
+
+    def test_vault_path_through_a_dart_function(self):
+        # The clean app's vaultPath() puts the vault at files/c7; rules for another file miss it.
+        app = good_app()
+        app["android/app/src/main/res/xml/extraction.xml"] = GOOD_RULES.replace('path="c7"', 'path="s"')
+        found = [f for f in scan(app) if f.rule == "android-backup"]
+        self.assertEqual([(f.severity, f.line) for f in found], [("error", 2)])
+        self.assertIn("files/c7", found[0].message)
+        self.assertIn("main.dart:10", found[0].message)
+
+    def test_vault_path_with_a_name_the_scan_cannot_follow_is_a_warning(self):
+        kotlin = self.KOTLIN_VAULT.replace('File(dir, "c7")', 'File(dir, name)')
+        f, msg = self.vault_rules(kotlin, '<exclude domain="file" path="x"/>')
+        self.assertEqual(f, [("warning", 2)])
+        self.assertIn("partly guessed", msg[0])
+
+    def test_vault_path_outside_a_known_directory_is_not_judged(self):
+        kotlin = self.KOTLIN_VAULT.replace("context.filesDir", "paths.root()")
+        self.assertEqual(self.vault_rules(kotlin, '<exclude domain="file" path="x"/>'), ([], []))
+
     def test_debug_manifest_and_libraries_are_ignored(self):
         app = good_app()
         app["android/app/src/debug/AndroidManifest.xml"] = "<manifest><application/></manifest>"
