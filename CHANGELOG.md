@@ -13,6 +13,15 @@ vault files open unchanged. Changes that need action from an app are listed unde
 take. A future format change will come with a migration in the library: the whole file during a management session,
 otherwise one slot at a time as each PIN is used ([SPEC §10.3](docs/SPEC.md#103-format-migration-full-only-in-a-management-session-otherwise-per-slot)).
 
+## Unreleased
+
+### Project
+
+- `tools/duress android-paths --export` prints `export ANDROID_HOME=…` and `export ANDROID_NDK_HOME=…` for the SDK
+  and NDK the build uses, so `eval "$(python3 -I tools/duress android-paths --export)"` sets up a shell for the
+  Kotlin JVM tests and Flutter. A missing NDK is only a note there (those need just the SDK); a missing SDK is an
+  error.
+
 ## 0.1.0-alpha.10 — 2026-12-19
 
 Vault format v1 is unchanged. The public API only adds `checkStorage` (with the `StorageCheck` record and
