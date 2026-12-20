@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 
@@ -94,6 +95,22 @@ def remedy(label):
     }[label]
 
 
+def print_exports(sdk, ndk):
+    """Shell lines that set ANDROID_HOME (and ANDROID_NDK_HOME when an NDK is installed) to what the build uses.
+
+    The JVM tests and Flutter need only the SDK, so a missing NDK is a note on stderr, not an error.
+    """
+    if not Path(sdk).is_dir():
+        print(f"No Android SDK found at {sdk}: {remedy('Android SDK 36 (ANDROID_HOME)')}", file=sys.stderr)
+        return 1
+    print(f"export ANDROID_HOME={shlex.quote(sdk)}")
+    if ndk is None:
+        print(f"No Android NDK found, ANDROID_NDK_HOME not set: {remedy('Android NDK')}", file=sys.stderr)
+    else:
+        print(f"export ANDROID_NDK_HOME={shlex.quote(ndk)}")
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -101,10 +118,14 @@ def main():
     doctor.add_argument("--platform", action="append", choices=("android", "ios", "dart", "all"), default=[],
                         help="also check a platform (repeatable), default is Rust core only")
     doctor.add_argument("--json", action="store_true", help="print results and troubleshooting hints as JSON")
-    commands.add_parser("android-paths", help="print the Android SDK and NDK the build uses, one per line")
+    paths = commands.add_parser("android-paths", help="print the Android SDK and NDK the build uses, one per line")
+    paths.add_argument("--export", action="store_true",
+                       help="print shell export lines instead, for eval \"$(tools/duress android-paths --export)\"")
     args = parser.parse_args()
     if args.command == "android-paths":
         sdk, ndk = android_paths()
+        if args.export:
+            return print_exports(sdk, ndk)
         if ndk is None:
             print(f"No Android NDK found: {remedy('Android NDK')}", file=sys.stderr)
             return 1

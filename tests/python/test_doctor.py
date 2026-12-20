@@ -1,4 +1,4 @@
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
 import os
@@ -112,6 +112,41 @@ class AndroidPaths(unittest.TestCase):
         self.assertIsNone(doctor["android_paths"]({"ANDROID_HOME": sdk, "ANDROID_NDK_HOME": sdk})[1])
         ndk = f"{sdk}/ndk/27.0.1"
         self.assertEqual(doctor["android_paths"]({"ANDROID_HOME": sdk, "ANDROID_NDK_HOME": ndk})[1], ndk)
+
+    def export(self, env):
+        out, err = io.StringIO(), io.StringIO()
+        with patch("sys.argv", ["duress", "android-paths", "--export"]), patch.dict(os.environ, env, clear=True), \
+                redirect_stdout(out), redirect_stderr(err):
+            code = doctor["main"]()
+        return code, out.getvalue(), err.getvalue()
+
+    def test_export_lines_set_the_resolved_paths(self):
+        sdk = sdk_with_ndks(self.root / "my sdk", "27.0.1")
+        code, out, _ = self.export({"ANDROID_SDK_ROOT": sdk})
+        self.assertEqual(code, 0)
+        self.assertEqual(out.splitlines(),
+                         [f"export ANDROID_HOME='{sdk}'", f"export ANDROID_NDK_HOME='{sdk}/ndk/27.0.1'"])
+
+    def test_export_without_ndk_sets_only_the_sdk(self):
+        (self.root / "sdk").mkdir()
+        sdk = str(self.root / "sdk")
+        code, out, err = self.export({"ANDROID_HOME": sdk})
+        self.assertEqual((code, out), (0, f"export ANDROID_HOME={sdk}\n"))
+        self.assertIn("No Android NDK found", err)
+
+    def test_export_refuses_a_missing_sdk(self):
+        code, out, err = self.export({})
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("No Android SDK found", err)
+
+    @unittest.skipUnless(shutil.which("bash"), "needs bash")
+    def test_export_lines_work_in_a_shell(self):
+        sdk = sdk_with_ndks(self.root / "it's here", "27.0.1")
+        tool = REPO / "tools/duress"
+        script = f'eval "$(python3 -I {tool} android-paths --export)" && echo "$ANDROID_HOME|$ANDROID_NDK_HOME"'
+        p = subprocess.run(["bash", "-c", script], env={"PATH": os.environ["PATH"], "ANDROID_SDK_ROOT": sdk},
+                           capture_output=True, text=True)
+        self.assertEqual((p.returncode, p.stdout.strip()), (0, f"{sdk}|{sdk}/ndk/27.0.1"))
 
     @unittest.skipUnless(shutil.which("bash"), "needs bash")
     def test_build_script_uses_the_checked_paths(self):
