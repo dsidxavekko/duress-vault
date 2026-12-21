@@ -162,7 +162,7 @@ identifiers (`package:duress`, `…DuressException`, the `duress/v1/device-secre
 | Rule | Severity | What it finds |
 | --- | --- | --- |
 | `storage-key` | error | SharedPreferences / UserDefaults / DataStore / secure storage / Hive / AsyncStorage keys or values that name a profile; the PIN, the device secret or a seed, by its own name or in a neutrally named variable, that goes to preferences, UserDefaults or a plain file (`writeAsString`, `writeBytes`, `write(to:)`); secure storage is where a device secret belongs and is not reported |
-| `file-name` | error | File, directory or database names that name a profile (`File(…)`, `getDatabasePath(…)`, `appendingPathComponent(…)`, `"decoy.db"`, …) |
+| `file-name` | error | File, directory or database names that name a profile (`File(…)`, `getDatabasePath(…)`, `appendingPathComponent(…)`, `"decoy.db"`, …), also when a helper returns the name, a parameter carries it or a field holds it |
 | `per-profile-name` | error | File names, settings keys or Keystore/Keychain names built from a profile id (reveals how many profiles exist); use `session.blobName(…)` |
 | `keystore-alias` | error | Android Keystore aliases or Keychain service/account/label/tag that name a profile (Swift and Objective-C dictionary literals, `CFDictionarySetValue`, `setObject:forKey:`) |
 
@@ -171,7 +171,7 @@ the values of string constants defined in the scanned sources (`const val DIR = 
 identifier carries, whose value the scan cannot see (`decoyStorage().name(…)`), is a warning. "hidden" counts only
 next to wallet, profile, vault, account, seed or PIN; a hidden balance is not a profile. `context.getString(R.string.…)`
 is a UI string, not a setting.
-| `log-leak` | error | Logs, crash reports and analytics (`print`, `debugPrint`, `debugPrintSynchronously`, `Log.d`, `Timber` (also `Timber.tag(…)`), `NSLog`, `logger.*`, `log?.call`, `logEvent`, Crashlytics, Sentry, …) that name a profile, or that take the PIN, the device secret or a seed by its own name (`Log.d("t", pin)`, `"pin=$pin"`; not `pin.length`, a comparison or a plain string) or a neutrally named variable holding the PIN, the device secret, a seed or a profile word (`val x = pin; Log.d("t", x)`) |
+| `log-leak` | error | Logs, crash reports and analytics (`print`, `debugPrint`, `debugPrintSynchronously`, `Log.d`, `Timber` (also `Timber.tag(…)`), `NSLog`, `logger.*`, `log?.call`, `logEvent`, Crashlytics, Sentry, …) that name a profile, or that take the PIN, the device secret or a seed by its own name (`Log.d("t", pin)`, `"pin=$pin"`; not `pin.length`, a comparison or a plain string) or a neutrally named variable holding the PIN, the device secret, a seed or a profile word (`val x = pin; Log.d("t", x)`); also when a helper returns the message, a parameter carries it or a field holds it |
 | `clipboard-seed` | error | A seed phrase, mnemonic or private key copied to the clipboard: by name (`mnemonic`, `secret`, `words`, `keyBytes`, …, also inside string interpolation) or through a local variable assigned from one, or from the PIN or the device secret; values named as public (`address`, `xpub`, …) pass |
 | `device-secret` | error | `VaultConfig` without a device secret, or with `null`/`nil`; a secret cleared after construction (`copyWith(deviceSecret: null)`, `copy(deviceSecret = null)`, `config.deviceSecret = null`). A warning when the secret comes from a helper declared in the same file that returns a nullable type, or from `?.`, `as?`, `try?` or a platform-channel `invokeMethod<T>`, with no null check |
 | `unlock-padding` | error | `VaultConfig(minUnlockMs: 0)` (the padding that hides which PIN was entered is off); a value below the default 750 ms is a warning; the value may be a literal, an expression such as `64 * 1024` or `1 << 16`, a cast (`UInt64(750)`, `750.toULong()`) or a named constant defined in the file or once in another file of the same language |
@@ -225,8 +225,11 @@ reported.
   defined in several files is a name it cannot follow, and a local variable of another file is not seen. On iOS
   nothing is judged while one exclusion goes somewhere the scan cannot follow (a value from a channel without a Dart
   caller, Objective-C, React Native).
-- Data flow beyond one step inside a file: a file name or log message built in another function or file, a value
-  passed through fields or parameters, or a device secret from a helper declared in another file or
+- Data flow for file names and log messages: a helper that returns the name or message, a parameter up to two call
+  steps away (call sites in other files count) and a field of the same class are followed inside one file. Not
+  followed: a helper declared in another file, a name defined in two places, a third parameter step, a closure or
+  function reference.
+- Data flow beyond one step inside a file for anything else: a device secret from a helper declared in another file or
   with a null check the scan cannot see (a name checked anywhere in the file is not reported). A secret is
   followed only through assignments inside one file and one function (`val x = pin`, a variable later passed to
   `unlock`, one more step: `val y = x`); a neutral name that gets its value through a call, a parameter or another

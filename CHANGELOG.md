@@ -25,6 +25,10 @@ otherwise one slot at a time as each PIN is used ([SPEC §10.3](docs/SPEC.md#103
 - `duress-check` resolves non-literal guardrail values: `minUnlockMs` and `KdfConfig` are now judged when written as
   a named constant (in the same file or defined once in another file), with digit separators, `*`, `+`, `-`, `1 << n`,
   numeric suffixes or casts; a value it cannot evaluate is still not reported.
+- `duress-check` follows a file name or log message one step further inside a source file: a name returned by a helper
+  function, passed as an argument into a function whose parameter reaches a file or log call (two steps), or kept in
+  a field of the same class is judged like the literal at the call, in Dart, Kotlin, Java and Swift. The finding sits
+  at the use and names the variable that led to it.
 - `duress-check` checks the Android backup rules against the vault's path: it follows the path `Vault.withFile`
   opens from `filesDir`, `noBackupFilesDir`, `getApplicationSupportDirectory()` and the other app directories, and
   reports an error when the rules exclude other files but not the vault (a warning when part of the path is a name

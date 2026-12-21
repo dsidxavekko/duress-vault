@@ -1277,6 +1277,273 @@ Future<void> a(Uint8List? secret) async {
 """), [])
 
 
+class NameFlow(unittest.TestCase):
+    """A file name or log message built in a helper, passed as an argument or kept in a field."""
+
+    @staticmethod
+    def found(name, text, lang_files=None):
+        app = good_app()
+        app[name] = text
+        return [r for r in rules(scan(app)) if os.path.basename(name) in r]
+
+    DART_HELPER = """\
+String storeName() => 'decoy_store';
+String okName() => 'c7';
+String message() { return 'opened decoy profile'; }
+Future<void> a() async {
+  final f = File(storeName());
+  final g = File(okName());
+  debugPrint(message());
+  print('done ${okName()}');
+}
+"""
+
+    def test_dart_helper(self):
+        self.assertEqual(self.found("lib/h.dart", self.DART_HELPER),
+                         [("file-name", "h.dart", 5), ("log-leak", "h.dart", 7)])
+
+    def test_dart_parameter_to_depth_two(self):
+        text = """\
+void open(String n) { File(n); }
+void wrap(String m) { open(m); }
+void c1() { wrap('decoy_x'); }
+void c3() { open('c7'); }
+void quiet(String q) { debugPrint(q); }
+void c4() { quiet('c7'); }
+void c5() { quiet('duress unlocked'); }
+"""
+        self.assertEqual(self.found("lib/p.dart", text), [("file-name", "p.dart", 1), ("log-leak", "p.dart", 5)])
+
+    def test_dart_parameter_beyond_depth_two_is_not_followed(self):
+        text = """\
+void open(String n) { File(n); }
+void wrap(String m) { open(m); }
+void deep(String k) { wrap(k); }
+void c2() { deep('decoy_y'); }
+"""
+        self.assertEqual(self.found("lib/d.dart", text), [])
+
+    def test_parameter_name_outside_its_function_is_not_followed(self):
+        text = """\
+void f(String n) {}
+String n = 'c7';
+final top = File(n);
+void h() { f('decoy_x'); }
+"""
+        self.assertEqual(self.found("lib/o.dart", text), [])
+
+    def test_dart_parameter_neutral_callers(self):
+        text = """\
+void open(String n) { File(n); }
+void c() { open('c7'); open(name: 'wallet'); }
+"""
+        self.assertEqual(self.found("lib/n.dart", text), [])
+
+    def test_dart_field(self):
+        text = """\
+class Store {
+  final String name;
+  String _p = '';
+  Store(this.name);
+  void setup() { _p = 'panic_db'; }
+  void use() { File(name); File(_p); }
+}
+void mk() { Store('fake_wallet'); }
+class Neutral {
+  final String name;
+  Neutral(this.name);
+  void use() { File(name); }
+}
+void mk2() { Neutral('c7'); }
+"""
+        self.assertEqual(self.found("lib/f.dart", text),
+                         [("file-name", "f.dart", 6), ("file-name", "f.dart", 6)])
+
+    def test_dart_named_parameter_field(self):
+        text = """\
+class Store {
+  final String name;
+  Store({required this.name});
+  void use() { File(name); }
+}
+void mk() { Store(name: 'decoy_db'); }
+"""
+        self.assertEqual(self.found("lib/g.dart", text), [("file-name", "g.dart", 4)])
+
+    def test_dart_interpolated_helper(self):
+        text = """\
+String label() => 'duress';
+void a() { print('state: ${label()}'); }
+String id(int profileId) => 'w_$profileId';
+void b(int i) { File(id(i)); }
+"""
+        self.assertEqual(self.found("lib/i.dart", text), [("log-leak", "i.dart", 2), ("per-profile-name", "i.dart", 4)])
+
+    KOTLIN = """\
+fun storeName(): String = "decoy_store"
+fun okName(): String {
+    return "c7"
+}
+fun message(): String { return "opened decoy profile" }
+class Use(private val ctx: Context) {
+    fun a() {
+        File(ctx.filesDir, storeName())
+        File(ctx.filesDir, okName())
+        Log.i("W", message())
+        Log.i("W", okName())
+    }
+}
+fun open(ctx: Context, n: String) { File(ctx.filesDir, n) }
+fun wrap(ctx: Context, m: String) { open(ctx, m) }
+fun caller(ctx: Context) { wrap(ctx, "decoy_x") }
+class Store(private val name: String) {
+    private var p = ""
+    fun init() { p = "panic_db" }
+    fun use(ctx: Context) { File(ctx.filesDir, name); File(ctx.filesDir, p) }
+}
+fun mk() { Store("fake_wallet") }
+class Neutral(private val name: String) {
+    fun use(ctx: Context) { File(ctx.filesDir, name) }
+}
+fun mk2() { Neutral("c7") }
+"""
+
+    def test_kotlin(self):
+        self.assertEqual(self.found("android/app/src/main/kotlin/w/Flow.kt", self.KOTLIN), [
+            ("file-name", "Flow.kt", 8), ("file-name", "Flow.kt", 14), ("file-name", "Flow.kt", 20),
+            ("file-name", "Flow.kt", 20), ("log-leak", "Flow.kt", 10)])
+
+    def test_java(self):
+        text = """\
+class Flow {
+    private String p = "";
+    String storeName() { return "decoy_store"; }
+    String okName() { return "c7"; }
+    void a(Context ctx) {
+        new File(ctx.getFilesDir(), storeName());
+        new File(ctx.getFilesDir(), okName());
+        Log.i("W", okName());
+    }
+    void b() { p = "panic_db"; }
+    void c(Context ctx) { new File(ctx.getFilesDir(), p); }
+    void d(Context ctx, String n) { new File(ctx.getFilesDir(), n); }
+    void e(Context ctx) { d(ctx, "hidden_wallet"); }
+}
+"""
+        self.assertEqual(self.found("android/app/src/main/java/w/Flow.java", text),
+                         [("file-name", "Flow.java", 6), ("file-name", "Flow.java", 11), ("file-name", "Flow.java", 12)])
+
+    SWIFT = """\
+func storeName() -> String { return "decoy_store" }
+func okName() -> String { "c7" }
+func message() -> String { return "opened decoy profile" }
+func a(dir: URL) {
+    let f = dir.appendingPathComponent(storeName())
+    let g = dir.appendingPathComponent(okName())
+    NSLog(message())
+    NSLog(okName())
+}
+func open(dir: URL, n: String) { _ = dir.appendingPathComponent(n) }
+func wrap(dir: URL, m: String) { open(dir: dir, n: m) }
+func caller(dir: URL) { wrap(dir: dir, m: "decoy_x") }
+final class Store {
+    private let name: String
+    private var p = ""
+    init(name: String) { self.name = name }
+    func setup() { p = "panic_db" }
+    func use(dir: URL) { _ = dir.appendingPathComponent(name); _ = dir.appendingPathComponent(p) }
+}
+func mk() { _ = Store(name: "fake_wallet") }
+final class Neutral {
+    private let name: String
+    init(name: String) { self.name = name }
+    func use(dir: URL) { _ = dir.appendingPathComponent(name) }
+}
+func mk2() { _ = Neutral(name: "c7") }
+"""
+
+    def test_swift(self):
+        self.assertEqual(self.found("ios/Runner/Flow.swift", self.SWIFT), [
+            ("file-name", "Flow.swift", 5), ("file-name", "Flow.swift", 10), ("file-name", "Flow.swift", 18),
+            ("file-name", "Flow.swift", 18), ("log-leak", "Flow.swift", 7)])
+
+    def test_diagnostic_message_and_receiver_helper_stay_a_warning(self):
+        kt = """\
+class W(private val decoy: DecoyStorage?) {
+    private fun decoyStorage(): DecoyStorage = checkNotNull(decoy) { "The decoy wallet's files are only reachable" }
+    fun file(name: String): File =
+        File(vaultDir(), decoyStorage().name(name))
+}
+"""
+        swift = """\
+final class W {
+    var decoy: Storage?
+    func decoyStorage() -> Storage {
+        guard let d = decoy else { fatalError("decoy closed") }
+        return d
+    }
+    func url(_ dir: URL, _ n: String) -> URL { dir.appendingPathComponent(decoyStorage().name(n)) }
+}
+"""
+        dart = """\
+class W {
+  Storage? decoy;
+  Storage decoyStorage() => decoy ?? (throw StateError('decoy closed'));
+  File file(Directory d, String n) => File(join(d.path, decoyStorage().name(n)));
+}
+"""
+        for name, text, line in (("android/app/src/main/kotlin/w/W.kt", kt, 4), ("ios/Runner/W.swift", swift, 7),
+                                 ("lib/w.dart", dart, 4)):
+            app = good_app()
+            app[name] = text
+            found = [f for f in scan(app) if f.path.endswith(os.path.basename(name))]
+            self.assertEqual([(f.rule, f.severity, f.line) for f in found], [("file-name", "warning", line)], name)
+
+    def test_diagnostic_text_is_not_the_helper_value_but_returned_text_is(self):
+        text = """\
+String closed() => throw StateError('decoy closed');
+String real() => 'decoy_store';
+void a() { File(closed()); File(real()); }
+"""
+        self.assertEqual(self.found("lib/dg.dart", text), [("file-name", "dg.dart", 3)])
+
+    def test_receiver_helper_is_not_the_name(self):
+        text = """\
+fun store(): Storage = Storage("decoy_store")
+fun nm(): String = checkNotNull(x) { "decoy closed" }
+fun a(ctx: Context, n: String) { File(ctx.filesDir, store().name(n)); File(ctx.filesDir, nm()) }
+"""
+        self.assertEqual(self.found("android/app/src/main/kotlin/w/Rcv.kt", text), [])
+
+    def test_call_site_in_another_file(self):
+        app = good_app()
+        app["lib/a.dart"] = "void open(String n) { File(n); }\n"
+        app["lib/b.dart"] = "void go() { open('decoy_x'); }\n"
+        self.assertEqual([r for r in rules(scan(app)) if r[0] == "file-name" and r[1] == "a.dart"],
+                         [("file-name", "a.dart", 1)])
+
+    def test_ambiguous_names_are_not_followed(self):
+        text = """\
+fun name(): String = "decoy_a"
+fun name(x: Int): String = "c7"
+fun a(ctx: Context) { File(ctx.filesDir, name()) }
+"""
+        self.assertEqual(self.found("android/app/src/main/kotlin/w/Amb.kt", text), [])
+
+    def test_flow_scans_long_inputs_fast(self):
+        long_helpers = "".join(f"String h{i}() => h{i + 1}();\n" for i in range(1000)) + "String h1000() => 'c7';\n"
+        calls = "void a() {\n" + "".join(f"  File(h{i % 1000}()); print(h{i % 1000}());\n" for i in range(2000)) + "}\n"
+        spaces = "void b() { File(x" + " " * 50000 + "(y)); }\nString x() => 'c7';\n"
+        files = good_app()
+        files["lib/long.dart"] = long_helpers + calls + spaces
+        files["lib/ctor.dart"] = "class A {\n" + "".join(f"  A{i}(this.n{i});\n" for i in range(2000)) + "}\n"
+        files["lib/chain.dart"] = ("void c(String n) { " + "A(" * 3000 + "n" + ")" * 3000 + "; }\n"
+                                   + "void d() { c(" + "x  .  " * 20000 + "y); }\n")
+        start = time.monotonic()
+        scan(files)
+        self.assertLess(time.monotonic() - start, 20)
+
+
 class SecretSourceFlow(unittest.TestCase):
     """A secret held in a neutrally named variable: the PIN, the device secret or a value judged secret by name."""
 
