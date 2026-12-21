@@ -154,6 +154,22 @@ class CleanApp(unittest.TestCase):
         scan(files)
         self.assertLess(time.monotonic() - start, 5)
 
+    def test_name_declarations_and_uses_scan_fast(self):
+        # The declaration words, `name ( ) =` and `blobName(` patterns must not backtrack on long runs.
+        files = good_app()
+        files["lib/names.dart"] = (
+            "class N { static const walletDb = 'wallet.db'; }\n"
+            "void a() { val " + "a?.b " * 20000 + "; }\n"
+            "void b() { " + "x ( " * 1000 + "; }\n"
+            "void c() { get " + "a " * 20000 + "; }\n"
+            "void d() { s.blobName(" + " " * 50000 + "); }\n"
+            "void e() { final p = (await getApplicationSupportDirectory()).path + walletDb;" + " " * 50000 + "}\n"
+            "void f() { final x = " + "walletDb ( ) " * 100 + "; }\n")
+        start = time.monotonic()
+        scan(files)
+        # About 2 s locally and grows linearly with the input; the bound catches backtracking, not slow runners.
+        self.assertLess(time.monotonic() - start, 20)
+
     def test_member_chain_root_is_linear(self):
         # A regex for the receiver of a member backtracked exponentially on `A.A .A .A …(` (CodeQL).
         start = time.monotonic()
@@ -525,6 +541,64 @@ fun open(context: Context, config: VaultConfig, session: Session): Vault {
             with self.subTest(line=line):
                 self.assertEqual(self.vault_rules(self.KOTLIN_SDK % line, '<exclude domain="file" path="s"/>'),
                                  ([], []))
+
+    NAMES_DIR = "android/app/src/main/kotlin/w/"
+
+    def test_sdk_file_named_by_a_constant_or_getter_is_judged(self):
+        rule = '<exclude domain="file" path="s"/>'
+        kotlin = self.KOTLIN_SDK % "val db = context.getDatabasePath(Names.walletDb)"
+        for names in ('object Names {\n    val walletDb get() = "wallet.db"\n}\n',
+                      'object Names {\n    const val walletDb = "wallet.db"\n}\n',
+                      'object Names {\n    fun walletDb(): String { return session.blobName("bdk.sqlite") }\n}\n'):
+            with self.subTest(names=names):
+                f, msg = self.vault_rules(kotlin, rule, extra={self.NAMES_DIR + "Names.kt": names})
+                self.assertEqual(f, [("error", 2)])
+                self.assertIn("SDK file at databases/", msg[0])
+        # The same file, and a Java constant.
+        same = (self.KOTLIN_SDK % "val db = context.getDatabasePath(walletDb)") + 'val walletDb get() = "wallet.db"\n'
+        self.assertEqual(self.vault_rules(same, rule)[0], [("error", 2)])
+        java = "class Names {\n    static final String WALLET_DB = \"wallet.db\";\n}\n"
+        kotlin = self.KOTLIN_SDK % "val db = context.getDatabasePath(Names.WALLET_DB)"
+        self.assertEqual(self.vault_rules(kotlin, rule, extra={self.NAMES_DIR + "Names.java": java})[0],
+                         [("error", 2)])
+
+    def test_sdk_file_named_by_a_constant_is_not_judged_when_covered_or_not_a_file_name(self):
+        names = {self.NAMES_DIR + "Names.kt": 'object Names {\n    val walletDb get() = "wallet.db"\n'
+                                              '    val title = "Wallet"\n}\n'}
+        kotlin = self.KOTLIN_SDK % "val db = File(dir, Names.walletDb)"
+        self.assertEqual(self.vault_rules(kotlin, '<exclude domain="file" path="s"/>', extra=names), ([], []))
+        kotlin = self.KOTLIN_SDK % "val db = context.getDatabasePath(Names.title)"
+        self.assertEqual(self.vault_rules(kotlin, '<exclude domain="file" path="s"/>', extra=names), ([], []))
+
+    def test_sdk_file_named_by_a_constant_with_several_definitions_is_a_warning(self):
+        kotlin = self.KOTLIN_SDK % "val db = context.getDatabasePath(Names.walletDb)"
+        extra = {self.NAMES_DIR + "Names.kt": 'object Names {\n    val walletDb get() = "wallet.db"\n}\n',
+                 self.NAMES_DIR + "More.kt": 'object More {\n    val walletDb get() = "other.db"\n}\n'}
+        f, msg = self.vault_rules(kotlin, '<exclude domain="file" path="s"/>', extra=extra)
+        self.assertEqual(f, [("warning", 2)])
+        self.assertIn("partly guessed", msg[0])
+
+    def test_dart_sdk_file_named_by_a_constant_or_getter(self):
+        dart = GOOD_DART.replace("Vault.withFile(path: await vaultPath(), ", "Vault.open(").replace(
+            "debugPrint('wallet opened');", "await openDatabase(join(await getDatabasesPath(), Names.walletDb));")
+        rule = '<exclude domain="file" path="s"/>'
+        for names in ("class Names {\n  static const walletDb = 'wallet.db';\n}\n",
+                      "class Names {\n  static String get walletDb => 'wallet.db';\n}\n",
+                      "class Names {\n  String walletDb() => 'wallet.db';\n}\n"):
+            with self.subTest(names=names):
+                f, msg = self.vault_rules(self.KOTLIN_VAULT, rule,
+                                          extra={"lib/main.dart": dart, "lib/names.dart": names})
+                self.assertEqual(f, [("error", 2)])
+                self.assertIn("databases/wallet.db", msg[0])
+        names = "class Names {\n  static const walletDb = 'wallet.db';\n}\n"
+        other = names.replace("Names", "More").replace("wallet.db", "x.db")
+        f, msg = self.vault_rules(self.KOTLIN_VAULT, rule, extra={"lib/main.dart": dart, "lib/names.dart": names,
+                                                                  "lib/more.dart": other})
+        self.assertEqual(f, [("warning", 2)])
+        # A constant that is not a file name is not judged.
+        label = names.replace("wallet.db", "wallet")
+        self.assertEqual(self.vault_rules(self.KOTLIN_VAULT, rule,
+                                          extra={"lib/main.dart": dart, "lib/names.dart": label}), ([], []))
 
     def test_vault_android_never_backs_up_needs_no_rule(self):
         kotlin = self.KOTLIN_VAULT.replace("context.filesDir", "context.noBackupFilesDir")
@@ -918,6 +992,30 @@ enum Store {
         store = self.sdk_store('let db = URL.cachesDirectory.appendingPathComponent("wallet.db")')
         self.assertEqual(rules(scan(self.ios_app(Store=store))), [])
 
+    SWIFT_NAMES = 'import Foundation\nenum Names {\n  static let walletDb = "wallet.realm"\n}\n'
+
+    def test_sdk_file_named_by_a_swift_constant_or_getter_is_judged(self):
+        store = self.sdk_store("let db = URL.documentsDirectory.appendingPathComponent(Names.walletDb)")
+        for names in (self.SWIFT_NAMES,
+                      'enum Names {\n  static var walletDb: String { "wallet.realm" }\n}\n',
+                      'enum Names {\n  static func walletDb() -> String { return session.blobName("bdk.sqlite") }\n}\n'):
+            with self.subTest(names=names):
+                f = scan(self.ios_app(Store=store, Names=names))
+                self.assertEqual(rules(f), [("ios-backup", "Store.swift", 8)])
+                self.assertEqual(f[0].severity, "error")
+                self.assertIn("SDK file Documents/", f[0].message)
+        # In the vault's directory it is covered; a constant that is not a file name is not judged.
+        covered = self.sdk_store("let db = dir.appendingPathComponent(Names.walletDb)")
+        self.assertEqual(rules(scan(self.ios_app(Store=covered, Names=self.SWIFT_NAMES))), [])
+        label = self.SWIFT_NAMES.replace("wallet.realm", "wallet")
+        self.assertEqual(rules(scan(self.ios_app(Store=store, Names=label))), [])
+
+    def test_sdk_file_named_by_a_swift_constant_with_several_definitions_is_a_warning(self):
+        store = self.sdk_store("let db = URL.documentsDirectory.appendingPathComponent(Names.walletDb)")
+        other = self.SWIFT_NAMES.replace("Names", "More").replace("wallet.realm", "x.realm")
+        f = scan(self.ios_app(Store=store, Names=self.SWIFT_NAMES, More=other))
+        self.assertEqual([(x.rule, x.severity) for x in f], [("ios-backup", "warning")])
+
     def test_vault_in_a_directory_ios_never_backs_up_is_not_judged(self):
         store = self.STORE.replace(".applicationSupportDirectory", ".cachesDirectory").replace(
             "var url = vault.deletingLastPathComponent()", "var url = URL.documentsDirectory")
@@ -1065,6 +1163,75 @@ let b = KdfConfig(mCostKib: 1024, tCost: 3, pCost: 1)
 """)
         self.assertEqual(sorted(sw), [("unlock-padding", "warning", 1), ("weak-kdf", "warning", 2)])
 
+    def test_dart_constants_and_expressions(self):
+        got = self.findings("lib/cfg.dart", """\
+const kFast = 300;
+final int kSlow = 2 * 500 + 250;
+const kMem = 64 * 1024;
+const kLow = 1 << 12;
+final a = VaultConfig(deviceSecret: s, minUnlockMs: kFast);
+final b = VaultConfig(deviceSecret: s, minUnlockMs: kSlow);
+final c = KdfConfig(mCostKib: kLow, tCost: 3, pCost: 1);
+final d = KdfConfig(mCostKib: kMem, tCost: 3, pCost: 1);
+final e = KdfConfig(mCostKib: 64_000, tCost: (1 + 1).toInt(), pCost: 1);
+final f = VaultConfig(deviceSecret: s, minUnlockMs: measured());
+final g = VaultConfig(deviceSecret: s, minUnlockMs: kFast * 4);
+final h = KdfConfig(mCostKib: 1 << 16, tCost: 3, pCost: 1);
+""")
+        self.assertEqual(sorted(got), [("unlock-padding", "warning", 5), ("weak-kdf", "warning", 7),
+                                       ("weak-kdf", "warning", 9)])
+
+    def test_kotlin_constants_and_casts(self):
+        got = self.findings("android/app/src/main/kotlin/w/Cfg.kt", """\
+const val FAST = 300L
+private val MEM = 64 * 1024
+object Defaults { const val PASSES: UInt = 2u }
+val a = VaultConfig(deviceSecret = s, minUnlockMs = FAST.toULong())
+val b = KdfConfig(mCostKib = MEM.toUInt(), tCost = Defaults.PASSES, pCost = 1u)
+val c = VaultConfig(deviceSecret = s, minUnlockMs = (FAST * 3).toULong())
+val d = KdfConfig(mCostKib = MEM.toUInt(), tCost = 3u, pCost = 1u)
+val e = VaultConfig(deviceSecret = s, minUnlockMs = unknown.toULong())
+""")
+        self.assertEqual(sorted(got), [("unlock-padding", "warning", 4), ("weak-kdf", "warning", 5)])
+
+    def test_swift_constants_and_casts(self):
+        got = self.findings("ios/Runner/Cfg.swift", """\
+let fast = 100
+let mem: UInt32 = 1 << 10
+let a = VaultConfig(deviceSecret: s, minUnlockMs: UInt64(fast))
+let b = KdfConfig(mCostKib: mem, tCost: UInt32(3), pCost: 1)
+let c = VaultConfig(deviceSecret: s, minUnlockMs: UInt64(fast * 20))
+let d = KdfConfig(mCostKib: UInt32(64 * 1024), tCost: 3, pCost: 1)
+let e = VaultConfig(deviceSecret: s, minUnlockMs: slowest)
+""")
+        self.assertEqual(sorted(got), [("unlock-padding", "warning", 3), ("weak-kdf", "warning", 4)])
+
+    def test_constant_in_another_file(self):
+        app = good_app()
+        app["android/app/src/main/kotlin/w/Limits.kt"] = "object Limits { const val MIN_MS = 200L }\n"
+        app["android/app/src/main/java/w/Other.java"] = "class Other { static final long OTHER_MS = 100; }\n"
+        app["android/app/src/main/kotlin/w/Cfg.kt"] = (
+            "val a = VaultConfig(deviceSecret = s, minUnlockMs = Limits.MIN_MS.toULong())\n"
+            "val b = VaultConfig(deviceSecret = s, minUnlockMs = Other.OTHER_MS.toULong())\n"
+            "val c = VaultConfig(deviceSecret = s, minUnlockMs = TWICE.toULong())\n")
+        app["android/app/src/main/kotlin/w/A.kt"] = "const val TWICE = 100L\n"
+        app["android/app/src/main/kotlin/w/B.kt"] = "const val TWICE = 900L\n"
+        got = [(f.rule, f.line) for f in scan(app) if f.path.endswith("Cfg.kt")]
+        # A name two files define differently is not guessed.
+        self.assertEqual(sorted(got), [("unlock-padding", 1), ("unlock-padding", 2)])
+
+    def test_constants_cycles_and_long_input_stay_fast(self):
+        long_sum = " + ".join(["1"] * 5000)
+        nested = "(" * 3000 + "1" + ")" * 3000
+        code = ("const a = b;\nconst b = a;\n"
+                f"final x = VaultConfig(deviceSecret: s, minUnlockMs: a);\n"
+                f"final y = VaultConfig(deviceSecret: s, minUnlockMs: {long_sum});\n"
+                f"final z = VaultConfig(deviceSecret: s, minUnlockMs: {nested});\n"
+                "final w = VaultConfig(deviceSecret: s, minUnlockMs: " + "0_" * 5000 + "x);\n")
+        start = time.monotonic()
+        self.assertEqual(self.findings("lib/long.dart", code), [])
+        self.assertLess(time.monotonic() - start, 5)
+
     def test_test_directories_are_skipped(self):
         # Low KDF settings and no padding are normal in tests, which the scan skips by default.
         app = good_app()
@@ -1206,6 +1373,456 @@ Future<void> a(Uint8List? secret) async {
   final e = VaultConfig(deviceSecret: await elsewhere());
 }
 """), [])
+
+
+class NameFlow(unittest.TestCase):
+    """A file name or log message built in a helper, passed as an argument or kept in a field."""
+
+    @staticmethod
+    def found(name, text, lang_files=None):
+        app = good_app()
+        app[name] = text
+        return [r for r in rules(scan(app)) if os.path.basename(name) in r]
+
+    DART_HELPER = """\
+String storeName() => 'decoy_store';
+String okName() => 'c7';
+String message() { return 'opened decoy profile'; }
+Future<void> a() async {
+  final f = File(storeName());
+  final g = File(okName());
+  debugPrint(message());
+  print('done ${okName()}');
+}
+"""
+
+    def test_dart_helper(self):
+        self.assertEqual(self.found("lib/h.dart", self.DART_HELPER),
+                         [("file-name", "h.dart", 5), ("log-leak", "h.dart", 7)])
+
+    def test_dart_parameter_to_depth_two(self):
+        text = """\
+void open(String n) { File(n); }
+void wrap(String m) { open(m); }
+void c1() { wrap('decoy_x'); }
+void c3() { open('c7'); }
+void quiet(String q) { debugPrint(q); }
+void c4() { quiet('c7'); }
+void c5() { quiet('duress unlocked'); }
+"""
+        self.assertEqual(self.found("lib/p.dart", text), [("file-name", "p.dart", 1), ("log-leak", "p.dart", 5)])
+
+    def test_dart_parameter_beyond_depth_two_is_not_followed(self):
+        text = """\
+void open(String n) { File(n); }
+void wrap(String m) { open(m); }
+void deep(String k) { wrap(k); }
+void c2() { deep('decoy_y'); }
+"""
+        self.assertEqual(self.found("lib/d.dart", text), [])
+
+    def test_parameter_name_outside_its_function_is_not_followed(self):
+        text = """\
+void f(String n) {}
+String n = 'c7';
+final top = File(n);
+void h() { f('decoy_x'); }
+"""
+        self.assertEqual(self.found("lib/o.dart", text), [])
+
+    def test_dart_parameter_neutral_callers(self):
+        text = """\
+void open(String n) { File(n); }
+void c() { open('c7'); open(name: 'wallet'); }
+"""
+        self.assertEqual(self.found("lib/n.dart", text), [])
+
+    def test_dart_field(self):
+        text = """\
+class Store {
+  final String name;
+  String _p = '';
+  Store(this.name);
+  void setup() { _p = 'panic_db'; }
+  void use() { File(name); File(_p); }
+}
+void mk() { Store('fake_wallet'); }
+class Neutral {
+  final String name;
+  Neutral(this.name);
+  void use() { File(name); }
+}
+void mk2() { Neutral('c7'); }
+"""
+        self.assertEqual(self.found("lib/f.dart", text),
+                         [("file-name", "f.dart", 6), ("file-name", "f.dart", 6)])
+
+    def test_dart_named_parameter_field(self):
+        text = """\
+class Store {
+  final String name;
+  Store({required this.name});
+  void use() { File(name); }
+}
+void mk() { Store(name: 'decoy_db'); }
+"""
+        self.assertEqual(self.found("lib/g.dart", text), [("file-name", "g.dart", 4)])
+
+    def test_dart_interpolated_helper(self):
+        text = """\
+String label() => 'duress';
+void a() { print('state: ${label()}'); }
+String id(int profileId) => 'w_$profileId';
+void b(int i) { File(id(i)); }
+"""
+        self.assertEqual(self.found("lib/i.dart", text), [("log-leak", "i.dart", 2), ("per-profile-name", "i.dart", 4)])
+
+    KOTLIN = """\
+fun storeName(): String = "decoy_store"
+fun okName(): String {
+    return "c7"
+}
+fun message(): String { return "opened decoy profile" }
+class Use(private val ctx: Context) {
+    fun a() {
+        File(ctx.filesDir, storeName())
+        File(ctx.filesDir, okName())
+        Log.i("W", message())
+        Log.i("W", okName())
+    }
+}
+fun open(ctx: Context, n: String) { File(ctx.filesDir, n) }
+fun wrap(ctx: Context, m: String) { open(ctx, m) }
+fun caller(ctx: Context) { wrap(ctx, "decoy_x") }
+class Store(private val name: String) {
+    private var p = ""
+    fun init() { p = "panic_db" }
+    fun use(ctx: Context) { File(ctx.filesDir, name); File(ctx.filesDir, p) }
+}
+fun mk() { Store("fake_wallet") }
+class Neutral(private val name: String) {
+    fun use(ctx: Context) { File(ctx.filesDir, name) }
+}
+fun mk2() { Neutral("c7") }
+"""
+
+    def test_kotlin(self):
+        self.assertEqual(self.found("android/app/src/main/kotlin/w/Flow.kt", self.KOTLIN), [
+            ("file-name", "Flow.kt", 8), ("file-name", "Flow.kt", 14), ("file-name", "Flow.kt", 20),
+            ("file-name", "Flow.kt", 20), ("log-leak", "Flow.kt", 10)])
+
+    def test_java(self):
+        text = """\
+class Flow {
+    private String p = "";
+    String storeName() { return "decoy_store"; }
+    String okName() { return "c7"; }
+    void a(Context ctx) {
+        new File(ctx.getFilesDir(), storeName());
+        new File(ctx.getFilesDir(), okName());
+        Log.i("W", okName());
+    }
+    void b() { p = "panic_db"; }
+    void c(Context ctx) { new File(ctx.getFilesDir(), p); }
+    void d(Context ctx, String n) { new File(ctx.getFilesDir(), n); }
+    void e(Context ctx) { d(ctx, "hidden_wallet"); }
+}
+"""
+        self.assertEqual(self.found("android/app/src/main/java/w/Flow.java", text),
+                         [("file-name", "Flow.java", 6), ("file-name", "Flow.java", 11), ("file-name", "Flow.java", 12)])
+
+    SWIFT = """\
+func storeName() -> String { return "decoy_store" }
+func okName() -> String { "c7" }
+func message() -> String { return "opened decoy profile" }
+func a(dir: URL) {
+    let f = dir.appendingPathComponent(storeName())
+    let g = dir.appendingPathComponent(okName())
+    NSLog(message())
+    NSLog(okName())
+}
+func open(dir: URL, n: String) { _ = dir.appendingPathComponent(n) }
+func wrap(dir: URL, m: String) { open(dir: dir, n: m) }
+func caller(dir: URL) { wrap(dir: dir, m: "decoy_x") }
+final class Store {
+    private let name: String
+    private var p = ""
+    init(name: String) { self.name = name }
+    func setup() { p = "panic_db" }
+    func use(dir: URL) { _ = dir.appendingPathComponent(name); _ = dir.appendingPathComponent(p) }
+}
+func mk() { _ = Store(name: "fake_wallet") }
+final class Neutral {
+    private let name: String
+    init(name: String) { self.name = name }
+    func use(dir: URL) { _ = dir.appendingPathComponent(name) }
+}
+func mk2() { _ = Neutral(name: "c7") }
+"""
+
+    def test_swift(self):
+        self.assertEqual(self.found("ios/Runner/Flow.swift", self.SWIFT), [
+            ("file-name", "Flow.swift", 5), ("file-name", "Flow.swift", 10), ("file-name", "Flow.swift", 18),
+            ("file-name", "Flow.swift", 18), ("log-leak", "Flow.swift", 7)])
+
+    def test_diagnostic_message_and_receiver_helper_stay_a_warning(self):
+        kt = """\
+class W(private val decoy: DecoyStorage?) {
+    private fun decoyStorage(): DecoyStorage = checkNotNull(decoy) { "The decoy wallet's files are only reachable" }
+    fun file(name: String): File =
+        File(vaultDir(), decoyStorage().name(name))
+}
+"""
+        swift = """\
+final class W {
+    var decoy: Storage?
+    func decoyStorage() -> Storage {
+        guard let d = decoy else { fatalError("decoy closed") }
+        return d
+    }
+    func url(_ dir: URL, _ n: String) -> URL { dir.appendingPathComponent(decoyStorage().name(n)) }
+}
+"""
+        dart = """\
+class W {
+  Storage? decoy;
+  Storage decoyStorage() => decoy ?? (throw StateError('decoy closed'));
+  File file(Directory d, String n) => File(join(d.path, decoyStorage().name(n)));
+}
+"""
+        for name, text, line in (("android/app/src/main/kotlin/w/W.kt", kt, 4), ("ios/Runner/W.swift", swift, 7),
+                                 ("lib/w.dart", dart, 4)):
+            app = good_app()
+            app[name] = text
+            found = [f for f in scan(app) if f.path.endswith(os.path.basename(name))]
+            self.assertEqual([(f.rule, f.severity, f.line) for f in found], [("file-name", "warning", line)], name)
+
+    def test_diagnostic_text_is_not_the_helper_value_but_returned_text_is(self):
+        text = """\
+String closed() => throw StateError('decoy closed');
+String real() => 'decoy_store';
+void a() { File(closed()); File(real()); }
+"""
+        self.assertEqual(self.found("lib/dg.dart", text), [("file-name", "dg.dart", 3)])
+
+    def test_receiver_helper_is_not_the_name(self):
+        text = """\
+fun store(): Storage = Storage("decoy_store")
+fun nm(): String = checkNotNull(x) { "decoy closed" }
+fun a(ctx: Context, n: String) { File(ctx.filesDir, store().name(n)); File(ctx.filesDir, nm()) }
+"""
+        self.assertEqual(self.found("android/app/src/main/kotlin/w/Rcv.kt", text), [])
+
+    def test_call_site_in_another_file(self):
+        app = good_app()
+        app["lib/a.dart"] = "void open(String n) { File(n); }\n"
+        app["lib/b.dart"] = "void go() { open('decoy_x'); }\n"
+        self.assertEqual([r for r in rules(scan(app)) if r[0] == "file-name" and r[1] == "a.dart"],
+                         [("file-name", "a.dart", 1)])
+
+    def test_ambiguous_names_are_not_followed(self):
+        text = """\
+fun name(): String = "decoy_a"
+fun name(x: Int): String = "c7"
+fun a(ctx: Context) { File(ctx.filesDir, name()) }
+"""
+        self.assertEqual(self.found("android/app/src/main/kotlin/w/Amb.kt", text), [])
+
+    def test_flow_scans_long_inputs_fast(self):
+        long_helpers = "".join(f"String h{i}() => h{i + 1}();\n" for i in range(1000)) + "String h1000() => 'c7';\n"
+        calls = "void a() {\n" + "".join(f"  File(h{i % 1000}()); print(h{i % 1000}());\n" for i in range(2000)) + "}\n"
+        spaces = "void b() { File(x" + " " * 50000 + "(y)); }\nString x() => 'c7';\n"
+        files = good_app()
+        files["lib/long.dart"] = long_helpers + calls + spaces
+        files["lib/ctor.dart"] = "class A {\n" + "".join(f"  A{i}(this.n{i});\n" for i in range(2000)) + "}\n"
+        files["lib/chain.dart"] = ("void c(String n) { " + "A(" * 3000 + "n" + ")" * 3000 + "; }\n"
+                                   + "void d() { c(" + "x  .  " * 20000 + "y); }\n")
+        start = time.monotonic()
+        scan(files)
+        self.assertLess(time.monotonic() - start, 20)
+
+
+class SecretSourceFlow(unittest.TestCase):
+    """A secret held in a neutrally named variable: the PIN, the device secret or a value judged secret by name."""
+
+    def flow(self, rel, code):
+        app = good_app()
+        app[rel] = code
+        return sorted((f.rule, f.line) for f in scan(app) if f.path.endswith(rel))
+
+    def test_dart(self):
+        self.assertEqual(self.flow("lib/f.dart", """\
+Future<void> a(String pin, Uint8List deviceSecret, SharedPreferences prefs) async {
+  final t = pin;
+  final u = t.trim();
+  print(u);
+  final d = deviceSecret;
+  await prefs.setString('k', d);
+  Clipboard.setData(ClipboardData(text: t));
+  final c = decoyKey;
+  debugPrint(c);
+}
+"""), [("clipboard-seed", 7), ("log-leak", 4), ("log-leak", 9), ("storage-key", 6)])
+
+    def test_dart_goes_to_unlock(self):
+        self.assertEqual(self.flow("lib/g.dart", """\
+Future<void> a(TextEditingController controller, Vault vault) async {
+  final v = controller.text;
+  final w = v;
+  print(w);
+  vault.unlock(pin: utf8.encode(w));
+}
+Future<void> b(TextEditingController controller) async {
+  final v = controller.text;
+  print(v);
+}
+"""), [("log-leak", 4)])
+
+    def test_dart_non_secret_is_silent(self):
+        self.assertEqual(self.flow("lib/h.dart", """\
+Future<void> a(String pin, String name, SharedPreferences prefs, Vault vault) async {
+  final t = name;
+  final n = pin.length;
+  final ok = pin == name;
+  final s = vault.unlock(pin: utf8.encode(pin));
+  final pinLength = 6;
+  final k = pinLength;
+  print(t);
+  print(n);
+  print(ok);
+  print(s);
+  print(k);
+  prefs.setInt('x', n);
+}
+"""), [])
+
+    def test_kotlin(self):
+        self.assertEqual(self.flow("android/app/src/main/kotlin/w/Flow.kt", """\
+class Flow(private val prefs: SharedPreferences, private val vault: Vault) {
+    fun a(pin: String, deviceSecret: ByteArray) {
+        val x = pin
+        val y = x
+        Log.d("t", y)
+        prefs.edit().putString("k", "$x").apply()
+        val z = deviceSecret
+        File(dir, "f").writeBytes(z)
+        val n = pin.length
+        Log.d("t", "$n")
+    }
+
+    fun b(editText: EditText) {
+        val raw = editText.text.toString()
+        Timber.i(raw)
+        vault.unlock(raw.toByteArray())
+        val other = editText.hint.toString()
+        Timber.i(other)
+    }
+}
+"""), [("log-leak", 5), ("log-leak", 15), ("storage-key", 6), ("storage-key", 8)])
+
+    def test_dart_own_name(self):
+        self.assertEqual(self.flow("lib/o.dart", """\
+Future<void> a(String pin, Uint8List deviceSecret, SharedPreferences prefs) async {
+  print(pin);
+  print('pin=$pin');
+  print("pin=${pin}");
+  debugPrint('$deviceSecret');
+  await prefs.setString('k', pin);
+  print('Enter PIN');
+  print(pin.length);
+  print('${pin.length}');
+  print(pin.isEmpty);
+  print(pin == 'x');
+  print(isPinSet());
+  print(pinLength);
+}
+"""), [("log-leak", 2), ("log-leak", 3), ("log-leak", 4), ("log-leak", 5), ("storage-key", 6)])
+
+    def test_kotlin_own_name(self):
+        self.assertEqual(self.flow("android/app/src/main/kotlin/w/Own.kt", """\
+fun f(pin: String, deviceSecret: ByteArray, dir: File) {
+    Log.d("t", pin)
+    Log.d("t", "pin=$pin")
+    Log.d("t", "pin=${pin}")
+    File(dir, "f").writeBytes(deviceSecret)
+    Log.d("t", "Enter PIN")
+    Log.d("t", "${pin.length}")
+    Log.d("t", pin.isEmpty().toString())
+    Log.d("t", (pin == "1").toString())
+    Log.d("t", pinOf(1))
+}
+"""), [("log-leak", 2), ("log-leak", 3), ("log-leak", 4), ("storage-key", 5)])
+
+    def test_swift_own_name(self):
+        self.assertEqual(self.flow("ios/Runner/Own.swift", """\
+func f(pin: String, deviceSecret: Data) {
+    NSLog("%@", pin)
+    NSLog("pin=\\(pin)")
+    UserDefaults.standard.set(deviceSecret, forKey: "k")
+    NSLog("Enter PIN")
+    NSLog("\\(pin.isEmpty)")
+    NSLog("%d", pin.isEmpty)
+    NSLog("%d", pin == "1")
+}
+"""), [("log-leak", 2), ("log-leak", 3), ("storage-key", 4)])
+
+    def test_local_stays_in_its_function(self):
+        self.assertEqual(self.flow("android/app/src/main/kotlin/w/Scope.kt", """\
+class Scope {
+    fun a(pin: String) {
+        val x = pin
+    }
+
+    fun b(x: String) {
+        Log.d("t", x)
+    }
+}
+"""), [])
+
+    def test_kotlin_field(self):
+        self.assertEqual(self.flow("android/app/src/main/kotlin/w/Field.kt", """\
+class Field(private val vault: Vault) {
+    private var cache: String? = null
+    fun a(pin: String) { this.cache = pin }
+    fun b() { Log.w("t", cache) }
+}
+"""), [("log-leak", 4)])
+
+    def test_swift(self):
+        self.assertEqual(self.flow("ios/Runner/Flow.swift", """\
+func a(pin: String, deviceSecret: Data) throws {
+    let t = deviceSecret
+    UserDefaults.standard.set(t, forKey: "k")
+    let u = pin
+    NSLog("%@", u)
+    try t.write(to: url)
+    UIPasteboard.general.string = u
+    let q = pin.isEmpty
+    NSLog("%d", q)
+}
+func b(field: UITextField, vault: Vault) throws {
+    let v = field.text ?? ""
+    os_log("%@", v)
+    _ = try vault.unlock(pin: Data(v.utf8))
+    let w = field.placeholder ?? ""
+    os_log("%@", w)
+}
+"""), [("log-leak", 5), ("log-leak", 13), ("storage-key", 3), ("storage-key", 6)])
+
+    def test_secure_storage_is_where_a_device_secret_belongs(self):
+        self.assertEqual(self.flow("lib/s.dart", """\
+Future<void> a(Uint8List deviceSecret, FlutterSecureStorage store) async {
+  final d = base64Encode(deviceSecret);
+  await store.write(key: 'c7', value: d);
+}
+"""), [])
+
+    def test_long_input_scans_fast(self):
+        code = "void a() {\n" + "val x = y = " * 4000 + "\n" + " " * 100000 + "\nunlock(" + "(" * 5000 + "\n" * 30000 + "}\n"
+        start = time.monotonic()
+        self.flow("android/app/src/main/kotlin/w/Long.kt", code)
+        self.flow("lib/long.dart", "final t = " + "a.trim() " * 5000 + "\n" + "x = " * 20000 + ";\n")
+        self.assertLess(time.monotonic() - start, 10)
 
 
 class Cli(unittest.TestCase):

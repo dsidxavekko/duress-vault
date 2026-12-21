@@ -67,7 +67,8 @@ RULES = {
     "log-leak": (
         "error",
         "Profile information in logs, crash reports or analytics",
-        "Never log the profile kind, the unlock outcome or the number of profiles.",
+        "Never log the profile kind, the unlock outcome or the number of profiles, nor a variable that holds the PIN "
+        "or the device secret.",
         "§2",
     ),
     "clipboard-seed": (
@@ -163,13 +164,6 @@ RULES = {
 MIN_UNLOCK_MS = 750
 KDF_DEFAULT_M = 64 * 1024
 KDF_DEFAULT_T = 3
-
-
-def _int_literal(value: str | None) -> int | None:
-    """An integer literal as Dart, Kotlin (`750u`, `750UL`), Swift or Python write it; None for anything else, which
-    the scan cannot evaluate."""
-    m = re.fullmatch(r"(\d[\d_]*)(?:[uU]?[lL]?)", value or "")
-    return int(m.group(1).replace("_", "")) if m else None
 
 
 CODE_EXT = {
@@ -300,6 +294,9 @@ def _skip_group(text: str, i: int, open_c: str, close_c: str, end: int | None = 
 # How far past its `(` a call's arguments are followed. A widget tree can be one long call; this bounds the work on
 # unbalanced input.
 CALL_SCAN_LIMIT = 20000
+# Data-flow work allowed per file (names followed for file names and log messages): one unit per name, and one more
+# per 1000 characters scanned to find where a name comes from. Keeps a file with thousands of calls linear.
+FLOW_FILE_WORK = 40000
 
 
 class Source:
@@ -307,6 +304,7 @@ class Source:
         self.path, self.rel, self.text, self.lang = path, rel, text, lang
         self.lines = text.split("\n")
         self.line_starts = [0]
+        self._flow_left = FLOW_FILE_WORK
         for m in re.finditer("\n", text):
             self.line_starts.append(m.end())
         self.code, self.skel = self._lex()
@@ -414,6 +412,7 @@ class Scanner:
         self.pubspecs: list[str] = []
         self.xcodeprojs: list[str] = []
         self.files_scanned = 0
+        self._flow_cache: dict = {}
 
     # ---- discovery
     def rel(self, path: str) -> str:
@@ -510,6 +509,123 @@ class Scanner:
         m = re.search(r"(?<![\w.])" + name + r"\s*[:=]\s*([^,\n)]+)", args)
         return m.group(1).strip() if m else None
 
+    INT_TOKEN = re.compile(r"\s*(?:(0[xX][0-9a-fA-F_]+|\d[\d_]*)[uUlL]*|([A-Za-z_]\w*)|(<<|[-+*().]))")
+    # Integer types written as a cast (`UInt32(750)`) and conversions written as a call (`750.toUInt()`).
+    INT_TYPES = {"Int", "UInt", "Int8", "UInt8", "Int16", "UInt16", "Int32", "UInt32", "Int64", "UInt64", "Long",
+                 "ULong", "Short", "UShort", "Byte", "UByte"}
+    INT_CONVERT = {"toInt", "toUInt", "toLong", "toULong", "toShort", "toUShort", "toByte", "toUByte"}
+
+    def _int_arg(self, src: Source, a: int, b: int, *names: str) -> int | None:
+        """The integer value of the first of the named arguments that is present, or None if it is absent or the scan
+        cannot evaluate it (a value measured at run time is the app's call, so it is not reported)."""
+        for name in names:
+            if value := self._arg_value(src, a, b, name):
+                return self._eval_int(src, value, 0, frozenset())
+        return None
+
+    def _eval_int(self, src: Source, expr: str, depth: int, seen: frozenset) -> int | None:
+        """The value of an integer expression: literals (`64_000`, `750L`, `0x2EE`), `+ - *`, a lone `<<`,
+        parentheses, casts and named constants defined in this file or once in another file of the language family.
+        Scanned token by token (no backtracking), so a long input stays linear; anything else gives None."""
+        tokens, pos = [], 0
+        while pos < len(expr):
+            m = self.INT_TOKEN.match(expr, pos)
+            if not m:
+                if expr[pos:].strip():
+                    return None
+                break
+            pos = m.end()
+            if m.group(1):
+                tokens.append((m.group(1).replace("_", ""), "n"))
+            else:
+                tokens.append((m.group(2) or m.group(3), "i" if m.group(2) else "o"))
+            if len(tokens) > 200:
+                return None
+        def level(i: int, nest: int) -> tuple[int, int] | None:
+            """One parenthesis level: operands and operators, evaluated with `*` before `+` and `-`."""
+            vals: list[int] = []
+            ops: list[str] = []
+            while True:
+                got = operand(i, nest)
+                if got is None:
+                    return None
+                vals.append(got[0])
+                i = got[1]
+                if i < len(tokens) and tokens[i][1] == "o" and tokens[i][0] in ("+", "-", "*", "<<"):
+                    ops.append(tokens[i][0])
+                    i += 1
+                else:
+                    break
+            # Languages disagree on how tightly `<<` binds, so it is only judged on its own.
+            if "<<" in ops and (len(ops) > 1 or vals[0] < 0 or not 0 <= vals[1] < 64):
+                return None
+            if ops == ["<<"]:
+                return vals[0] << vals[1], i
+            k = 0
+            while k < len(ops):  # `*` first, left to right
+                if ops[k] == "*":
+                    vals[k:k + 2] = [vals[k] * vals[k + 1]]
+                    del ops[k]
+                else:
+                    k += 1
+            total = vals[0]
+            for op, v in zip(ops, vals[1:]):
+                total = total + v if op == "+" else total - v
+            return total, i
+
+        def postfix(value: int, i: int) -> tuple[int, int] | None:
+            while i < len(tokens) and tokens[i] == (".", "o"):
+                if not (i + 1 < len(tokens) and tokens[i + 1][1] == "i" and tokens[i + 1][0] in self.INT_CONVERT
+                        and tokens[i + 2:i + 4] == [("(", "o"), (")", "o")]):
+                    return None
+                i += 4
+            return value, i
+
+        def operand(i: int, nest: int) -> tuple[int, int] | None:
+            if i >= len(tokens) or nest > 12:
+                return None
+            tok, kind = tokens[i]
+            if kind == "n":
+                if len(tok) > 18:
+                    return None
+                return postfix(int(tok, 16 if tok[:2] in ("0x", "0X") else 10), i + 1)
+            if tok == "(" and kind == "o":
+                inner = level(i + 1, nest + 1)
+                if inner is None or inner[1] >= len(tokens) or tokens[inner[1]] != (")", "o"):
+                    return None
+                return postfix(inner[0], inner[1] + 1)
+            if kind != "i":
+                return None
+            if tok in self.INT_TYPES and i + 1 < len(tokens) and tokens[i + 1] == ("(", "o"):
+                inner = level(i + 2, nest + 1)
+                if inner is None or inner[1] >= len(tokens) or tokens[inner[1]] != (")", "o"):
+                    return None
+                return postfix(inner[0], inner[1] + 1)
+            # A name or a qualified name (`Defaults.minMs`): the last word is the constant.
+            while i + 2 < len(tokens) and tokens[i + 1] == (".", "o") and tokens[i + 2][1] == "i" and not (
+                    i + 3 < len(tokens) and tokens[i + 3] == ("(", "o")):
+                i += 2
+            if i + 1 < len(tokens) and tokens[i + 1] == ("(", "o"):
+                return None
+            value = self._const_int(src, tokens[i][0], depth, seen)
+            return None if value is None else postfix(value, i + 1)
+
+        got = level(0, 0)
+        return got[0] if got is not None and got[1] == len(tokens) else None
+
+    def _const_int(self, src: Source, name: str, depth: int, seen: frozenset) -> int | None:
+        """The value of the constant `name`: defined in this file, else defined once in another file of the same
+        language family. Several definitions of it, or one that is not an integer expression, give None."""
+        if depth >= 4 or name in seen:
+            return None
+        value = self._definition(src, name)
+        if value is not None:
+            return self._eval_int(src, value, depth + 1, seen | {name})
+        found = self._elsewhere(src, name)
+        if found is None or found == "many":
+            return None
+        return self._eval_int(found[0], found[1], depth + 1, seen | {name})
+
     def _arg_value(self, src: Source, a: int, b: int, name: str) -> str:
         """The whole expression of the named argument `name` inside the call arguments src.code[a:b]."""
         m = re.search(r"(?<![\w.])`?" + name + r"`?\s*[:=]\s*", src.skel[a:b])
@@ -601,12 +717,27 @@ class Scanner:
                                 + self._ident_note(sev), severity=sev)
                 elif PROFILE_INTERP.search(args):
                     self.add_at("per-profile-name", src, start, f"{full}(…) uses a settings key built from a profile")
+                elif not (name in self.SECURE_STORAGE_CALLS and not self.STORAGE_CALLS.match(name)
+                          and "forKey" not in args) and (hit := self._secret_hit(src, a, b)):
+                    # Secure storage is where a device secret belongs; preferences and defaults are not.
+                    self.add_at("storage-key", src, start, f"{full}(…) stores '{hit[0]}', which holds {hit[1]}",
+                                severity=hit[2])
                 continue
+            if name in self.FLOW_WRITES or (name == "write" and src.lang == "swift"
+                                            and re.match(r"\s*(?:to|toFile)\s*:", args)):
+                names = [n for n in re.findall(r"[A-Za-z_]\w*", qual) if n not in ("self", "this")][:1] \
+                    if name == "write" else None
+                if hit := self._secret_hit(src, a, b, names=names):
+                    self.add_at("storage-key", src, start, f"{full}(…) writes '{hit[0]}', which holds {hit[1]}, to a "
+                                "plain file", severity=hit[2])
             if name in self.FILE_CALLS or (name == "URL" and "fileURLWithPath" in args):
                 if name in ("join", "resolve", "Path") and not re.search(r"['\"`]", args):
                     continue
                 w, sev = self._revealing_name(src, a, b)
-                if w:
+                flow = None if (w and not sev) or PROFILE_INTERP.search(args) else self._flow_hit(src, a, b, "file")
+                if flow:
+                    self._add_flow(src, start, full, flow)
+                elif w:
                     self.add_at("file-name", src, start, f"{full}(…) uses a file name that names a profile ('{w}')"
                                 + self._ident_note(sev), severity=sev)
                 elif PROFILE_INTERP.search(args):
@@ -630,6 +761,11 @@ class Scanner:
                 w = revealing(args)
                 if w:
                     self.add_at("log-leak", src, start, f"{full}(…) logs something that names a profile ('{w}')")
+                elif hit := self._secret_hit(src, a, b):
+                    self.add_at("log-leak", src, start, f"{full}(…) logs '{hit[0]}', which holds {hit[1]}",
+                                severity=hit[2])
+                elif flow := self._flow_hit(src, a, b, "log"):
+                    self._add_flow(src, start, full, flow)
                 continue
             if name in ("setData", "setPrimaryClip", "newPlainText", "setString", "setText", "setClipboard") and (
                 "Clipboard" in qual or "clipboard" in qual.lower() or name in ("setPrimaryClip", "newPlainText")
@@ -637,6 +773,8 @@ class Scanner:
                 w = self._clipboard_secret(src, args)
                 if w:
                     self.add_at("clipboard-seed", src, start, f"{full}(…) copies a {w} to the clipboard")
+                elif hit := self._secret_hit(src, a, b, clipboard=True):
+                    self.add_at("clipboard-seed", src, start, f"{full}(…) copies '{hit[0]}', which holds {hit[1]}")
                 continue
             if name == "VaultConfig":
                 ds = self._named(args, "deviceSecret") or self._named(args, "device_secret")
@@ -653,7 +791,7 @@ class Scanner:
                 if allow in ("true", "True"):
                     self.add_at("device-secret", src, start,
                                 "VaultConfig(…) allows decoys and panic PINs without a device secret")
-                ms = _int_literal(self._named(args, "minUnlockMs") or self._named(args, "min_unlock_ms"))
+                ms = self._int_arg(src, a, b, "minUnlockMs", "min_unlock_ms")
                 if ms is not None and ms < MIN_UNLOCK_MS:
                     self.add_at("unlock-padding", src, start,
                                 "VaultConfig(…) turns the minimum unlock time off (minUnlockMs 0)" if ms == 0 else
@@ -669,8 +807,8 @@ class Scanner:
                                 severity="warning")
                 continue
             if name == "KdfConfig":
-                m = _int_literal(self._named(args, "mCostKib") or self._named(args, "m_cost_kib"))
-                t = _int_literal(self._named(args, "tCost") or self._named(args, "t_cost"))
+                m = self._int_arg(src, a, b, "mCostKib", "m_cost_kib")
+                t = self._int_arg(src, a, b, "tCost", "t_cost")
                 weak = []
                 if m is not None and m < KDF_DEFAULT_M:
                     weak.append(f"mCostKib {m} < {KDF_DEFAULT_M}")
@@ -723,6 +861,289 @@ class Scanner:
     def _ident_note(severity: str | None) -> str:
         return "; only an identifier says so: check the value it holds" if severity == "warning" else ""
 
+    # ---- data flow for file names and log messages: helpers, parameters and fields
+    FLOW_HOPS = 3         # steps followed from the call: a helper's value, a field's assignment, a call site
+    FLOW_PARAM_HOPS = 2   # of those, how many may go from a parameter to the argument at a call site
+    FLOW_VISITS = 60      # names looked at for one call
+    FLOW_SITES = 30       # call sites kept per function name
+    FLOW_DECLS = 4000     # calls per file inspected for declarations
+    STRING_LIT = re.compile(r"""(['"`])((?:(?!\1)[^\\\n]|\\.)*)\1""")
+    INTERP = re.compile(r"\$\{?\s*([A-Za-z_]\w*)|\\\(\s*([A-Za-z_]\w*)")
+    # Names that are never a helper or field: keywords, the file and log calls themselves, common members.
+    FLOW_SKIP = {
+        "if", "else", "for", "while", "when", "switch", "return", "await", "async", "new", "this", "self", "super",
+        "null", "nil", "true", "false", "try", "let", "val", "var", "final", "const", "String", "int", "in", "is",
+        "as", "it", "dir", "path", "join", "File", "Directory", "Path", "Uri", "URL", "toString", "toLowerCase",
+        "toUpperCase", "trim", "format", "replace", "plus", "joinToString", "toList",
+    }
+    DECL_MODS = {"static", "final", "public", "private", "protected", "abstract", "override", "async", "const",
+                 "external", "factory", "synchronized", "native", "default", "late", "sealed", "open", "internal"}
+    DECL_NOT_TYPE = {"return", "await", "new", "throw", "else", "case", "in", "is", "as", "yield", "do"}
+    CONTROL = {"if", "for", "while", "switch", "catch", "when", "synchronized", "guard", "return", "super", "this"}
+    # What follows a declaration's `)`: return type, `throws`, `async`, then the body or the initialiser list.
+    DECL_BODY = re.compile(r"\)[\w\s<>?.:\[\],\-*]*(\{|=>|=(?![=>])|;)")
+    TYPE_HEAD = re.compile(r"\b(?:class|struct|actor|enum|object|extension)\s+(\w+)")
+    FIELD_DECL = r"(?m)^[ \t]*(?:[\w@<>?,.\[\]]+[ \t]+){1,4}%s\b[ \t]*(?::[^=\n;]*)?(?:=(?![=>])|;|$)"
+
+    @staticmethod
+    def _split_params(text: str) -> list[str]:
+        out, depth, cur = [], 0, []
+        for c in text:
+            if c in "(<":
+                depth += 1
+            elif c in ")>" and depth:
+                depth -= 1
+            if c == "," and depth == 0:
+                out.append("".join(cur))
+                cur = []
+            else:
+                cur.append(c)
+        if "".join(cur).strip():
+            out.append("".join(cur))
+        return out
+
+    def _param(self, lang: str, text: str) -> tuple[str, str] | None:
+        """(label, name) of one declared parameter, or None."""
+        head = re.split(r"=(?![=>])", re.sub(r"@\w+", " ", text))[0].replace("this.", " ").replace("super.", " ")
+        words = (head.split(":", 1)[0] if lang in ("kt", "swift") and ":" in head else head).split()
+        words = [w for w in words if w not in ("required", "final", "val", "var", "vararg", "inout", "const", "late")]
+        if not words:
+            return None
+        return (words[0] if lang == "swift" else words[-1], words[-1])
+
+    def _decls(self, src: Source) -> list[dict]:
+        """Functions and constructors of a file: name, kind ("fn" or "ctor"), parameters and body span."""
+        if hasattr(src, "_decl_cache"):
+            return src._decl_cache
+        out: list[dict] = []
+        for i, (name, qual, start, a, b) in enumerate(src.calls()):
+            if i >= self.FLOW_DECLS:
+                break
+            if name in self.CONTROL:
+                continue
+            prefix = src.skel[max(src.skel.rfind("\n", 0, start) + 1, start - 160):start].replace(", ", ",")
+            tokens = [t for t in prefix.split() if t not in self.DECL_MODS and not t.startswith("@")]
+            kind = None
+            if re.search(r"\b(?:fun|func)\s+(?:<[^>]*>\s*)?(?:\w+(?:<[^>]*>)?\??\.)?$", prefix):
+                kind = "fn"
+            elif src.lang == "kt" and prefix.split()[-1:] == ["class"]:
+                kind = "ctor"
+            elif src.lang == "swift" and name == "init":
+                kind = "ctor"
+            elif src.lang in ("dart", "java") and not qual and len(tokens) <= 1 and not (
+                    tokens and tokens[0] in self.DECL_NOT_TYPE):
+                kind = "fn" if tokens else ("ctor" if name[:1].isupper() else None)
+            if kind is None:
+                continue
+            raw = self._split_params(re.sub(r"[{}\[\]]", " ", src.skel[a:b]))
+            m = self.DECL_BODY.match(src.skel, b, b + 300)
+            term = m.group(1) if m else ""
+            if kind == "fn" and term not in ("{", "=>", "="):
+                continue
+            if kind == "ctor" and src.lang != "kt" and (
+                    term not in ("{", "=", "=>") and not (term == ";" and any("this." in p for p in raw))):
+                continue
+            body = None
+            if m and term == "{":
+                body = (m.start(1), _skip_group(src.skel, m.start(1), "{", "}"))
+            elif m and term in ("=>", "="):
+                body = (m.start(1), self._expr_end(src, m.start(1) + len(term)))
+            params = [p for p in (self._param(src.lang, t) for t in raw) if p]
+            out.append({"name": name, "kind": kind, "params": params, "body": body, "start": start, "close": b})
+        src._decl_cache = out
+        return out
+
+    def _type_body(self, src: Source, pos: int) -> tuple[int, int, str] | None:
+        """(open, end, name) of the innermost class-like body around pos."""
+        if not hasattr(src, "_type_cache"):
+            bodies: list[tuple[int, int, str]] = []
+            stack: list[tuple[int, str | None]] = []
+            begin = 0
+            for i, c in enumerate(src.skel):  # one pass; the type words sit in the text since the last boundary
+                if c == "{":
+                    tm = None
+                    for tm in self.TYPE_HEAD.finditer(src.skel, begin, i):
+                        pass
+                    stack.append((i, tm.group(1) if tm else None))
+                    begin = i + 1
+                elif c == "}":
+                    if stack:
+                        open_i, name = stack.pop()
+                        if name:
+                            bodies.append((open_i, i + 1, name))
+                    begin = i + 1
+                elif c == ";":
+                    begin = i + 1
+            src._type_cache = bodies
+        inside = [t for t in src._type_cache if t[0] <= pos < t[1]]
+        return max(inside, key=lambda t: t[0]) if inside else None
+
+    def _func_at(self, src: Source, pos: int) -> dict | None:
+        """The innermost function or constructor whose body holds pos (the 64 bodies before it are looked at)."""
+        if not hasattr(src, "_body_cache"):
+            src._body_cache = sorted((d["body"][0], d["body"][1], i) for i, d in enumerate(self._decls(src))
+                                     if d["body"])
+        bodies = src._body_cache
+        k = bisect.bisect_right(bodies, (pos, len(src.skel) + 1, 0))
+        for start, end, i in reversed(bodies[max(0, k - 64):k]):
+            if start <= pos < end:
+                return self._decls(src)[i]
+        return None
+
+    def _ctor_scope(self, src: Source, d: dict) -> tuple[int, int, str] | None:
+        """(start, end, class name) of the class a constructor belongs to."""
+        if src.lang == "kt":
+            m = re.match(r"\)[^{};]*\{", src.skel[d["close"]:d["close"] + 400])
+            end = _skip_group(src.skel, d["close"] + m.end() - 1, "{", "}") if m else d["close"]
+            return d["close"], end, d["name"]
+        body = self._type_body(src, d["start"])
+        return (body[0], body[1], body[2] if d["name"] == "init" else d["name"]) if body else None
+
+    def _sites(self, name: str, lang: str) -> list[tuple[Source, list[tuple[int, int]]]]:
+        """Argument spans of the calls of `name` in files of the same language family (declarations excluded)."""
+        if not hasattr(self, "_site_index"):
+            index: dict[str, list] = {}
+            for s in self.sources:
+                skip = {d["start"] for d in self._decls(s)}
+                for n, _q, start, a, b in s.calls():
+                    if start not in skip and len(index.setdefault(n, [])) < self.FLOW_SITES:
+                        index[n].append((s, a, b))
+            self._site_index = index
+        family = self.FAMILIES.get(lang)
+        return [(s, self._args(s.skel, a, b)) for s, a, b in self._site_index.get(name, [])
+                if self.FAMILIES.get(s.lang) == family]
+
+    def _site_values(self, src: Source, d: dict, param: str, site_name: str) -> list[tuple[Source, str, int]]:
+        """The expressions passed for `param` of declaration d at calls of `site_name`."""
+        names = [p[1] for p in d["params"]]
+        label, index = d["params"][names.index(param)][0], names.index(param)
+        out = []
+        for s, spans in self._sites(site_name, src.lang):
+            for k, (x, y) in enumerate(spans):
+                text = s.skel[x:y]
+                lab = re.match(r"\s*([A-Za-z_]\w*)\s*[:=](?![=:])\s*", text)
+                if lab and lab.group(1) in (label, param):
+                    out.append((s, s.code[x + lab.end():y].strip(), x + lab.end()))
+                elif not lab and k == index:
+                    out.append((s, s.code[x:y].strip(), x))
+        return out
+
+    def _flow_local(self, src: Source, name: str, body: tuple[int, int, str] | None) -> list:
+        """What the name stands for in this file: its variable or function, or the assignments to a field of the
+        class `body`."""
+        out: list[tuple[Source, str, int, int]] = []
+        n = re.escape(name)
+        declared = len(re.findall(self.VAR_DEF + n + r"\b(?!\s*\()", src.skel)) + sum(
+            1 for d in self._decls(src) if d["kind"] == "fn" and d["name"] == name)
+        if declared <= 1 and (value := self._definition(src, name)) and value.strip():
+            out.append((src, value, max(src.code.find(value), 0), 0))
+        # A field is declared directly in the class body around the use; its assignments are in that body too.
+        lo, hi = (body[0], body[1]) if body else (0, len(src.skel))
+        if any(lo <= m.start() < hi and self._type_scope(src, m.start())
+               for m in re.finditer(self.FIELD_DECL % n, src.skel)):
+            for m in re.finditer(rf"(?:\b(?:this|self)\s*\.\s*|(?<![\w.])){n}\s*(?:\?\?)?=(?![=>])\s*", src.skel):
+                text = src.code[m.end():self._expr_end(src, m.end())]
+                if lo <= m.start() < hi and text.strip() and all(text != o[1] for o in out) and len(out) < 8:
+                    out.append((src, text, m.end(), 0))
+        return out
+
+    def _flow_resolve(self, src: Source, name: str, pos: int, phops: int) -> list[tuple[Source, str, int, int]]:
+        """Where the value of `name` at pos comes from: (file, expression, position, 1 if through a call site)."""
+        fn = self._func_at(src, pos)
+        if fn and name in [p[1] for p in fn["params"]]:
+            if phops >= self.FLOW_PARAM_HOPS:
+                return []
+            site = fn["name"] if fn["kind"] == "fn" else (self._ctor_scope(src, fn) or (0, 0, fn["name"]))[2]
+            return [(s, t, p, 1) for s, t, p in self._site_values(src, fn, name, site)]
+        body = self._type_body(src, pos)
+        key = (id(src), name, body[0] if body else -1)
+        if key not in self._flow_cache:
+            src._flow_left -= len(src.skel) // 1000
+            self._flow_cache[key] = self._flow_local(src, name, body) if src._flow_left > 0 else []
+        out = list(self._flow_cache[key])
+        for d in self._decls(src):
+            if d["kind"] == "ctor" and name in [p[1] for p in d["params"]]:
+                scope = self._ctor_scope(src, d)
+                if scope and scope[0] <= pos < scope[1]:
+                    out += [(s, t, p, 1) for s, t, p in self._site_values(src, d, name, scope[2])]
+        return out
+
+    @classmethod
+    def _flow_names(cls, text: str) -> list[str]:
+        """Names a value uses, including those interpolated into its strings."""
+        text = cls.STRING_LIT.sub(lambda m: " " + " ".join(a or b for a, b in cls.INTERP.findall(m.group(2))) + " ",
+                                  text)
+        names = []
+        for m in re.finditer(r"[A-Za-z_]\w*", text):
+            end = m.end()
+            if m.group(0) in cls.FLOW_SKIP:
+                continue
+            call = re.compile(r"\s*\(").match(text, end)
+            if call:
+                end = _skip_group(text, call.end() - 1, "(", ")")
+            # A name used as a receiver (`helper().name(x)`) is not the value: the member's result is.
+            if re.compile(r"\s*[?!]?\.\s*[A-Za-z_]").match(text, end):
+                continue
+            names.append(m.group(0))
+        return list(dict.fromkeys(names))[:12]
+
+    DIAGNOSTIC = re.compile(r"\b(?:checkNotNull|requireNotNull|require|check|error|precondition|preconditionFailure|"
+                            r"fatalError|assert|assertionFailure|throw\s+\w+|StateError|ArgumentError|AssertionError|"
+                            r"IllegalStateException|IllegalArgumentException)\s*\(")
+
+    @classmethod
+    def _without_diagnostics(cls, text: str) -> str:
+        """The expression without the message arguments of checks that fail (`checkNotNull(x) { "closed" }`): that
+        text is a diagnostic, not what the expression returns."""
+        out, pos = [], 0
+        for m in cls.DIAGNOSTIC.finditer(text):
+            if m.start() < pos:
+                continue
+            end = _skip_group(text, m.end() - 1, "(", ")")
+            tail = re.match(r"\s*\{", text[end:end + 8])
+            if tail:
+                end = _skip_group(text, end + tail.end() - 1, "{", "}")
+            out.append(text[pos:m.start()])
+            pos = end
+        return "".join(out) + text[pos:]
+
+    def _flow_hit(self, src: Source, a: int, b: int, kind: str) -> tuple[str, str | None, str] | None:
+        """A profile-revealing value that a name in src.code[a:b] stands for through helpers, fields or parameters
+        (`kind` is "file" or "log"): (rule, word, name used at the call), or None."""
+        queue = [(src, n, a, 0, 0, n) for n in self._flow_names(src.code[a:b])]
+        seen: set[tuple[int, str, int]] = set()
+        i = 0
+        while i < len(queue) and i < self.FLOW_VISITS and src._flow_left > 0:
+            s, name, pos, hops, phops, via = queue[i]
+            i += 1
+            src._flow_left -= 1
+            if (id(s), name, pos) in seen:
+                continue
+            seen.add((id(s), name, pos))
+            for s2, text, pos2, ph in self._flow_resolve(s, name, pos, phops):
+                text = self._without_diagnostics(text)
+                literal = " ".join(m.group(2) for m in self.STRING_LIT.finditer(text))
+                if kind == "log":
+                    w = revealing(text)
+                    rule = "log-leak"
+                else:
+                    w = revealing(literal)
+                    rule = "file-name"
+                    if not w and PROFILE_INTERP.search(text):
+                        rule = "per-profile-name"
+                if w or rule == "per-profile-name":
+                    return rule, w, via
+                if hops + 1 < self.FLOW_HOPS:
+                    queue += [(s2, n, pos2, hops + 1, phops + ph, via) for n in self._flow_names(text)]
+        return None
+
+    def _add_flow(self, src: Source, start: int, full: str, flow: tuple[str, str | None, str]) -> None:
+        rule, w, via = flow
+        what = {"file-name": "uses a file name that names a profile", "log-leak": "logs something that names a profile",
+                "per-profile-name": "builds a file name from a profile"}[rule]
+        word = f" ('{w}')" if w else ""
+        self.add_at(rule, src, start, f"{full}(…) {what}{word}, reached through `{via}`")
+
     def _tainted(self, src: Source) -> dict[str, str]:
         """Local names assigned from something seed-like in this file (one step of data flow)."""
         if not hasattr(src, "_taint"):
@@ -735,6 +1156,165 @@ class Scanner:
                         taint.setdefault(m.group(1), w)
             src._taint = taint
         return src._taint
+
+    # ---- secrets followed through assignments (one function deep, inside one file)
+    FLOW_LANGS = ("dart", "kt", "swift")
+    FLOW_PIN_CALLS = re.compile(r"\b(?:unlock|openAdmin|open_admin)\s*\(")
+    FLOW_DECL = re.compile(r"\b(?:final|var|val|let|const|late)\b([^=;\n(){}]{0,200})=(?![=>])[ \t]*(?:\n[ \t]*)?([^;\n]+)")
+    FLOW_ASSIGN = re.compile(r"(?:^|[;{}\n])[ \t]*((?:(?:this|self)[ \t]*\.[ \t]*)?)([A-Za-z_]\w*)[ \t]*=(?![=>])[ \t]*"
+                             r"([^;\n]+)")
+    # Conversions that keep the value: `pin.trim()`, `utf8.encode(pin)`, `Data(pin.utf8)`. Any other call hides it.
+    FLOW_PASS = {"toString", "trim", "toByteArray", "toCharArray", "encode", "utf8", "Data", "String", "Uint8List",
+                 "fromList", "encodeToByteArray", "copyOf", "base64Encode"}
+    # `pinLength`, `pinFocusNode`: names with a PIN word that are not the PIN.
+    FLOW_NOT_PIN = {"count", "length", "len", "size", "number", "num", "total", "max", "min", "hint", "label", "title",
+                    "style", "theme", "error", "errors", "attempts", "digits", "focus", "node", "key", "form", "field",
+                    "dots", "keyboard", "policy", "is", "has", "enabled", "valid", "required", "changed", "mode"}
+    FLOW_DERIVED = re.compile(r"==|!=|<=|>=|&&|\|\||\.\s*(?:length|size|count|isEmpty|isNotEmpty|isBlank|hashCode)\b")
+    FLOW_INTERP = re.compile(r"\$\{([^}\n]*)\}|\$([A-Za-z_]\w*)|\\\(([^)\n]*)\)")
+    FLOW_WRITES = {"writeAsString", "writeAsBytes", "writeText", "writeBytes", "appendText", "appendBytes"}
+
+    @staticmethod
+    def _secret_kind(ident: str) -> tuple[str, str | None] | None:
+        """What a name says it holds: (description, severity), or None for a neutral name. Profile words are
+        a warning like other rules that only have an identifier to go on."""
+        ws = words(ident)
+        if "device" in ws and "secret" in ws:
+            return "the device secret", None
+        if {"pin", "pins", "passcode"} & set(ws) and not set(ws) & Scanner.FLOW_NOT_PIN:
+            return "the PIN", None
+        if w := seed_like(ident):
+            return f"a secret ('{w}')", None
+        if w := revealing(ident):
+            return f"profile data ('{w}')", "warning"
+        return None
+
+    FLOW_PROPERTY = re.compile(r"\s*[?!]?\s*\.\s*(?:length|size|count|isEmpty|isNotEmpty|isBlank|hashCode)\b")
+
+    def _flow_idents(self, src: Source, a: int, b: int, passing: bool, sink: bool = False) -> list[str]:
+        """Names used in src[a:b], with those in string interpolations. `passing`: only names whose value can still
+        be the secret, that is outside calls except the conversions in FLOW_PASS."""
+        out: list[str] = []
+        stack: list[bool] = []
+        prev = ""
+        for m in re.finditer(r"[A-Za-z_]\w*|[(\[{)\]}]", src.skel[a:b]):
+            t = m.group(0)
+            if t in "([{":
+                stack.append(t == "(" and prev in self.FLOW_PASS)
+            elif t in ")]}":
+                if stack:
+                    stack.pop()
+            elif not passing or all(stack):
+                # A sink sees the value itself: not its length, not a call to a function named after it.
+                rest = src.skel[a + m.end():a + m.end() + 40]
+                if not (sink and (self.FLOW_PROPERTY.match(rest) or rest.lstrip().startswith("("))):
+                    out.append(t)
+            prev = t
+        if sink and re.search(r"==|!=|<=|>=", src.skel[a:b]):
+            return []  # a comparison is a boolean
+        for m in self.FLOW_INTERP.finditer(src.code[a:b]):
+            inner = " ".join(g or "" for g in m.groups())
+            out += [n.group(0) for n in re.finditer(r"[A-Za-z_]\w*", inner)
+                    if not (sink and self.FLOW_PROPERTY.match(inner[n.end():]))]
+        return out
+
+    def _flow(self, src: Source) -> dict[str, list[list]]:
+        """Neutrally named variables and fields that hold a secret: name -> [start, end of scope, kind, rhs span, own
+        name is neutral] per definition. A value comes from a secret by name (`val x = pin`) or goes to one (`x` is
+        passed to `unlock`); a second step follows `val y = x`. The scope of a local ends with its block."""
+        if hasattr(src, "_flow"):
+            return src._flow
+        defs: dict[str, list[list]] = {}
+        src._flow = defs
+        if src.lang not in self.FLOW_LANGS:
+            return defs
+        found = []
+        for m in self.FLOW_DECL.finditer(src.skel):
+            names = re.findall(r"[A-Za-z_]\w*", m.group(1).split(":")[0])
+            if names:
+                found.append((m.start(1), names[-1], m.start(2), m.end(2), False))
+        for m in self.FLOW_ASSIGN.finditer(src.skel):
+            if not src.skel[m.start(3):m.end(3)].rstrip().endswith(","):  # `name = value,` is a named argument
+                wide = bool(m.group(1)) or m.group(2).startswith("_")
+                found.append((m.start(2), m.group(2), m.start(3), m.end(3), wide))
+        found.sort()
+        closes: dict[int, int] = {}
+        opens: list[int] = []
+        for m in re.finditer(r"[{}]", src.skel):
+            if m.group(0) == "{":
+                opens.append(m.start())
+            elif opens:
+                closes[opens.pop()] = m.start()
+        # Enclosing block of each definition in one sweep over the braces.
+        braces = sorted([(o, 1) for o in closes] + [(c, -1) for c in closes.values()])
+        stack: list[int] = []
+        k = 0
+        for pos, name, a, b, wide in found:
+            while k < len(braces) and braces[k][0] < pos:
+                if braces[k][1] == 1:
+                    stack.append(braces[k][0])
+                elif stack:
+                    stack.pop()
+                k += 1
+            end = len(src.skel) if wide or not stack else closes[stack[-1]]
+            rhs_ok = not self.FLOW_DERIVED.search(src.skel[a:b])
+            defs.setdefault(name, []).append([0 if wide else pos, end, None, (a, b) if rhs_ok else None,
+                                              self._secret_kind(name) is None, pos])
+        # The PIN passed to unlock or openAdmin.
+        pin_uses = []
+        for m in self.FLOW_PIN_CALLS.finditer(src.skel):
+            close = _skip_group(src.skel, m.end() - 1, "(", ")", m.end() + CALL_SCAN_LIMIT)
+            spans = self._args(src.skel, m.end(), close - 1)
+            labelled = [s for s in spans if re.match(r"\s*pin\s*[:=]", src.skel[s[0]:s[1]])]
+            for a, b in (labelled or spans[:1]):
+                pin_uses.append((m.start(), a, b))
+        for _ in range(3):
+            changed = False
+            for name, items in defs.items():
+                for d in items:
+                    if d[2] is None and d[4] and d[3]:
+                        for n in self._flow_idents(src, *d[3], passing=True):
+                            kind = self._secret_kind(n) or self._flow_kind(defs, n, d[5])
+                            if kind:
+                                d[2], changed = kind, True
+                                break
+            for pos, a, b in pin_uses:
+                for n in self._flow_idents(src, a, b, passing=False):
+                    d = self._flow_def(defs, n, pos)
+                    while d is not None and d[4] and d[2] is None:
+                        d[2], changed = ("the PIN", None), True
+                        # `val v = controller.text` is the PIN, and so is what it was copied from.
+                        nxt = [x for x in self._flow_idents(src, *d[3], passing=True)] if d[3] else []
+                        d = next((e for e in (self._flow_def(defs, x, d[5]) for x in nxt) if e is not None), None)
+            if not changed:
+                break
+        return defs
+
+    @staticmethod
+    def _flow_def(defs: dict[str, list[list]], name: str, pos: int) -> list | None:
+        """The definition of `name` in scope at pos: the nearest one that starts before pos and has not ended."""
+        for d in reversed(defs.get(name, ())):
+            if d[0] < pos <= d[1] and d[5] != pos:
+                return d
+        return None
+
+    def _flow_kind(self, defs: dict[str, list[list]], name: str, pos: int):
+        d = self._flow_def(defs, name, pos)
+        return d[2] if d else None
+
+    def _secret_hit(self, src: Source, a: int, b: int, names: list[str] | None = None, clipboard: bool = False):
+        """(name, what it holds, severity) for the first secret variable among the names in src[a:b], or None."""
+        if src.lang not in self.FLOW_LANGS:
+            return None
+        defs = self._flow(src)
+        if names is None:
+            names = self._flow_idents(src, a, b, passing=False, sink=True)
+        for n in dict.fromkeys(names):
+            d = self._flow_def(defs, n, a)
+            kind = d[2] if d is not None and d[2] and d[4] else self._secret_kind(n)  # an alias, or the secret itself
+            if kind and not (clipboard and kind[1]):
+                return n, kind[0], kind[1]
+        return None
 
     def _clipboard_secret(self, src: Source, args: str) -> str | None:
         w = seed_like(args)
@@ -1308,6 +1888,13 @@ class Scanner:
     # Names that are wallet SDK data (databases, wallet files) when they appear as a literal in a path.
     SDK_LITERAL = re.compile(r"""(['"])([\w./ -]*\.(?:db|sqlite|sqlite3|realm|isar|hive|wallet|keys))\1""")
     SDK_NAME = re.compile(r"blobName\s*\(")
+    # A declaration keyword and the words after it (type, modifiers, name), and a function without arguments.
+    NAME_DECL = re.compile(r"\b(?:val|var|let|final|const|static|get|fun|func|def)\b((?:\s+[\w<>?.]+){1,3})|"
+                           r"(?<![\w.])([A-Za-z_]\w*)\s*\(\s*\)\s*(?:=>|=|\{)")
+    NAME_WORDS = {"val", "var", "let", "final", "const", "static", "get", "fun", "func", "def", "private", "public",
+                  "internal", "override", "async", "lazy", "late", "return"}
+    # A value that is nothing but an SDK file name: a database or wallet file literal or one `blobName(...)` call.
+    NAME_VALUE = re.compile(r"[\w.?!]*blobName\s*\([^()]*\)")
     DECLARATION = re.compile(r"^\s*(?:(?:val|var|let|final|const|static|late)\s+)*(?:[\w<>?.]+\s+)?[A-Za-z_]\w*\s*"
                              r"(?::\s*[\w?<>.]+\s*)?=(?![=>])\s*")
 
@@ -1342,17 +1929,46 @@ class Scanner:
             start += 1
         return start, self._expr_end(src, start)
 
+    def _sdk_names(self) -> dict[str, list[tuple[Source, bool]]]:
+        """Names of constants, getters and functions whose whole value is an SDK file name (a literal or one
+        `blobName(...)` call): name -> [(file, declared where other files can see it)]."""
+        names: dict[str, list[tuple[Source, bool]]] = {}
+        for src in self.sources:
+            if not (self.SDK_NAME.search(src.code) or self.SDK_LITERAL.search(src.code)):
+                continue
+            words: set[str] = set()
+            for m in self.NAME_DECL.finditer(src.skel):
+                words.update(m.group(2).split() if m.group(2) else re.findall(r"[A-Za-z_]\w*", m.group(1)))
+            for name in sorted(words - self.NAME_WORDS - self.PATH_NOISE - self.MEMBER_SKIP):
+                for members in (True, False):
+                    value = self._definition(src, name, members=members)
+                    if value is not None and (self.SDK_LITERAL.fullmatch(value.strip()) or
+                                              self.NAME_VALUE.fullmatch(value.strip())):
+                        names.setdefault(name, []).append((src, members))
+                        break
+        return names
+
     def sdk_paths(self, langs: tuple[str, ...], dirs: dict) -> list[tuple[Source, int, tuple[str, ...], bool]]:
         """(file, position, path under the platform's app directory, sure) for the wallet SDK files the app opens:
         a statement that names a file with `blobName(...)` or a database/wallet file literal, and starts in a
         directory of `dirs` that the platform may back up. The vault's own path is left to `vault_paths`."""
         vaults = {path for _s, _p, path, _ok in self.vault_paths(langs, dirs) if path is not None}
         out, seen = [], set()
+        sdk_names = self._sdk_names()
         for src in self.sources:
             if src.lang not in langs:
                 continue
             hits = [m.start() for m in self.SDK_NAME.finditer(src.code)]
             hits += [m.start() for m in self.SDK_LITERAL.finditer(src.code)]
+            # A use of a name defined as an SDK file name: in its own file, or from another file of the family.
+            uses: dict[int, str] = {}
+            used = [n for n, defs in sdk_names.items() if any(
+                d is src or (shared and self.FAMILIES.get(d.lang) == self.FAMILIES.get(src.lang))
+                for d, shared in defs)]
+            if used:
+                use = re.compile(r"(?<![\w$])(?:" + "|".join(map(re.escape, used)) + r")(?!\w)")
+                uses = {m.start(): m.group(0) for m in use.finditer(src.code)}
+                hits += list(uses)
             for hit in sorted(hits):
                 a, b = self._statement(src, hit)
                 if (src.path, a) in seen:
@@ -1364,6 +1980,8 @@ class Scanner:
                 expr = self.DECLARATION.sub("", expr, count=1)
                 unsure: list[str] = []
                 base, names = self._resolve(src, expr, dirs, unsure)
+                if hit in uses and base and not names and uses[hit] in unsure:
+                    names = [f"<{uses[hit]}>"]  # a name with several definitions: a file, but which one is unsure
                 if base is False or base is None or not names:
                     continue  # nowhere the scan knows, or a directory the platform never backs up
                 path = base + tuple(names)

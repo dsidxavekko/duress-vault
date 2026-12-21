@@ -17,6 +17,18 @@ primary session; ordinary unlocks never change the format ([SPEC §10.3](docs/SP
 
 ### Added
 
+- `duress-check` follows a secret held in a neutrally named variable or field (Dart, Kotlin, Swift): the PIN, the
+  device secret or a value named as a seed or profile word, by assignment (`val x = pin`) or because the variable is
+  later passed to `unlock`, one more step inside the same function. Logging, analytics, clipboard, preferences,
+  UserDefaults and plain-file writes of such a variable, or of the PIN or device secret under its own name (bare or
+  interpolated, not `pin.length`), are reported.
+- `duress-check` resolves non-literal guardrail values: `minUnlockMs` and `KdfConfig` are now judged when written as
+  a named constant (in the same file or defined once in another file), with digit separators, `*`, `+`, `-`, `1 << n`,
+  numeric suffixes or casts; a value it cannot evaluate is still not reported.
+- `duress-check` follows a file name or log message one step further inside a source file: a name returned by a helper
+  function, passed as an argument into a function whose parameter reaches a file or log call (two steps), or kept in
+  a field of the same class is judged like the literal at the call, in Dart, Kotlin, Java and Swift. The finding sits
+  at the use and names the variable that led to it.
 - `duress-check` checks the Android backup rules against the vault's path: it follows the path `Vault.withFile`
   opens from `filesDir`, `noBackupFilesDir`, `getApplicationSupportDirectory()` and the other app directories, and
   reports an error when the rules exclude other files but not the vault (a warning when part of the path is a name
@@ -34,6 +46,9 @@ primary session; ordinary unlocks never change the format ([SPEC §10.3](docs/SP
   `session.blobName(...)` or a database or wallet file literal (`wallet.db`, `bdk.sqlite`) is resolved like the
   vault's and reported as an `android-backup` or `ios-backup` error when a backup restored after a panic would bring
   it back (a warning when part of the path is a name the scan cannot follow).
+- `duress-check` judges SDK file names held in a constant, getter or function (`val walletDb get() = "wallet.db"`,
+  `static const walletDb = 'wallet.db'`, `static let walletDb = "wallet.realm"`) in the same file or one other file of
+  the same language, as it judges the literal itself; several definitions make it a warning.
 - `duress-check` follows the device secret one step further. A secret cleared after construction
   (`copyWith(deviceSecret: null)`, Kotlin `copy(deviceSecret = null)`, `config.deviceSecret = null` in Kotlin and
   Swift) is an error. A secret taken from a helper declared in the same file with a nullable return type, or from
