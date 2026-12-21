@@ -15,6 +15,13 @@ primary session; ordinary unlocks never change the format ([SPEC §10.3](docs/SP
 
 ## Unreleased
 
+### Added
+
+- `duress-check` checks the Android backup rules against the vault's path: it follows the path `Vault.withFile`
+  opens from `filesDir`, `noBackupFilesDir`, `getApplicationSupportDirectory()` and the other app directories, and
+  reports an error when the rules exclude other files but not the vault (a warning when part of the path is a name
+  it cannot follow). Before, any `<exclude>` in a section passed.
+
 ### Experimental
 
 - Added explicit one-way migration from v1 to v2 and PIN changes through a primary or decoy session.
@@ -23,6 +30,10 @@ primary session; ordinary unlocks never change the format ([SPEC §10.3](docs/SP
 
 ### Project
 
+- The Android demo leaves `FLAG_SECURE` off in a debuggable build started with `--ez allow_screenshots true`, so
+  its screens can be captured over adb; a release build ignores the extra. `scripts/demo-test.sh` runs
+  `flutter test` in the demo with a lock, so a second run at the same time stops with a message instead of breaking
+  both builds.
 - `tools/duress android-paths --export` prints `export ANDROID_HOME=…` and `export ANDROID_NDK_HOME=…` for the SDK
   and NDK the build uses, so `eval "$(python3 -I tools/duress android-paths --export)"` sets up a shell for the
   Kotlin JVM tests and Flutter. A missing NDK is only a note there (those need just the SDK); a missing SDK is an

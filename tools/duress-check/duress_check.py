@@ -898,8 +898,161 @@ class Scanner:
     def _limits(el: ET.Element | None) -> bool:
         return el is not None and (el.find("exclude") is not None or el.find("include") is not None)
 
+    # ---- where the vault lives on Android, to check the backup rules against its path
+    # Directories by the property or call that returns them, as a path under the app's data directory (the `root`
+    # domain of the backup rules); None: Android never backs it up.
+    ANDROID_DIRS: dict[str, tuple[str, ...] | None] = {
+        "filesDir": ("files",), "getFilesDir": ("files",),
+        "getApplicationSupportDirectory": ("files",), "applicationSupportDirectory": ("files",),
+        "getApplicationDocumentsDirectory": ("app_flutter",),
+        "dataDir": (), "getDataDir": (),
+        "getDatabasePath": ("databases",), "getDatabasesPath": ("databases",),
+        "noBackupFilesDir": None, "getNoBackupFilesDir": None, "cacheDir": None, "getCacheDir": None,
+        "codeCacheDir": None, "getCodeCacheDir": None, "getTemporaryDirectory": None,
+    }
+    BACKUP_DOMAINS = {"root": (), "file": ("files",), "database": ("databases",), "sharedpref": ("shared_prefs",)}
+    # Words in a path expression that add nothing to the path.
+    PATH_NOISE = {
+        "File", "Directory", "Path", "Paths", "URL", "get", "of", "new", "await", "async", "apply", "also", "let",
+        "run", "it", "this", "mkdirs", "mkdir", "createSync", "create", "existsSync", "absolutePath",
+        "canonicalPath", "toString", "context", "ctx", "applicationContext", "requireContext", "getApplicationContext",
+        "join", "p", "resolve", "toFile", "toPath", "recursive", "true", "false", "return",
+    }
+    VAR_DEF = r"(?:(?:val|var|let|final|const)\s+(?:[\w<>?.]+\s+)?|\b(?:String|File|Directory|Path)\s+)"
+
+    def _expr_end(self, src: Source, i: int) -> int:
+        """End of the expression that starts at i: `;` or a line break outside brackets (a line break followed by
+        `.` continues a call chain)."""
+        depth, n = 0, len(src.skel)
+        while i < n:
+            c = src.skel[i]
+            if c in "([{":
+                depth += 1
+            elif c in ")]}":
+                if depth == 0:
+                    return i
+                depth -= 1
+            elif depth == 0 and (c == ";" or (c == "\n" and not re.match(r"\n\s*\??\.", src.skel[i:i + 80]))):
+                return i
+            i += 1
+        return n
+
+    def _definition(self, src: Source, name: str) -> str | None:
+        """The value of a variable or the returned expression of a function named `name` in the same file."""
+        m = re.search(self.VAR_DEF + re.escape(name) + r"\s*(?::\s*[\w?<>.]+\s*)?=(?![=>])\s*", src.skel)
+        if m:
+            return src.code[m.end():self._expr_end(src, m.end())]
+        for m in re.finditer(r"(?<![\w.])" + re.escape(name) + r"\s*\(", src.skel):
+            line = src.skel[src.skel.rfind("\n", 0, m.start()) + 1:m.start()]
+            if not re.search(r"\b(?:fun|func|def)\s+$|^\s*(?:static\s+)?[\w<>?, ]+\s+$", line) or \
+                    re.search(r"\b(?:return|await|new|throw)\s+$|[=(,]\s*$", line):
+                continue
+            close = _skip_group(src.skel, m.end() - 1, "(", ")")
+            rest = re.match(r"\s*(?:(?::|->)\s*[\w<>?.]+\s*)?(?:throws\s*)?(?:async\s*)?(=>|=|\{)\s*", src.skel[close:])
+            if not rest:
+                continue
+            body = close + rest.end()
+            if rest.group(1) != "{":
+                return src.code[body:self._expr_end(src, body)]
+            end = _skip_group(src.skel, close + rest.start(1), "{", "}")
+            returns = list(re.finditer(r"\breturn\s+", src.skel[body:end]))
+            if returns:
+                start = body + returns[-1].end()
+                return src.code[start:self._expr_end(src, start)]
+        return None
+
+    def _path_parts(self, src: Source, expr: str, depth: int, seen: set[str], unsure: list[str]) -> list:
+        """The pieces of a path expression in order: ("dir", path) for a known Android directory and ("name", s) for
+        each literal path component. Variables and functions it names are followed inside the same file, string
+        constants anywhere; a name the scan cannot follow goes into `unsure`."""
+        parts: list = []
+        token = re.compile(r"""(['"])((?:(?!\1)[^\\\n]|\\.)*)\1|(?<![\w.])([A-Za-z_]\w*)|\.\s*([A-Za-z_]\w*)""")
+        for m in token.finditer(expr):
+            if m.group(1):
+                parts += self._literal_parts(src, m.group(2), depth, seen, unsure)
+                continue
+            name = m.group(3) or m.group(4)
+            if name in self.ANDROID_DIRS:
+                parts.append(("dir", self.ANDROID_DIRS[name]))
+            elif m.group(4) or name in self.PATH_NOISE or name in seen:
+                continue
+            elif depth < 3 and (value := self._definition(src, name)) is not None:
+                parts += self._path_parts(src, value, depth + 1, seen | {name}, unsure)
+            elif len(set(self._constants().get(name, []))) == 1:
+                parts += self._literal_parts(src, self._constants()[name][0], depth, seen, unsure)
+            elif not name[0].isupper():
+                unsure.append(name)
+        return parts
+
+    def _literal_parts(self, src: Source, text: str, depth: int, seen: set[str], unsure: list[str]) -> list:
+        parts, i, plain = [], 0, ""
+
+        def flush():
+            parts.extend(("name", s) for s in plain.split("/") if s and s != ".")
+
+        while i < len(text):
+            if text.startswith("${", i) or text.startswith("\\(", i):
+                flush()
+                plain, end = "", _skip_group(text, i + 1, text[i + 1], "}" if text[i + 1] == "{" else ")")
+                parts += self._path_parts(src, text[i + 2:end - 1], depth, seen, unsure)
+                i = end
+            elif (m := re.match(r"\$([A-Za-z_]\w*)", text[i:])) and src.lang in ("dart", "kt"):
+                flush()
+                plain = ""
+                parts += self._path_parts(src, m.group(1), depth, seen, unsure)
+                i += m.end()
+            else:
+                plain += text[i]
+                i += 1
+        flush()
+        return parts
+
+    def android_vault_paths(self) -> list[tuple[Source, int, tuple[str, ...] | None, bool]]:
+        """(file, position, path under the data directory or None if Android never backs it up, sure) for every
+        `Vault.withFile` path that starts in a known Android directory."""
+        out = []
+        for src in self.sources:
+            if src.lang not in ("kt", "java", "dart"):
+                continue
+            for name, qual, start, a, b in src.calls():
+                if name not in ("withFile", "with_file") or (qual and not qual.endswith("Vault.")):
+                    continue
+                cut = a
+                while cut < b and src.skel[cut] != ",":
+                    cut = _skip_group(src.skel, cut, "(", ")") if src.skel[cut] == "(" else cut + 1
+                arg = re.sub(r"^\s*path\s*[:=]\s*", "", src.code[a:cut])
+                unsure: list[str] = []
+                base, names = False, []
+                for kind, value in self._path_parts(src, arg, 0, set(), unsure):
+                    if kind == "dir":
+                        base, names = value, []
+                    else:
+                        names.append(value)
+                if base is False:
+                    continue
+                out.append((src, start, None if base is None else base + tuple(names), not unsure and bool(names)))
+        return out
+
+    def _backs_up(self, section: ET.Element, path: tuple[str, ...]) -> bool:
+        """Whether a rules section (or a whole fullBackupContent) still copies the file at `path`."""
+        def target(el):
+            domain = self.BACKUP_DOMAINS.get(el.get("domain", ""))
+            if domain is None:
+                return None
+            return domain + tuple(s for s in el.get("path", "").split("/") if s not in ("", "."))
+
+        def covers(el):
+            t = target(el)
+            return t is not None and path[:len(t)] == t
+
+        includes = section.findall("include")
+        if includes and not any(covers(e) for e in includes):
+            return False
+        return not any(covers(e) for e in section.findall("exclude"))
+
     def scan_android(self) -> None:
         A = self.ANDROID
+        vaults = self.android_vault_paths() if self.app_manifests() else []
         for mf in self.app_manifests():
             try:
                 root = ET.parse(mf).getroot()
@@ -919,6 +1072,23 @@ class Scanner:
             transfer_ok = der is not None and self._limits(der.find("device-transfer"))
             cloud_ok = der is not None and self._limits(der.find("cloud-backup"))
             legacy_ok = fbc is not None and self._limits(fbc)
+            # Rules that exist but leave the vault out of what they exclude.
+            sections = [("device-to-device transfer", der.find("device-transfer") if transfer_ok else None)]
+            if allow != "false":
+                sections += [("cloud backup", der.find("cloud-backup") if cloud_ok else None),
+                             ("backup on Android 11 and older", fbc if legacy_ok else None)]
+            reported = set()
+            for src, pos, path, sure in vaults:
+                if path is None or path in reported:
+                    continue
+                leaks = [label for label, el in sections if el is not None and self._backs_up(el, path)]
+                if leaks:
+                    reported.add(path)
+                    self.add("android-backup", mf, line,
+                             f"The backup rules do not exclude the vault at {'/'.join(path)} (data directory; "
+                             f"Vault.withFile in {src.rel}:{src.line_of(pos)}"
+                             f"{'' if sure else ', path partly guessed'}) from: {', '.join(leaks)}",
+                             snip, severity=None if sure else "warning")
             if allow == "false":
                 if not transfer_ok:
                     self.add("android-backup", mf, line,
