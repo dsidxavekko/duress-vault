@@ -167,7 +167,8 @@ class CleanApp(unittest.TestCase):
             "void f() { final x = " + "walletDb ( ) " * 100 + "; }\n")
         start = time.monotonic()
         scan(files)
-        self.assertLess(time.monotonic() - start, 5)
+        # About 2 s locally and grows linearly with the input; the bound catches backtracking, not slow runners.
+        self.assertLess(time.monotonic() - start, 20)
 
     def test_member_chain_root_is_linear(self):
         # A regex for the receiver of a member backtracked exponentially on `A.A .A .A …(` (CodeQL).
