@@ -30,6 +30,10 @@ otherwise one slot at a time as each PIN is used ([SPEC §10.3](docs/SPEC.md#103
 - `duress-check` follows the vault's path into other files: a function, property or getter that exactly one other
   Kotlin/Java, Dart or Swift file declares (`paths.vaultFile()`, `Dirs.support`) is resolved for the Android and iOS
   backup checks. Several definitions of the same name make the path a warning, not an error.
+- `duress-check` also judges wallet SDK files against the backup rules and exclusions: a path built with
+  `session.blobName(...)` or a database or wallet file literal (`wallet.db`, `bdk.sqlite`) is resolved like the
+  vault's and reported as an `android-backup` or `ios-backup` error when a backup restored after a panic would bring
+  it back (a warning when part of the path is a name the scan cannot follow).
 - `duress-check` follows the device secret one step further. A secret cleared after construction
   (`copyWith(deviceSecret: null)`, Kotlin `copy(deviceSecret = null)`, `config.deviceSecret = null` in Kotlin and
   Swift) is an error. A secret taken from a helper declared in the same file with a nullable return type, or from

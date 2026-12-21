@@ -1010,6 +1010,7 @@ class Scanner:
         "File", "Directory", "Path", "Paths", "URL", "get", "of", "new", "await", "async", "apply", "also", "let",
         "run", "it", "this", "mkdirs", "mkdir", "createSync", "create", "existsSync", "absolutePath",
         "canonicalPath", "toString", "context", "ctx", "applicationContext", "requireContext", "getApplicationContext",
+        "openDatabase", "deleteDatabase", "openReadOnlyDatabase", "sqlite3", "databaseFactory",
         "join", "p", "resolve", "toFile", "toPath", "recursive", "true", "false", "return",
         # Swift
         "try", "nil", "as", "self", "FileManager", "default", "urls", "first", "userDomainMask", "for", "in",
@@ -1135,19 +1136,30 @@ class Scanner:
         each literal path component and ("up", None) for a step to the parent. Variables and functions it names are
         followed inside the same file, string constants anywhere; a name the scan cannot follow goes into `unsure`."""
         parts: list = []
-        token = re.compile(r"""(['"])((?:(?!\1)[^\\\n]|\\.)*)\1|(?<![\w.])([A-Za-z_]\w*)|\.\s*([A-Za-z_]\w*)""")
-        for m in token.finditer(expr):
+        # One way to match each space before a `.`: adjacent optional spaces backtrack exponentially (CodeQL).
+        token = re.compile(r"""(?<![\w.])((?:[A-Za-z_]\w*(?:\s*[?!])?\s*\.\s*)*blobName)\s*\(|"""
+                           r"""(['"])((?:(?!\2)[^\\\n]|\\.)*)\2|(?<![\w.])([A-Za-z_]\w*)|\.\s*([A-Za-z_]\w*)""")
+        pos = 0
+        while (m := token.search(expr, pos)) is not None:
+            pos = m.end()
             if m.group(1):
-                parts += self._literal_parts(src, m.group(2), depth, seen, unsure, dirs)
+                # `session.blobName("x")` is one opaque file name, whatever its argument is.
+                pos = _skip_group(expr, m.end() - 1, "(", ")")
+                arg = expr[m.end():pos - 1].strip()
+                lit = re.fullmatch(r"(['\"])([^'\"\\$]*)\1", arg)
+                parts.append(("name", lit.group(2) if lit else f"<blobName({arg})>"))
                 continue
-            name = m.group(3) or m.group(4)
+            if m.group(2):
+                parts += self._literal_parts(src, m.group(3), depth, seen, unsure, dirs)
+                continue
+            name = m.group(4) or m.group(5)
             if name in dirs:
                 parts.append(("dir", dirs[name]))
             elif name in self.PATH_UP:
                 parts.append(("up", None))
             elif name in self.PATH_NOISE or name in seen or re.match(r"\s*:(?!:)", expr[m.end():]):
                 continue  # a word that adds nothing, or an argument label (`for:`, `path:`)
-            elif m.group(4):
+            elif m.group(5):
                 # A member (`paths.vaultFile()`, `Store.dir`): followed into the one file that defines it.
                 if depth < 3 and name not in self.MEMBER_SKIP and self._chain_root(expr[:m.start()]):
                     parts += self._follow_elsewhere(src, name, depth, seen, unsure, dirs)
@@ -1291,6 +1303,73 @@ class Scanner:
                 if base is False:
                     continue
                 out.append((src, start, None if base is None else base + tuple(names), not unsure and bool(names)))
+        return out
+
+    # Names that are wallet SDK data (databases, wallet files) when they appear as a literal in a path.
+    SDK_LITERAL = re.compile(r"""(['"])([\w./ -]*\.(?:db|sqlite|sqlite3|realm|isar|hive|wallet|keys))\1""")
+    SDK_NAME = re.compile(r"blobName\s*\(")
+    DECLARATION = re.compile(r"^\s*(?:(?:val|var|let|final|const|static|late)\s+)*(?:[\w<>?.]+\s+)?[A-Za-z_]\w*\s*"
+                             r"(?::\s*[\w?<>.]+\s*)?=(?![=>])\s*")
+
+    def _statement(self, src: Source, pos: int) -> tuple[int, int]:
+        """Span of the statement around pos: it starts after the `{` of the block pos is in, at the last `;` or
+        line break outside brackets (not one that continues an expression), and ends where `_expr_end` says."""
+        skel, i, depth = src.skel, pos, 0
+        while i > 0:
+            c = skel[i - 1]
+            if c in ")]}":
+                depth += 1
+            elif c in "([{":
+                if depth:
+                    depth -= 1
+                elif c == "{":
+                    break
+            i -= 1
+        start, depth = i, 0
+        for j in range(i, pos):
+            c = skel[j]
+            if c in "([{":
+                depth += 1
+            elif c in ")]}":
+                depth = max(0, depth - 1)
+            elif depth == 0 and c == ";":
+                start = j + 1
+            elif depth == 0 and c == "\n":
+                before = skel[start:j].rstrip()
+                if before and before[-1] not in "(,+=.?:&|" and not re.match(r"\s*[?.]", skel[j + 1:j + 20]):
+                    start = j + 1
+        while start < pos and skel[start].isspace():
+            start += 1
+        return start, self._expr_end(src, start)
+
+    def sdk_paths(self, langs: tuple[str, ...], dirs: dict) -> list[tuple[Source, int, tuple[str, ...], bool]]:
+        """(file, position, path under the platform's app directory, sure) for the wallet SDK files the app opens:
+        a statement that names a file with `blobName(...)` or a database/wallet file literal, and starts in a
+        directory of `dirs` that the platform may back up. The vault's own path is left to `vault_paths`."""
+        vaults = {path for _s, _p, path, _ok in self.vault_paths(langs, dirs) if path is not None}
+        out, seen = [], set()
+        for src in self.sources:
+            if src.lang not in langs:
+                continue
+            hits = [m.start() for m in self.SDK_NAME.finditer(src.code)]
+            hits += [m.start() for m in self.SDK_LITERAL.finditer(src.code)]
+            for hit in sorted(hits):
+                a, b = self._statement(src, hit)
+                if (src.path, a) in seen:
+                    continue
+                seen.add((src.path, a))
+                expr = src.code[a:b]
+                if re.search(r"\bwith_?[fF]ile\s*\(", expr):
+                    continue  # the vault itself
+                expr = self.DECLARATION.sub("", expr, count=1)
+                unsure: list[str] = []
+                base, names = self._resolve(src, expr, dirs, unsure)
+                if base is False or base is None or not names:
+                    continue  # nowhere the scan knows, or a directory the platform never backs up
+                path = base + tuple(names)
+                if path in vaults:
+                    continue
+                out.append((src, hit, path, not unsure))
         return out
 
     def android_vault_paths(self) -> list[tuple[Source, int, tuple[str, ...] | None, bool]]:
@@ -1455,6 +1534,7 @@ class Scanner:
     def scan_android(self) -> None:
         A = self.ANDROID
         vaults = self.android_vault_paths() if self.app_manifests() else []
+        sdk = self.sdk_paths(("kt", "java", "dart"), self.ANDROID_DIRS) if self.app_manifests() else []
         for mf in self.app_manifests():
             try:
                 root = ET.parse(mf).getroot()
@@ -1480,15 +1560,16 @@ class Scanner:
                 sections += [("cloud backup", der.find("cloud-backup") if cloud_ok else None),
                              ("backup on Android 11 and older", fbc if legacy_ok else None)]
             reported = set()
-            for src, pos, path, sure in vaults:
+            for kind, src, pos, path, sure in [("vault", *v) for v in vaults] + [("SDK file", *v) for v in sdk]:
                 if path is None or path in reported:
                     continue
                 leaks = [label for label, el in sections if el is not None and self._backs_up(el, path)]
                 if leaks:
                     reported.add(path)
+                    where = "Vault.withFile" if kind == "vault" else "opened"
                     self.add("android-backup", mf, line,
-                             f"The backup rules do not exclude the vault at {'/'.join(path)} (data directory; "
-                             f"Vault.withFile in {src.rel}:{src.line_of(pos)}"
+                             f"The backup rules do not exclude the {kind} at {'/'.join(path)} (data directory; "
+                             f"{where} in {src.rel}:{src.line_of(pos)}"
                              f"{'' if sure else ', path partly guessed'}) from: {', '.join(leaks)}",
                              snip, severity=None if sure else "warning")
             if allow == "false":
@@ -1595,16 +1676,27 @@ class Scanner:
             return
         known = [t for t in targets if t[2] is not None]
         reported = set()
-        for src, pos, path, sure in self.vault_paths(("swift", "dart"), self.IOS_DIRS):
+        langs = ("swift", "dart")
+        paths = [(True, *v) for v in self.vault_paths(langs, self.IOS_DIRS)] + \
+                [(False, *v) for v in self.sdk_paths(langs, self.IOS_DIRS)]
+        for is_vault, src, pos, path, sure in paths:
             if path is None or path in reported:
                 continue
             if any(len(t[2]) < len(path) and path[:len(t[2])] == t[2] for t in known):
                 continue
+            if not is_vault and any(t[2] == path for t in known):
+                continue  # an SDK file with the flag on itself (the SDK rewrites it in place)
             reported.add(path)
             sure = sure and all(t[3] for t in targets)
-            where = f"Vault.withFile in {src.rel}:{src.line_of(pos)}{'' if sure else ', path partly guessed'}"
+            where = f"{'Vault.withFile' if is_vault else 'opened'} in {src.rel}:{src.line_of(pos)}" \
+                    f"{'' if sure else ', path partly guessed'}"
             on_file = [t for t in known if t[2] == path]
-            if on_file:
+            if not is_vault:
+                excluded = ", ".join(sorted({"/".join(t[2]) or "(app container)" for t in known})) or \
+                    "only directories iOS never backs up"
+                msg = (f"The backup exclusion does not cover the SDK file {'/'.join(path)} (app container; "
+                       f"{where}); excluded: {excluded}")
+            elif on_file:
                 t = on_file[0]
                 msg = (f"isExcludedFromBackup is set on the vault file {'/'.join(path)} itself ({t[0].rel}:"
                        f"{t[0].line_of(t[1])}): the library replaces the file on every write and the flag is lost; "
