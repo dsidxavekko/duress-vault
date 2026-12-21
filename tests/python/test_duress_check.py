@@ -1073,6 +1073,141 @@ let b = KdfConfig(mCostKib: 1024, tCost: 3, pCost: 1)
         self.assertEqual(rules(scan(app, include_tests=True)), [("weak-kdf", "vault_test.dart", 1)])
 
 
+class DeviceSecretFlow(unittest.TestCase):
+    """A device secret cleared after construction, or taken from a helper that can return null."""
+
+    def ds(self, rel, code):
+        app = good_app()
+        app[rel] = code
+        return sorted(((f.severity, f.line) for f in scan(app) if f.rule == "device-secret" and f.path.endswith(rel)),
+                      key=lambda x: x[1])
+
+    def test_long_chain_as_secret_scans_fast(self):
+        # The helper-call regex backtracked exponentially on `A .A .A …(` (CodeQL).
+        code = "final c = VaultConfig(deviceSecret: A" + " .A" * 40 + "(, minUnlockMs: 750);\n"
+        start = time.monotonic()
+        self.assertEqual(self.ds("lib/c.dart", code), [])
+        self.assertLess(time.monotonic() - start, 5)
+
+    def test_dart_cleared(self):
+        self.assertEqual(self.ds("lib/c.dart", """\
+final a = base.copyWith(deviceSecret: null, minUnlockMs: 750);
+final b = base.copyWith(minUnlockMs: 750);
+final c = base.copyWith(deviceSecret: secret);
+"""), [("error", 1)])
+
+    def test_dart_nullable_helper(self):
+        head = "Future<Uint8List?> load() async => null;\nFuture<Uint8List> strict() async => Uint8List(32);\n"
+        self.assertEqual(self.ds("lib/n.dart", head + """\
+Future<void> a() async {
+  final secret = await load();
+  final c = VaultConfig(deviceSecret: secret);
+  final d = VaultConfig(deviceSecret: await load());
+  final e = base.copyWith(deviceSecret: secret);
+}
+"""), [("warning", 5), ("warning", 6), ("warning", 7)])
+        self.assertEqual(self.ds("lib/n2.dart", head + """\
+Future<void> a() async {
+  final s1 = await load();
+  final c = VaultConfig(deviceSecret: s1!);
+  final s2 = await load() ?? (throw StateError('x'));
+  final d = VaultConfig(deviceSecret: s2);
+  final s3 = await load();
+  if (s3 == null) throw StateError('x');
+  final e = VaultConfig(deviceSecret: s3);
+  final s4 = await strict();
+  final f = VaultConfig(deviceSecret: s4);
+  final g = VaultConfig(deviceSecret: await strict());
+  final h = VaultConfig(deviceSecret: await load() ?? (throw StateError('x')));
+  final i = VaultConfig(deviceSecret: secret);
+  final j = VaultConfig(deviceSecret: other.read());
+  final k = VaultConfig(deviceSecret: keys?.read() ?? (throw StateError('x')));
+  final l = VaultConfig(deviceSecret: keys?.read()!);
+}
+"""), [])
+        self.assertEqual(self.ds("lib/n3.dart", """\
+Future<void> a(MethodChannel ch) async {
+  final c = VaultConfig(deviceSecret: await ch.invokeMethod<Uint8List>('deviceSecret'));
+}
+"""), [("warning", 2)])
+
+    def test_kotlin(self):
+        head = "fun load(): ByteArray? = null\nfun strict(): ByteArray = ByteArray(32)\n"
+        self.assertEqual(self.ds("android/app/src/main/kotlin/w/N.kt", head + """\
+fun a(base: VaultConfig) {
+    val secret = load()
+    val c = VaultConfig(deviceSecret = secret)
+    val d = VaultConfig(deviceSecret = load())
+    val e = base.copy(deviceSecret = null)
+    val f = base.copy(deviceSecret = secret)
+    base.deviceSecret = null
+    val g = VaultConfig(deviceSecret = keyStore?.getKey()?.encoded)
+    base?.deviceSecret = null
+    base.deviceSecret = strict()
+    if (base.deviceSecret == null) return
+}
+"""), [("warning", 5), ("warning", 6), ("error", 7), ("warning", 8), ("error", 9), ("warning", 10), ("error", 11)])
+        self.assertEqual(self.ds("android/app/src/main/kotlin/w/N2.kt", head + """\
+fun a() {
+    val s1 = load()
+    val c = VaultConfig(deviceSecret = s1!!)
+    val s2 = load() ?: error("none")
+    val d = VaultConfig(deviceSecret = s2)
+    val s3 = requireNotNull(load())
+    val e = VaultConfig(deviceSecret = s3)
+    val f = VaultConfig(deviceSecret = load()!!)
+    val g = VaultConfig(deviceSecret = strict())
+    val s4 = strict()
+    val h = VaultConfig(deviceSecret = s4)
+    val i = VaultConfig(deviceSecret = load() ?: throw IllegalStateException())
+    val j = VaultConfig(deviceSecret = keys?.read() ?: error("none"))
+    val k = VaultConfig(deviceSecret = keys?.read()!!)
+}
+"""), [])
+
+    def test_swift(self):
+        head = "func load() -> Data? { nil }\nfunc strict() throws -> Data { Data() }\n"
+        self.assertEqual(self.ds("ios/Runner/N.swift", head + """\
+func a(base: VaultConfig) {
+  let secret = load()
+  let c = VaultConfig(deviceSecret: secret)
+  let d = VaultConfig(deviceSecret: load())
+  var e = base
+  e.deviceSecret = nil
+  let s2 = try? strict()
+  let f = VaultConfig(deviceSecret: s2)
+  let g = VaultConfig(deviceSecret: try? strict())
+  let h = VaultConfig(deviceSecret: keychain?.read())
+}
+"""), [("warning", 5), ("warning", 6), ("error", 8), ("warning", 10), ("warning", 11), ("warning", 12)])
+        self.assertEqual(self.ds("ios/Runner/N2.swift", head + """\
+func a() throws {
+  guard let s1 = load() else { return }
+  let c = VaultConfig(deviceSecret: s1)
+  let s2 = load()!
+  let d = VaultConfig(deviceSecret: s2)
+  let e = VaultConfig(deviceSecret: try strict())
+  let f = VaultConfig(deviceSecret: load()!)
+  let g = VaultConfig(deviceSecret: try! strict())
+  let h = VaultConfig(deviceSecret: load() ?? Data(count: 32))
+  let i = VaultConfig(deviceSecret: keychain?.read() ?? Data(count: 32))
+  let j = VaultConfig(deviceSecret: (try? strict())!)
+}
+"""), [])
+
+    def test_unknown_helper_is_not_reported(self):
+        # A helper declared in another file, an overloaded one and a parameter: nothing to judge.
+        self.assertEqual(self.ds("lib/u.dart", """\
+Future<Uint8List?> load(int a) async => null;
+Future<Uint8List?> load(String a) async => null;
+Future<void> a(Uint8List? secret) async {
+  final c = VaultConfig(deviceSecret: secret);
+  final d = VaultConfig(deviceSecret: await load(1));
+  final e = VaultConfig(deviceSecret: await elsewhere());
+}
+"""), [])
+
+
 class Cli(unittest.TestCase):
     def run_cli(self, files, *args):
         with tempfile.TemporaryDirectory() as d:
