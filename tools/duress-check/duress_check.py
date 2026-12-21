@@ -502,12 +502,82 @@ class Scanner:
             if src.lang == "js":
                 self._scan_text_inputs(src)
             self._scan_calls(src)
+            self._scan_secret_assignments(src)
             self._scan_keychain(src)
             self._scan_misc(src)
 
     def _named(self, args: str, name: str) -> str | None:
         m = re.search(r"(?<![\w.])" + name + r"\s*[:=]\s*([^,\n)]+)", args)
         return m.group(1).strip() if m else None
+
+    def _arg_value(self, src: Source, a: int, b: int, name: str) -> str:
+        """The whole expression of the named argument `name` inside the call arguments src.code[a:b]."""
+        m = re.search(r"(?<![\w.])`?" + name + r"`?\s*[:=]\s*", src.skel[a:b])
+        if not m:
+            return ""
+        i, depth = a + m.end(), 0
+        while i < b:
+            c = src.skel[i]
+            if c in "([{":
+                depth += 1
+            elif c in ")]}":
+                depth -= 1
+            elif c == "," and depth == 0:
+                break
+            i += 1
+        return src.code[a + m.end():i].strip()
+
+    # An expression that proves the value is not null (or stops on null).
+    NONNULL = re.compile(r"[\w)\]]!(?!=)|\?\?|\?:|\brequireNotNull\b|\bcheckNotNull\b|\bguard\s+let\b|\bif\s+let\b")
+    # An expression that is optional by construction.
+    OPTIONAL = re.compile(r"\?\.(?!\.)|\bas\?|\btry\?|\binvokeMethod\s*<")
+    FN_DECL = {
+        "dart": r"(?m)^[ \t]*(?:static\s+|external\s+)*([\w<>?,.\[\] ]+?)\s+{n}\s*(?:<[^>]*>)?\s*\([^)]*\)\s*(?:async\s*)?(?:=>|\{{)",
+        "kt": r"\bfun\s+(?:<[^>]+>\s*)?(?:[\w.]+\.)?{n}\s*\([^)]*\)\s*(?::\s*([\w<>?.,\[\] ]+?))?\s*(?:=|\{{)",
+        "swift": r"\bfunc\s+{n}\s*(?:<[^>]*>)?\s*\([^)]*\)\s*(?:async\s+)?(?:throws\s+)?(?:->\s*([\w<>?.\[\]: ]+?))?\s*\{{",
+    }
+
+    def _nullable_secret(self, src: Source, expr: str, depth: int = 0) -> str | None:
+        """Why the expression given as a device secret can be null (a short description), or None when it cannot
+        be told or a null check is visible. Looks one function or variable deep inside the same file."""
+        e = re.sub(r"^(?:await|try)\s+", "", expr.strip())
+        if not e or self.NONNULL.search(e):
+            return None
+        if self.OPTIONAL.search(e):
+            return "an optional expression (`?.`, `as?`, `try?` or a platform-channel call that returns null)"
+        m = re.fullmatch(r"[A-Za-z_]\w*", e)
+        if m and depth < 2:
+            n = re.escape(e)
+            # Any null check on the name anywhere in the file: judging scopes is beyond this scan.
+            if re.search(rf"\b{n}\s*(?:[!=]=\s*(?:null|nil)\b|!)|\b(?:null|nil)\s*[!=]=\s*{n}\b|"
+                         rf"\b(?:guard|if)\s+(?:let|var)\s+{n}\b|\b(?:requireNotNull|checkNotNull)\s*\(\s*{n}\b|"
+                         rf"\b{n}\s*(?:\?\?|\?:)|\b{n}\s+(?:is|as)\b|\bcase\b[^)\n]*\b{n}\b", src.skel):
+                return None
+            if len(re.findall(self.VAR_DEF + n + r"\b", src.skel)) != 1:
+                return None
+            value = self._definition(src, e)
+            return self._nullable_secret(src, value, depth + 1) if value else None
+        # One way to match each space before a `.`: adjacent optional spaces backtrack exponentially (CodeQL).
+        call = re.fullmatch(r"(?:[A-Za-z_]\w*(?:\s*[?!])?\s*\.\s*)*([A-Za-z_]\w*)\s*\((?:[^()]|\([^()]*\))*\)", e)
+        decl = self.FN_DECL.get(src.lang)
+        if not call or not decl:
+            return None
+        fn = call.group(1)
+        found = list(re.finditer(decl.format(n=re.escape(fn)), src.skel))
+        if len(found) != 1 or not found[0].group(1):
+            return None
+        rtype = found[0].group(1).strip()
+        if rtype.split()[-1] in ("return", "await", "else", "new", "throw") or not (
+                rtype.endswith("?") or re.fullmatch(r"Future<.*\?>", rtype)):
+            return None
+        return f"`{fn}()`, which returns `{rtype}` and is not checked for null"
+
+    def _scan_secret_assignments(self, src: Source) -> None:
+        """`config.deviceSecret = null` (Kotlin and Swift records are mutable; the Dart fields are final)."""
+        if src.lang not in ("kt", "swift", "java"):
+            return
+        for m in re.finditer(r"[\w)\]]\s*[?!]?\.\s*`?(?:deviceSecret|device_secret)`?\s*=(?!=)\s*(null|nil)\b", src.skel):
+            self.add_at("device-secret", src, m.start(), f"the device secret is cleared after construction ({m.group(1)})")
 
     def _scan_calls(self, src: Source) -> None:
         for name, qual, start, a, b in src.calls():
@@ -576,6 +646,9 @@ class Scanner:
                     self.add_at("device-secret", src, start, "VaultConfig(…) without deviceSecret")
                 elif ds is not None and ds in ("null", "nil", "None"):
                     self.add_at("device-secret", src, start, f"VaultConfig(…) with deviceSecret {ds}")
+                elif ds is not None and (why := self._nullable_secret(src, self._arg_value(src, a, b, "deviceSecret"))):
+                    self.add_at("device-secret", src, start, f"VaultConfig(…) takes its deviceSecret from {why}",
+                                severity="warning")
                 allow = self._named(args, "allowWithoutDeviceSecret") or self._named(args, "allow_without_device_secret")
                 if allow in ("true", "True"):
                     self.add_at("device-secret", src, start,
@@ -586,6 +659,14 @@ class Scanner:
                                 "VaultConfig(…) turns the minimum unlock time off (minUnlockMs 0)" if ms == 0 else
                                 f"VaultConfig(…) lowers minUnlockMs to {ms} ms (default {MIN_UNLOCK_MS})",
                                 severity=None if ms == 0 else "warning")
+                continue
+            if name in ("copy", "copyWith", "replace") and (
+                    ds := self._named(args, "deviceSecret") or self._named(args, "device_secret")) is not None:
+                if ds in ("null", "nil", "None"):
+                    self.add_at("device-secret", src, start, f"{full}(…) clears the device secret (deviceSecret {ds})")
+                elif why := self._nullable_secret(src, self._arg_value(src, a, b, "deviceSecret")):
+                    self.add_at("device-secret", src, start, f"{full}(…) sets the deviceSecret from {why}",
+                                severity="warning")
                 continue
             if name == "KdfConfig":
                 m = _int_literal(self._named(args, "mCostKib") or self._named(args, "m_cost_kib"))
@@ -929,6 +1010,7 @@ class Scanner:
         "File", "Directory", "Path", "Paths", "URL", "get", "of", "new", "await", "async", "apply", "also", "let",
         "run", "it", "this", "mkdirs", "mkdir", "createSync", "create", "existsSync", "absolutePath",
         "canonicalPath", "toString", "context", "ctx", "applicationContext", "requireContext", "getApplicationContext",
+        "openDatabase", "deleteDatabase", "openReadOnlyDatabase", "sqlite3", "databaseFactory",
         "join", "p", "resolve", "toFile", "toPath", "recursive", "true", "false", "return",
         # Swift
         "try", "nil", "as", "self", "FileManager", "default", "urls", "first", "userDomainMask", "for", "in",
@@ -953,15 +1035,49 @@ class Scanner:
             i += 1
         return n
 
-    def _definition(self, src: Source, name: str) -> str | None:
-        """The value of a variable or the returned expression of a function named `name` in the same file."""
-        m = re.search(self.VAR_DEF + re.escape(name) + r"\s*(?::\s*[\w?<>.]+\s*)?=(?![=>])\s*", src.skel)
-        if m:
-            return src.code[m.end():self._expr_end(src, m.end())]
+    TYPE_WORD = re.compile(r"\b(?:class|object|struct|enum|extension|interface|protocol|mixin|actor)\b")
+
+    @classmethod
+    def _type_scope(cls, src: Source, pos: int) -> bool:
+        """True if pos is at the top level of the file or directly inside class-like bodies, not inside a function."""
+        stack: list[bool] = []
+        start = 0
+        for i in range(pos):
+            c = src.skel[i]
+            if c == "{":
+                stack.append(bool(cls.TYPE_WORD.search(src.skel[start:i])))
+                start = i + 1
+            elif c == "}":
+                if stack:
+                    stack.pop()
+                start = i + 1
+            elif c == ";":
+                start = i + 1
+        return all(stack)
+
+    def _definition(self, src: Source, name: str, members: bool = False) -> str | None:
+        """The value of a variable or the returned expression of a function named `name` in the same file. With
+        `members` a variable or property only counts where a class or the file declares it, not a local one: that is
+        what another file can see."""
+        def declared(m: re.Match) -> bool:
+            return not members or self._type_scope(src, m.start())
+
+        for m in re.finditer(self.VAR_DEF + re.escape(name) + r"\s*(?::\s*[\w?<>.]+\s*)?=(?![=>])\s*", src.skel):
+            if declared(m):
+                return src.code[m.end():self._expr_end(src, m.end())]
         # A Swift computed property: `var name: URL { … }`.
-        m = re.search(r"\b(?:var|let)\s+" + re.escape(name) + r"\s*:\s*[\w?<>.]+\s*\{", src.skel)
-        if m:
-            return self._body_value(src, m.end() - 1)
+        for m in re.finditer(r"\b(?:var|let)\s+" + re.escape(name) + r"\s*:\s*[\w?<>.]+\s*\{", src.skel):
+            if declared(m) and (value := self._body_value(src, m.end() - 1)) is not None:
+                return value
+        # A Kotlin property with a getter: `val name: File get() = …`; a Dart getter: `File get name => …`.
+        for m in re.finditer(r"\b(?:va[lr]\s+" + re.escape(name) + r"\s*(?::\s*[\w?<>.]+\s*)?\bget\s*\(\s*\)|"
+                             r"get\s+" + re.escape(name) + r")\s*(=>|=|\{)\s*", src.skel):
+            if not declared(m):
+                continue
+            if m.group(1) != "{":
+                return src.code[m.end():self._expr_end(src, m.end())]
+            if (value := self._body_value(src, m.end(1) - 1)) is not None:
+                return value
         for m in re.finditer(r"(?<![\w.])" + re.escape(name) + r"\s*\(", src.skel):
             line = src.skel[src.skel.rfind("\n", 0, m.start()) + 1:m.start()]
             if not re.search(r"\b(?:fun|func|def)\s+$|^\s*(?:static\s+)?[\w<>?, ]+\s+$", line) or \
@@ -979,6 +1095,24 @@ class Scanner:
             if value is not None:
                 return value
         return None
+
+    FAMILIES = {"kt": "jvm", "java": "jvm", "dart": "dart", "swift": "swift"}
+    # Members that are not worth following into other files: they mean the same everywhere.
+    MEMBER_SKIP = {"path", "name", "absoluteFile", "canonicalFile", "uri", "url", "value", "length", "size"}
+
+    def _elsewhere(self, src: Source, name: str):
+        """Where another file of the same language family defines `name` as a function, class member or top-level
+        property: (file, value) if there is one definition, "many" if several files do, None if there is none."""
+        found: list[tuple[Source, str]] = []
+        for other in self.sources:
+            if other is src or self.FAMILIES.get(other.lang) != self.FAMILIES.get(src.lang):
+                continue
+            value = self._definition(other, name, members=True)
+            if value is not None and value.strip():
+                found.append((other, value))
+        if len(found) > 1:
+            return "many"
+        return found[0] if found else None
 
     def _body_value(self, src: Source, brace: int) -> str | None:
         """What a `{ … }` body at `brace` returns: its last `return`, or its only expression (Swift implicit
@@ -1002,27 +1136,110 @@ class Scanner:
         each literal path component and ("up", None) for a step to the parent. Variables and functions it names are
         followed inside the same file, string constants anywhere; a name the scan cannot follow goes into `unsure`."""
         parts: list = []
-        token = re.compile(r"""(['"])((?:(?!\1)[^\\\n]|\\.)*)\1|(?<![\w.])([A-Za-z_]\w*)|\.\s*([A-Za-z_]\w*)""")
-        for m in token.finditer(expr):
+        # One way to match each space before a `.`: adjacent optional spaces backtrack exponentially (CodeQL).
+        token = re.compile(r"""(?<![\w.])((?:[A-Za-z_]\w*(?:\s*[?!])?\s*\.\s*)*blobName)\s*\(|"""
+                           r"""(['"])((?:(?!\2)[^\\\n]|\\.)*)\2|(?<![\w.])([A-Za-z_]\w*)|\.\s*([A-Za-z_]\w*)""")
+        pos = 0
+        while (m := token.search(expr, pos)) is not None:
+            pos = m.end()
             if m.group(1):
-                parts += self._literal_parts(src, m.group(2), depth, seen, unsure, dirs)
+                # `session.blobName("x")` is one opaque file name, whatever its argument is.
+                pos = _skip_group(expr, m.end() - 1, "(", ")")
+                arg = expr[m.end():pos - 1].strip()
+                lit = re.fullmatch(r"(['\"])([^'\"\\$]*)\1", arg)
+                parts.append(("name", lit.group(2) if lit else f"<blobName({arg})>"))
                 continue
-            name = m.group(3) or m.group(4)
+            if m.group(2):
+                parts += self._literal_parts(src, m.group(3), depth, seen, unsure, dirs)
+                continue
+            name = m.group(4) or m.group(5)
             if name in dirs:
                 parts.append(("dir", dirs[name]))
             elif name in self.PATH_UP:
                 parts.append(("up", None))
-            elif m.group(4) or name in self.PATH_NOISE or name in seen or re.match(r"\s*:(?!:)", expr[m.end():]):
-                continue  # a member, a word that adds nothing, or an argument label (`for:`, `path:`)
+            elif name in self.PATH_NOISE or name in seen or re.match(r"\s*:(?!:)", expr[m.end():]):
+                continue  # a word that adds nothing, or an argument label (`for:`, `path:`)
+            elif m.group(5):
+                # A member (`paths.vaultFile()`, `Store.dir`): followed into the one file that defines it.
+                if depth < 3 and name not in self.MEMBER_SKIP and self._chain_root(expr[:m.start()]):
+                    parts += self._follow_elsewhere(src, name, depth, seen, unsure, dirs)
             elif name in self._params:
                 unsure.append(name)  # a parameter of the function being judged: its callers say what it is
             elif depth < 3 and (value := self._definition(src, name)) is not None:
                 parts += self._path_parts(src, value, depth + 1, seen | {name}, unsure, dirs)
+            elif depth < 3 and self._member_follows(src, expr[m.end():]):
+                continue  # a receiver (`paths` in `paths.vaultFile()`): the member that follows says where the path goes
+            elif depth < 3 and (found := self._elsewhere(src, name)) is not None:
+                parts += self._follow_elsewhere(src, name, depth, seen, unsure, dirs, found)
             elif len(set(self._constants().get(name, []))) == 1:
                 parts += self._literal_parts(src, self._constants()[name][0], depth, seen, unsure, dirs)
             elif not name[0].isupper():
                 unsure.append(name)
         return parts
+
+    @staticmethod
+    def _chain_root(before: str) -> bool:
+        """True if the member after `before` hangs off a variable or a type name (`paths.`, `Store.`), not off a
+        call such as `File(x).` or a standard-library word."""
+        # Walked from the end, without a regular expression: a chain such as `a .b .c …` stays linear.
+        s, i = before, len(before)
+
+        def skip_space(k: int) -> int:
+            while k and before[k - 1].isspace():
+                k -= 1
+            return k
+
+        last = None  # the element after the last dot: the root if the chain cannot go further back
+        while True:
+            i = skip_space(i)
+            if i and s[i - 1] in "?!":
+                i = skip_space(i - 1)
+            called = bool(i) and s[i - 1] == ")"
+            if called:  # `member(args)`: arguments without nested brackets
+                open_i = s.rfind("(", 0, i - 1)
+                i = -1 if open_i < 0 or ")" in s[open_i + 1:i - 1] else skip_space(open_i)
+            j = i
+            while j > 0 and (s[j - 1].isalnum() or s[j - 1] == "_"):
+                j -= 1
+            while j < i and s[j].isdigit():
+                j += 1
+            if i < 0 or j == i:
+                if last is None or last[1]:
+                    return False
+                root = last[0]
+                break
+            k = skip_space(j)
+            if k and s[k - 1] == ".":
+                last, i = (s[j:i], called), k - 1
+                continue
+            if called:  # the root is a call (`File(x).`), not a variable or a type
+                if last is None or last[1]:
+                    return False
+                root = last[0]
+                break
+            root = s[j:i]
+            break
+        return root in ("this", "self") or root not in Scanner.PATH_NOISE
+
+    def _member_follows(self, src: Source, rest: str) -> bool:
+        """True if the text after a receiver starts a member that exactly one other file defines."""
+        m = re.match(r"\s*[?!]?\s*\.\s*([A-Za-z_]\w*)", rest)
+        if not m or m.group(1) in self.MEMBER_SKIP or m.group(1) in self.PATH_NOISE or m.group(1) in self.PATH_UP:
+            return False
+        found = self._elsewhere(src, m.group(1))
+        return found is not None and found != "many"
+
+    def _follow_elsewhere(self, src: Source, name: str, depth: int, seen: set[str], unsure: list[str], dirs: dict,
+                          found=None) -> list:
+        """The path parts of `name` as another file defines it; several different definitions make it unsure."""
+        found = self._elsewhere(src, name) if found is None else found
+        if found is None:
+            return []
+        if found == "many":
+            unsure.append(name)
+            return []
+        other, value = found
+        return self._path_parts(other, value, depth + 1, seen | {name}, unsure, dirs)
 
     def _literal_parts(self, src: Source, text: str, depth: int, seen: set[str], unsure: list[str], dirs: dict) -> list:
         parts, i, plain = [], 0, ""
@@ -1086,6 +1303,73 @@ class Scanner:
                 if base is False:
                     continue
                 out.append((src, start, None if base is None else base + tuple(names), not unsure and bool(names)))
+        return out
+
+    # Names that are wallet SDK data (databases, wallet files) when they appear as a literal in a path.
+    SDK_LITERAL = re.compile(r"""(['"])([\w./ -]*\.(?:db|sqlite|sqlite3|realm|isar|hive|wallet|keys))\1""")
+    SDK_NAME = re.compile(r"blobName\s*\(")
+    DECLARATION = re.compile(r"^\s*(?:(?:val|var|let|final|const|static|late)\s+)*(?:[\w<>?.]+\s+)?[A-Za-z_]\w*\s*"
+                             r"(?::\s*[\w?<>.]+\s*)?=(?![=>])\s*")
+
+    def _statement(self, src: Source, pos: int) -> tuple[int, int]:
+        """Span of the statement around pos: it starts after the `{` of the block pos is in, at the last `;` or
+        line break outside brackets (not one that continues an expression), and ends where `_expr_end` says."""
+        skel, i, depth = src.skel, pos, 0
+        while i > 0:
+            c = skel[i - 1]
+            if c in ")]}":
+                depth += 1
+            elif c in "([{":
+                if depth:
+                    depth -= 1
+                elif c == "{":
+                    break
+            i -= 1
+        start, depth = i, 0
+        for j in range(i, pos):
+            c = skel[j]
+            if c in "([{":
+                depth += 1
+            elif c in ")]}":
+                depth = max(0, depth - 1)
+            elif depth == 0 and c == ";":
+                start = j + 1
+            elif depth == 0 and c == "\n":
+                before = skel[start:j].rstrip()
+                if before and before[-1] not in "(,+=.?:&|" and not re.match(r"\s*[?.]", skel[j + 1:j + 20]):
+                    start = j + 1
+        while start < pos and skel[start].isspace():
+            start += 1
+        return start, self._expr_end(src, start)
+
+    def sdk_paths(self, langs: tuple[str, ...], dirs: dict) -> list[tuple[Source, int, tuple[str, ...], bool]]:
+        """(file, position, path under the platform's app directory, sure) for the wallet SDK files the app opens:
+        a statement that names a file with `blobName(...)` or a database/wallet file literal, and starts in a
+        directory of `dirs` that the platform may back up. The vault's own path is left to `vault_paths`."""
+        vaults = {path for _s, _p, path, _ok in self.vault_paths(langs, dirs) if path is not None}
+        out, seen = [], set()
+        for src in self.sources:
+            if src.lang not in langs:
+                continue
+            hits = [m.start() for m in self.SDK_NAME.finditer(src.code)]
+            hits += [m.start() for m in self.SDK_LITERAL.finditer(src.code)]
+            for hit in sorted(hits):
+                a, b = self._statement(src, hit)
+                if (src.path, a) in seen:
+                    continue
+                seen.add((src.path, a))
+                expr = src.code[a:b]
+                if re.search(r"\bwith_?[fF]ile\s*\(", expr):
+                    continue  # the vault itself
+                expr = self.DECLARATION.sub("", expr, count=1)
+                unsure: list[str] = []
+                base, names = self._resolve(src, expr, dirs, unsure)
+                if base is False or base is None or not names:
+                    continue  # nowhere the scan knows, or a directory the platform never backs up
+                path = base + tuple(names)
+                if path in vaults:
+                    continue
+                out.append((src, hit, path, not unsure))
         return out
 
     def android_vault_paths(self) -> list[tuple[Source, int, tuple[str, ...] | None, bool]]:
@@ -1250,6 +1534,7 @@ class Scanner:
     def scan_android(self) -> None:
         A = self.ANDROID
         vaults = self.android_vault_paths() if self.app_manifests() else []
+        sdk = self.sdk_paths(("kt", "java", "dart"), self.ANDROID_DIRS) if self.app_manifests() else []
         for mf in self.app_manifests():
             try:
                 root = ET.parse(mf).getroot()
@@ -1275,15 +1560,16 @@ class Scanner:
                 sections += [("cloud backup", der.find("cloud-backup") if cloud_ok else None),
                              ("backup on Android 11 and older", fbc if legacy_ok else None)]
             reported = set()
-            for src, pos, path, sure in vaults:
+            for kind, src, pos, path, sure in [("vault", *v) for v in vaults] + [("SDK file", *v) for v in sdk]:
                 if path is None or path in reported:
                     continue
                 leaks = [label for label, el in sections if el is not None and self._backs_up(el, path)]
                 if leaks:
                     reported.add(path)
+                    where = "Vault.withFile" if kind == "vault" else "opened"
                     self.add("android-backup", mf, line,
-                             f"The backup rules do not exclude the vault at {'/'.join(path)} (data directory; "
-                             f"Vault.withFile in {src.rel}:{src.line_of(pos)}"
+                             f"The backup rules do not exclude the {kind} at {'/'.join(path)} (data directory; "
+                             f"{where} in {src.rel}:{src.line_of(pos)}"
                              f"{'' if sure else ', path partly guessed'}) from: {', '.join(leaks)}",
                              snip, severity=None if sure else "warning")
             if allow == "false":
@@ -1390,16 +1676,27 @@ class Scanner:
             return
         known = [t for t in targets if t[2] is not None]
         reported = set()
-        for src, pos, path, sure in self.vault_paths(("swift", "dart"), self.IOS_DIRS):
+        langs = ("swift", "dart")
+        paths = [(True, *v) for v in self.vault_paths(langs, self.IOS_DIRS)] + \
+                [(False, *v) for v in self.sdk_paths(langs, self.IOS_DIRS)]
+        for is_vault, src, pos, path, sure in paths:
             if path is None or path in reported:
                 continue
             if any(len(t[2]) < len(path) and path[:len(t[2])] == t[2] for t in known):
                 continue
+            if not is_vault and any(t[2] == path for t in known):
+                continue  # an SDK file with the flag on itself (the SDK rewrites it in place)
             reported.add(path)
             sure = sure and all(t[3] for t in targets)
-            where = f"Vault.withFile in {src.rel}:{src.line_of(pos)}{'' if sure else ', path partly guessed'}"
+            where = f"{'Vault.withFile' if is_vault else 'opened'} in {src.rel}:{src.line_of(pos)}" \
+                    f"{'' if sure else ', path partly guessed'}"
             on_file = [t for t in known if t[2] == path]
-            if on_file:
+            if not is_vault:
+                excluded = ", ".join(sorted({"/".join(t[2]) or "(app container)" for t in known})) or \
+                    "only directories iOS never backs up"
+                msg = (f"The backup exclusion does not cover the SDK file {'/'.join(path)} (app container; "
+                       f"{where}); excluded: {excluded}")
+            elif on_file:
                 t = on_file[0]
                 msg = (f"isExcludedFromBackup is set on the vault file {'/'.join(path)} itself ({t[0].rel}:"
                        f"{t[0].line_of(t[1])}): the library replaces the file on every write and the flag is lost; "

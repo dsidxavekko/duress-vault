@@ -145,6 +145,26 @@ class CleanApp(unittest.TestCase):
         scan(files)
         self.assertLess(time.monotonic() - start, 5)
 
+    def test_long_chain_in_an_sdk_path_scans_fast(self):
+        # The `receiver.blobName(` token backtracked exponentially on `A .A .A …(` (CodeQL).
+        files = good_app()
+        files["lib/sdk.dart"] = ("Future<void> f() async { final db = File('${(await getApplicationSupportDirectory())"
+                                 ".path}/' + A" + " .A" * 40 + "(x) + s.blobName('bdk.sqlite')); }\n")
+        start = time.monotonic()
+        scan(files)
+        self.assertLess(time.monotonic() - start, 5)
+
+    def test_member_chain_root_is_linear(self):
+        # A regex for the receiver of a member backtracked exponentially on `A.A .A .A …(` (CodeQL).
+        start = time.monotonic()
+        for chain in ("A.A" + " .A" * 100000 + "(", "A.A" + " .A" * 100000):
+            dc.Scanner._chain_root(chain)
+        self.assertLess(time.monotonic() - start, 5)
+        for before, root in (("paths", True), ("x = Store", True), ("a ?. b", True), ("this.dir", True),
+                             ("File(x)", False), ("ctx.getFilesDir()", False), (".x1", True), ("1x1", True),
+                             ("context", False)):
+            self.assertEqual(dc.Scanner._chain_root(before), root, before)
+
 
 class Words(unittest.TestCase):
     def test_revealing_words(self):
@@ -354,7 +374,9 @@ fun leaks(ctx: Context, profileId: Int) {
     val config = VaultConfig(deviceSecret = null, minUnlockMs = 750u)
 }
 """
+        # The `decoy.db` database is also an SDK-style file in the data directory that the good rules do not exclude.
         self.assertEqual(rules(scan(app)), [
+            ("android-backup", "AndroidManifest.xml", 2),
             ("clipboard-seed", "Leaks.kt", 8),
             ("device-secret", "Leaks.kt", 9),
             ("file-name", "Leaks.kt", 7),
@@ -462,6 +484,48 @@ fun open(context: Context, config: VaultConfig): Vault {
         self.assertEqual(self.vault_rules(self.KOTLIN_VAULT, '<exclude domain="file" path="x"/>',
                                           '<exclude domain="file" path="s"/>', attrs=attrs), ([], []))
 
+    KOTLIN_SDK = """\
+fun open(context: Context, config: VaultConfig, session: Session): Vault {
+    val dir = File(context.filesDir, "s").apply { mkdirs() }
+    %s
+    return Vault.withFile(File(dir, "c7").path, config)
+}
+"""
+
+    def test_sdk_file_next_to_the_vault_passes_with_the_directory_excluded(self):
+        kotlin = self.KOTLIN_SDK % 'val db = File(dir, session.blobName("bdk.sqlite"))'
+        self.assertEqual(self.vault_rules(kotlin, '<exclude domain="file" path="s"/>'), ([], []))
+
+    def test_sdk_file_the_rules_still_back_up_is_an_error(self):
+        kotlin = self.KOTLIN_SDK % 'val db = context.getDatabasePath(session.blobName("bdk.sqlite"))'
+        f, msg = self.vault_rules(kotlin, '<exclude domain="file" path="s"/>')
+        self.assertEqual(f, [("error", 2)])
+        self.assertIn("SDK file at databases/bdk.sqlite", msg[0])
+        self.assertIn("Store.kt:3", msg[0])
+        # Excluding the databases directory covers it.
+        self.assertEqual(self.vault_rules(kotlin, '<exclude domain="file" path="s"/><exclude domain="database"/>'),
+                         ([], []))
+        # A database named with a literal, from Dart's sqflite.
+        dart = GOOD_DART.replace("Vault.withFile(path: await vaultPath(), ", "Vault.open(").replace(
+            "debugPrint('wallet opened');", "await openDatabase(join(await getDatabasesPath(), 'wallet.db'));")
+        f, msg = self.vault_rules(self.KOTLIN_VAULT, '<exclude domain="file" path="s"/>', extra={"lib/main.dart": dart})
+        self.assertEqual(f, [("error", 2)])
+        self.assertIn("databases/wallet.db", msg[0])
+
+    def test_sdk_file_on_a_path_the_scan_only_guesses_is_a_warning(self):
+        kotlin = self.KOTLIN_SDK % 'val db = File(File(context.filesDir, folder), session.blobName("bdk.sqlite"))'
+        f, msg = self.vault_rules(kotlin, '<exclude domain="file" path="s"/>')
+        self.assertEqual(f, [("warning", 2)])
+        self.assertIn("partly guessed", msg[0])
+
+    def test_sdk_file_where_the_scan_cannot_place_it_or_android_never_backs_it_up_is_not_judged(self):
+        for line in ('val db = File(someDir, session.blobName("bdk.sqlite"))',
+                     'val db = File(context.noBackupFilesDir, session.blobName("bdk.sqlite"))',
+                     'val db = File(context.cacheDir, "wallet.db")'):
+            with self.subTest(line=line):
+                self.assertEqual(self.vault_rules(self.KOTLIN_SDK % line, '<exclude domain="file" path="s"/>'),
+                                 ([], []))
+
     def test_vault_android_never_backs_up_needs_no_rule(self):
         kotlin = self.KOTLIN_VAULT.replace("context.filesDir", "context.noBackupFilesDir")
         self.assertEqual(self.vault_rules(kotlin, '<exclude domain="file" path="x"/>'), ([], []))
@@ -482,6 +546,66 @@ fun open(context: Context, config: VaultConfig): Vault {
         self.assertEqual([(f.severity, f.line) for f in found], [("error", 2)])
         self.assertIn("files/c7", found[0].message)
         self.assertIn("main.dart:10", found[0].message)
+
+    PATHS_KT = """\
+class ProfilePaths(private val context: Context) {
+    fun vaultDir(): File = File(context.filesDir, "s").apply { mkdirs() }
+    fun vaultFile(): File = File(vaultDir(), "c7")
+}
+"""
+    STORE_KT = """\
+class Store(private val paths: ProfilePaths) {
+    fun open(config: VaultConfig): Vault {
+        val file = paths.vaultFile()
+        return Vault.withFile(file.path, config)
+    }
+}
+"""
+
+    def test_vault_path_defined_in_another_kotlin_file(self):
+        extra = {"android/app/src/main/kotlin/w/Paths.kt": self.PATHS_KT}
+        f, msg = self.vault_rules(self.STORE_KT, '<exclude domain="file" path="x"/>', extra=extra)
+        self.assertEqual(f, [("error", 2)])
+        self.assertIn("files/s/c7", msg[0])
+        self.assertEqual(self.vault_rules(self.STORE_KT, '<exclude domain="file" path="s"/>', extra=extra), ([], []))
+
+    def test_vault_path_from_a_kotlin_getter_in_another_file(self):
+        paths = 'class P(val context: Context) {\n    val vaultFile: File\n        get() = File(File(context.filesDir, "s"), "c7")\n}\n'
+        store = self.STORE_KT.replace("paths.vaultFile()", "paths.vaultFile")
+        f, msg = self.vault_rules(store, '<exclude domain="file" path="x"/>',
+                                  extra={"android/app/src/main/kotlin/w/Paths.kt": paths})
+        self.assertEqual(f, [("error", 2)])
+        self.assertIn("files/s/c7", msg[0])
+
+    def test_vault_path_defined_in_another_dart_file(self):
+        app = good_app()
+        app["lib/main.dart"] = GOOD_DART.replace("await vaultPath()", "await VaultPaths.file()")
+        app["lib/paths.dart"] = ("class VaultPaths {\n  static Future<String> file() async =>\n"
+                                 "      '${(await getApplicationSupportDirectory()).path}/s/c7';\n}\n")
+        app["android/app/src/main/res/xml/extraction.xml"] = GOOD_RULES.replace('path="c7"', 'path="x"')
+        found = [f for f in scan(app) if f.rule == "android-backup"]
+        self.assertEqual([(f.severity, f.line) for f in found], [("error", 2)])
+        self.assertIn("files/s/c7", found[0].message)
+        app["android/app/src/main/res/xml/extraction.xml"] = GOOD_RULES.replace('path="c7"', 'path="s"')
+        self.assertEqual([f for f in scan(app) if f.rule == "android-backup"], [])
+
+    def test_vault_path_with_several_definitions_is_a_warning(self):
+        store = self.STORE_KT.replace("paths.vaultFile()", 'File(File(context.filesDir, "s"), paths.vaultName())')
+        one = "class A { fun vaultName(): String = \"c7\" }\n"
+        extra = {"android/app/src/main/kotlin/w/A.kt": one}
+        f, msg = self.vault_rules(store, '<exclude domain="file" path="x"/>', extra=extra)
+        self.assertEqual(f, [("error", 2)])
+        extra["android/app/src/main/kotlin/w/B.kt"] = one.replace("A", "B").replace("c7", "d8")
+        f, msg = self.vault_rules(store, '<exclude domain="file" path="x"/>', extra=extra)
+        self.assertEqual(f, [("warning", 2)])
+        self.assertIn("partly guessed", msg[0])
+
+    def test_vault_path_ignores_a_local_variable_of_another_file(self):
+        # `vaultFile` is a local there, not something Store.kt can reach: nothing to follow.
+        other = "fun f() {\n    val vaultFile = File(context.filesDir, \"zz\")\n}\n"
+        f, _ = self.vault_rules(self.STORE_KT, '<exclude domain="file" path="x"/>',
+                                extra={"android/app/src/main/kotlin/w/Other.kt": other})
+        self.assertEqual(f, [])
 
     def test_vault_path_with_a_name_the_scan_cannot_follow_is_a_warning(self):
         kotlin = self.KOTLIN_VAULT.replace('File(dir, "c7")', 'File(dir, name)')
@@ -766,10 +890,55 @@ enum Store {
         self.assertIn("on the vault file", f[0].message)
         self.assertIn("Store.swift:11", f[0].message)
 
+    def sdk_store(self, line):
+        return self.STORE.replace("    let vault = ", f"    {line}\n    let vault = ")
+
+    def test_exclusion_of_the_vault_directory_covers_an_sdk_file_next_to_it(self):
+        store = self.sdk_store('let db = dir.appendingPathComponent(session.blobName("bdk.sqlite"))')
+        self.assertEqual(rules(scan(self.ios_app(Store=store))), [])
+
+    def test_exclusion_that_leaves_an_sdk_file_out_is_an_error(self):
+        store = self.sdk_store('let db = URL.documentsDirectory.appendingPathComponent("wallet.db")')
+        f = scan(self.ios_app(Store=store))
+        self.assertEqual(rules(f), [("ios-backup", "Store.swift", 8)])
+        self.assertEqual(f[0].severity, "error")
+        self.assertIn("SDK file Documents/wallet.db", f[0].message)
+        self.assertIn("excluded: Library/Application Support/s", f[0].message)
+        # A flag on the file itself covers it.
+        store = store.replace("var values =", 'var w = URL.documentsDirectory.appendingPathComponent("wallet.db")\n'
+                              "    var wv = URLResourceValues()\n    wv.isExcludedFromBackup = true\n"
+                              "    try w.setResourceValues(wv)\n    var values =")
+        self.assertEqual(rules(scan(self.ios_app(Store=store))), [])
+
+    def test_sdk_file_in_a_guessed_ios_directory_is_a_warning_and_a_cache_is_not_judged(self):
+        store = self.sdk_store('let db = URL.documentsDirectory.appendingPathComponent(folder).appendingPathComponent'
+                               '(session.blobName("bdk.sqlite"))')
+        f = scan(self.ios_app(Store=store))
+        self.assertEqual([(x.rule, x.severity) for x in f], [("ios-backup", "warning")])
+        store = self.sdk_store('let db = URL.cachesDirectory.appendingPathComponent("wallet.db")')
+        self.assertEqual(rules(scan(self.ios_app(Store=store))), [])
+
     def test_vault_in_a_directory_ios_never_backs_up_is_not_judged(self):
         store = self.STORE.replace(".applicationSupportDirectory", ".cachesDirectory").replace(
             "var url = vault.deletingLastPathComponent()", "var url = URL.documentsDirectory")
         self.assertEqual(rules(scan(self.ios_app(Store=store))), [])
+
+    def test_exclusion_with_the_directory_defined_in_another_swift_file(self):
+        dirs = 'import Foundation\nenum Dirs {\n  static let support = URL.applicationSupportDirectory.appending(path: "s")\n}\n'
+        store = self.STORE.replace("dir.appendingPathComponent", "Dirs.support.appendingPathComponent").replace(
+            "var url = vault.deletingLastPathComponent()", "var url = URL.documentsDirectory")
+        f = scan(self.ios_app(Store=store, Dirs=dirs))
+        self.assertEqual(rules(f), [("ios-backup", "Store.swift", 13)])
+        self.assertIn("Library/Application Support/s/c7", f[0].message)
+        ok = store.replace("URL.documentsDirectory", "vault.deletingLastPathComponent()")
+        self.assertEqual(rules(scan(self.ios_app(Store=ok, Dirs=dirs))), [])
+
+    def test_exclusion_with_several_definitions_is_not_judged(self):
+        dirs = 'import Foundation\nenum Dirs {\n  static let support = URL.applicationSupportDirectory.appending(path: "s")\n}\n'
+        other = dirs.replace("Dirs", "More").replace('"s"', '"t"')
+        store = self.STORE.replace("dir.appendingPathComponent", "Dirs.support.appendingPathComponent").replace(
+            "var url = vault.deletingLastPathComponent()", "var url = URL.documentsDirectory")
+        self.assertEqual(rules(scan(self.ios_app(Store=store, Dirs=dirs, More=other))), [])
 
     HELPER = """\
 import Foundation
@@ -902,6 +1071,141 @@ let b = KdfConfig(mCostKib: 1024, tCost: 3, pCost: 1)
         app["test/vault_test.dart"] = "final k = KdfConfig(mCostKib: 8, tCost: 1, pCost: 1);\n"
         self.assertEqual(rules(scan(app)), [])
         self.assertEqual(rules(scan(app, include_tests=True)), [("weak-kdf", "vault_test.dart", 1)])
+
+
+class DeviceSecretFlow(unittest.TestCase):
+    """A device secret cleared after construction, or taken from a helper that can return null."""
+
+    def ds(self, rel, code):
+        app = good_app()
+        app[rel] = code
+        return sorted(((f.severity, f.line) for f in scan(app) if f.rule == "device-secret" and f.path.endswith(rel)),
+                      key=lambda x: x[1])
+
+    def test_long_chain_as_secret_scans_fast(self):
+        # The helper-call regex backtracked exponentially on `A .A .A …(` (CodeQL).
+        code = "final c = VaultConfig(deviceSecret: A" + " .A" * 40 + "(, minUnlockMs: 750);\n"
+        start = time.monotonic()
+        self.assertEqual(self.ds("lib/c.dart", code), [])
+        self.assertLess(time.monotonic() - start, 5)
+
+    def test_dart_cleared(self):
+        self.assertEqual(self.ds("lib/c.dart", """\
+final a = base.copyWith(deviceSecret: null, minUnlockMs: 750);
+final b = base.copyWith(minUnlockMs: 750);
+final c = base.copyWith(deviceSecret: secret);
+"""), [("error", 1)])
+
+    def test_dart_nullable_helper(self):
+        head = "Future<Uint8List?> load() async => null;\nFuture<Uint8List> strict() async => Uint8List(32);\n"
+        self.assertEqual(self.ds("lib/n.dart", head + """\
+Future<void> a() async {
+  final secret = await load();
+  final c = VaultConfig(deviceSecret: secret);
+  final d = VaultConfig(deviceSecret: await load());
+  final e = base.copyWith(deviceSecret: secret);
+}
+"""), [("warning", 5), ("warning", 6), ("warning", 7)])
+        self.assertEqual(self.ds("lib/n2.dart", head + """\
+Future<void> a() async {
+  final s1 = await load();
+  final c = VaultConfig(deviceSecret: s1!);
+  final s2 = await load() ?? (throw StateError('x'));
+  final d = VaultConfig(deviceSecret: s2);
+  final s3 = await load();
+  if (s3 == null) throw StateError('x');
+  final e = VaultConfig(deviceSecret: s3);
+  final s4 = await strict();
+  final f = VaultConfig(deviceSecret: s4);
+  final g = VaultConfig(deviceSecret: await strict());
+  final h = VaultConfig(deviceSecret: await load() ?? (throw StateError('x')));
+  final i = VaultConfig(deviceSecret: secret);
+  final j = VaultConfig(deviceSecret: other.read());
+  final k = VaultConfig(deviceSecret: keys?.read() ?? (throw StateError('x')));
+  final l = VaultConfig(deviceSecret: keys?.read()!);
+}
+"""), [])
+        self.assertEqual(self.ds("lib/n3.dart", """\
+Future<void> a(MethodChannel ch) async {
+  final c = VaultConfig(deviceSecret: await ch.invokeMethod<Uint8List>('deviceSecret'));
+}
+"""), [("warning", 2)])
+
+    def test_kotlin(self):
+        head = "fun load(): ByteArray? = null\nfun strict(): ByteArray = ByteArray(32)\n"
+        self.assertEqual(self.ds("android/app/src/main/kotlin/w/N.kt", head + """\
+fun a(base: VaultConfig) {
+    val secret = load()
+    val c = VaultConfig(deviceSecret = secret)
+    val d = VaultConfig(deviceSecret = load())
+    val e = base.copy(deviceSecret = null)
+    val f = base.copy(deviceSecret = secret)
+    base.deviceSecret = null
+    val g = VaultConfig(deviceSecret = keyStore?.getKey()?.encoded)
+    base?.deviceSecret = null
+    base.deviceSecret = strict()
+    if (base.deviceSecret == null) return
+}
+"""), [("warning", 5), ("warning", 6), ("error", 7), ("warning", 8), ("error", 9), ("warning", 10), ("error", 11)])
+        self.assertEqual(self.ds("android/app/src/main/kotlin/w/N2.kt", head + """\
+fun a() {
+    val s1 = load()
+    val c = VaultConfig(deviceSecret = s1!!)
+    val s2 = load() ?: error("none")
+    val d = VaultConfig(deviceSecret = s2)
+    val s3 = requireNotNull(load())
+    val e = VaultConfig(deviceSecret = s3)
+    val f = VaultConfig(deviceSecret = load()!!)
+    val g = VaultConfig(deviceSecret = strict())
+    val s4 = strict()
+    val h = VaultConfig(deviceSecret = s4)
+    val i = VaultConfig(deviceSecret = load() ?: throw IllegalStateException())
+    val j = VaultConfig(deviceSecret = keys?.read() ?: error("none"))
+    val k = VaultConfig(deviceSecret = keys?.read()!!)
+}
+"""), [])
+
+    def test_swift(self):
+        head = "func load() -> Data? { nil }\nfunc strict() throws -> Data { Data() }\n"
+        self.assertEqual(self.ds("ios/Runner/N.swift", head + """\
+func a(base: VaultConfig) {
+  let secret = load()
+  let c = VaultConfig(deviceSecret: secret)
+  let d = VaultConfig(deviceSecret: load())
+  var e = base
+  e.deviceSecret = nil
+  let s2 = try? strict()
+  let f = VaultConfig(deviceSecret: s2)
+  let g = VaultConfig(deviceSecret: try? strict())
+  let h = VaultConfig(deviceSecret: keychain?.read())
+}
+"""), [("warning", 5), ("warning", 6), ("error", 8), ("warning", 10), ("warning", 11), ("warning", 12)])
+        self.assertEqual(self.ds("ios/Runner/N2.swift", head + """\
+func a() throws {
+  guard let s1 = load() else { return }
+  let c = VaultConfig(deviceSecret: s1)
+  let s2 = load()!
+  let d = VaultConfig(deviceSecret: s2)
+  let e = VaultConfig(deviceSecret: try strict())
+  let f = VaultConfig(deviceSecret: load()!)
+  let g = VaultConfig(deviceSecret: try! strict())
+  let h = VaultConfig(deviceSecret: load() ?? Data(count: 32))
+  let i = VaultConfig(deviceSecret: keychain?.read() ?? Data(count: 32))
+  let j = VaultConfig(deviceSecret: (try? strict())!)
+}
+"""), [])
+
+    def test_unknown_helper_is_not_reported(self):
+        # A helper declared in another file, an overloaded one and a parameter: nothing to judge.
+        self.assertEqual(self.ds("lib/u.dart", """\
+Future<Uint8List?> load(int a) async => null;
+Future<Uint8List?> load(String a) async => null;
+Future<void> a(Uint8List? secret) async {
+  final c = VaultConfig(deviceSecret: secret);
+  final d = VaultConfig(deviceSecret: await load(1));
+  final e = VaultConfig(deviceSecret: await elsewhere());
+}
+"""), [])
 
 
 class Cli(unittest.TestCase):
