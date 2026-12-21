@@ -720,6 +720,126 @@ struct LockView: View {
                                                                    "isExcludedFromBackup = false")
         self.assertEqual(rules(scan(app)), [("ios-backup", "Runner.xcodeproj", None)])
 
+    STORE = """\
+import Foundation
+enum Store {
+  static var dir: URL {
+    FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+      .appendingPathComponent("s", isDirectory: true)
+  }
+  static func open(secret: Data) throws -> Vault {
+    let vault = dir.appendingPathComponent("c7")
+    var url = vault.deletingLastPathComponent()
+    var values = URLResourceValues()
+    values.isExcludedFromBackup = true
+    try url.setResourceValues(values)
+    return try Vault.withFile(path: vault.path, config: VaultConfig(deviceSecret: secret))
+  }
+}
+"""
+
+    @staticmethod
+    def ios_app(**files):
+        """An iOS app whose only backup exclusion is the one in the given files."""
+        app = good_app()
+        del app["lib/main.dart"]
+        app["ios/Runner/SceneDelegate.swift"] = GOOD_SWIFT.split("func protect")[0]
+        app.update({f"ios/Runner/{name}.swift": text for name, text in files.items()})
+        return app
+
+    def test_exclusion_of_the_vault_directory_passes(self):
+        self.assertEqual(rules(scan(self.ios_app(Store=self.STORE))), [])
+
+    def test_exclusion_of_another_directory_is_an_error(self):
+        store = self.STORE.replace("var url = vault.deletingLastPathComponent()",
+                                   "var url = URL.documentsDirectory.appending(path: \"s\")")
+        f = scan(self.ios_app(Store=store))
+        self.assertEqual(rules(f), [("ios-backup", "Store.swift", 13)])
+        self.assertEqual(f[0].severity, "error")
+        self.assertIn("Library/Application Support/s/c7", f[0].message)
+        self.assertIn("excluded: Documents/s", f[0].message)
+
+    def test_exclusion_on_the_vault_file_is_an_error(self):
+        store = self.STORE.replace("vault.deletingLastPathComponent()", "vault")
+        f = scan(self.ios_app(Store=store))
+        self.assertEqual(rules(f), [("ios-backup", "Store.swift", 13)])
+        self.assertIn("on the vault file", f[0].message)
+        self.assertIn("Store.swift:11", f[0].message)
+
+    def test_vault_in_a_directory_ios_never_backs_up_is_not_judged(self):
+        store = self.STORE.replace(".applicationSupportDirectory", ".cachesDirectory").replace(
+            "var url = vault.deletingLastPathComponent()", "var url = URL.documentsDirectory")
+        self.assertEqual(rules(scan(self.ios_app(Store=store))), [])
+
+    HELPER = """\
+import Foundation
+let vaultDir = URL.applicationSupportDirectory.appending(path: "s")
+func protect(_ url: URL) throws {
+  var u = url
+  try (u as NSURL).setResourceValue(true, forKey: .isExcludedFromBackupKey)
+}
+func open(secret: Data) throws -> Vault {
+  try protect(vaultDir)
+  return try Vault.withFile(path: "\\(vaultDir.path)/c7", config: VaultConfig(deviceSecret: secret))
+}
+"""
+
+    def test_exclusion_through_a_helper_is_followed_to_its_callers(self):
+        self.assertEqual(rules(scan(self.ios_app(Store=self.HELPER))), [])
+        wrong = self.HELPER.replace("try protect(vaultDir)", "try protect(URL.documentsDirectory)")
+        self.assertEqual(rules(scan(self.ios_app(Store=wrong))), [("ios-backup", "Store.swift", 9)])
+        # A second caller the scan cannot follow could be the vault's directory: nothing is judged.
+        unknown = wrong.replace("func open(", "func other(_ d: URL) throws { try protect(d) }\nfunc open(")
+        self.assertEqual(rules(scan(self.ios_app(Store=unknown))), [])
+
+    def test_exclusion_the_scan_cannot_follow_is_not_judged(self):
+        app = self.ios_app(Store=self.STORE.replace("var url = vault.deletingLastPathComponent()",
+                                                    "var url = URL.documentsDirectory"))
+        app["ios/Runner/SceneDelegate.swift"] = GOOD_SWIFT  # protect(url) without callers
+        self.assertEqual(rules(scan(app)), [])
+
+    CHANNEL_DART = """\
+import 'package:duress/duress.dart';
+const _device = MethodChannel('w/device');
+Future<String> vaultPath() async {
+  final dir = Directory('${(await getApplicationSupportDirectory()).path}/s');
+  await _device.invokeMethod<void>('excludeFromBackup', dir.path);
+  return '${dir.path}/c7';
+}
+Future<bool?> excluded(String p) => _device.invokeMethod<bool>('isExcludedFromBackup', p);
+Future<void> open(Uint8List secret) async {
+  final path = await vaultPath();
+  Vault.withFile(path: path, config: VaultConfig(deviceSecret: secret));
+}
+"""
+    CHANNEL_SWIFT = """\
+import Flutter
+func register(_ channel: FlutterMethodChannel) {
+  channel.setMethodCallHandler { call, result in
+    guard let path = call.arguments as? String else { return }
+    Backup.exclude(path)
+  }
+}
+enum Backup {
+  static func exclude(_ path: String) {
+    var url = URL(fileURLWithPath: path, isDirectory: true)
+    var values = URLResourceValues()
+    values.isExcludedFromBackup = true
+    try? url.setResourceValues(values)
+  }
+}
+"""
+
+    def test_flutter_channel_is_judged_on_the_dart_side(self):
+        app = self.ios_app(Channel=self.CHANNEL_SWIFT)
+        app["lib/main.dart"] = self.CHANNEL_DART
+        self.assertEqual([f for f in scan(app) if f.rule == "ios-backup"], [])
+        app["lib/main.dart"] = self.CHANNEL_DART.replace("'excludeFromBackup', dir.path",
+                                                         "'excludeFromBackup', '${dir.path}/c7'")
+        f = [f for f in scan(app) if f.rule == "ios-backup"]
+        self.assertEqual(rules(f), [("ios-backup", "main.dart", 11)])
+        self.assertIn("on the vault file", f[0].message)
+
     def test_missing_backup_exclusion_and_blur(self):
         app = good_app()
         app["ios/Runner/SceneDelegate.swift"] = "import UIKit\n"
