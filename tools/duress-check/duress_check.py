@@ -910,6 +910,19 @@ class Scanner:
         "noBackupFilesDir": None, "getNoBackupFilesDir": None, "cacheDir": None, "getCacheDir": None,
         "codeCacheDir": None, "getCodeCacheDir": None, "getTemporaryDirectory": None,
     }
+    # The same on iOS, as a path under the app's container; None: iOS never backs it up (Library/Caches, tmp).
+    # path_provider's getTemporaryDirectory is Library/Caches on iOS.
+    IOS_DIRS: dict[str, tuple[str, ...] | None] = {
+        "getApplicationSupportDirectory": ("Library", "Application Support"),
+        "applicationSupportDirectory": ("Library", "Application Support"),
+        "getApplicationDocumentsDirectory": ("Documents",), "documentDirectory": ("Documents",),
+        "documentsDirectory": ("Documents",), "getLibraryDirectory": ("Library",), "libraryDirectory": ("Library",),
+        "NSHomeDirectory": (), "homeDirectory": (),
+        "getTemporaryDirectory": None, "getApplicationCacheDirectory": None, "cachesDirectory": None,
+        "temporaryDirectory": None, "NSTemporaryDirectory": None,
+    }
+    # Calls and properties that step up to the parent directory.
+    PATH_UP = {"parent", "parentFile", "getParentFile", "getParent", "deletingLastPathComponent", "dirname"}
     BACKUP_DOMAINS = {"root": (), "file": ("files",), "database": ("databases",), "sharedpref": ("shared_prefs",)}
     # Words in a path expression that add nothing to the path.
     PATH_NOISE = {
@@ -917,6 +930,9 @@ class Scanner:
         "run", "it", "this", "mkdirs", "mkdir", "createSync", "create", "existsSync", "absolutePath",
         "canonicalPath", "toString", "context", "ctx", "applicationContext", "requireContext", "getApplicationContext",
         "join", "p", "resolve", "toFile", "toPath", "recursive", "true", "false", "return",
+        # Swift
+        "try", "nil", "as", "self", "FileManager", "default", "urls", "first", "userDomainMask", "for", "in",
+        "appendingPathComponent", "appending", "component", "standardizedFileURL", "resolvingSymlinksInPath",
     }
     VAR_DEF = r"(?:(?:val|var|let|final|const)\s+(?:[\w<>?.]+\s+)?|\b(?:String|File|Directory|Path)\s+)"
 
@@ -942,64 +958,88 @@ class Scanner:
         m = re.search(self.VAR_DEF + re.escape(name) + r"\s*(?::\s*[\w?<>.]+\s*)?=(?![=>])\s*", src.skel)
         if m:
             return src.code[m.end():self._expr_end(src, m.end())]
+        # A Swift computed property: `var name: URL { … }`.
+        m = re.search(r"\b(?:var|let)\s+" + re.escape(name) + r"\s*:\s*[\w?<>.]+\s*\{", src.skel)
+        if m:
+            return self._body_value(src, m.end() - 1)
         for m in re.finditer(r"(?<![\w.])" + re.escape(name) + r"\s*\(", src.skel):
             line = src.skel[src.skel.rfind("\n", 0, m.start()) + 1:m.start()]
             if not re.search(r"\b(?:fun|func|def)\s+$|^\s*(?:static\s+)?[\w<>?, ]+\s+$", line) or \
                     re.search(r"\b(?:return|await|new|throw)\s+$|[=(,]\s*$", line):
                 continue
             close = _skip_group(src.skel, m.end() - 1, "(", ")")
-            rest = re.match(r"\s*(?:(?::|->)\s*[\w<>?.]+\s*)?(?:throws\s*)?(?:async\s*)?(=>|=|\{)\s*", src.skel[close:])
+            rest = re.match(r"\s*(?:async\s*)?(?:throws\s*)?(?:(?::|->)\s*[\w<>?.]+\s*)?(?:throws\s*)?(?:async\s*)?"
+                            r"(=>|=|\{)\s*", src.skel[close:])
             if not rest:
                 continue
             body = close + rest.end()
             if rest.group(1) != "{":
                 return src.code[body:self._expr_end(src, body)]
-            end = _skip_group(src.skel, close + rest.start(1), "{", "}")
-            returns = list(re.finditer(r"\breturn\s+", src.skel[body:end]))
-            if returns:
-                start = body + returns[-1].end()
-                return src.code[start:self._expr_end(src, start)]
+            value = self._body_value(src, close + rest.start(1))
+            if value is not None:
+                return value
         return None
 
-    def _path_parts(self, src: Source, expr: str, depth: int, seen: set[str], unsure: list[str]) -> list:
-        """The pieces of a path expression in order: ("dir", path) for a known Android directory and ("name", s) for
-        each literal path component. Variables and functions it names are followed inside the same file, string
-        constants anywhere; a name the scan cannot follow goes into `unsure`."""
+    def _body_value(self, src: Source, brace: int) -> str | None:
+        """What a `{ … }` body at `brace` returns: its last `return`, or its only expression (Swift implicit
+        return)."""
+        end = _skip_group(src.skel, brace, "{", "}")
+        returns = list(re.finditer(r"\breturn\s+", src.skel[brace + 1:end - 1]))
+        if returns:
+            start = brace + 1 + returns[-1].end()
+            return src.code[start:self._expr_end(src, start)]
+        start = brace + 1
+        while start < end - 1 and src.skel[start].isspace():
+            start += 1
+        stop = self._expr_end(src, start)
+        if start < stop and not src.skel[stop:end - 1].strip() and \
+                not re.match(r"(?:let|var|val|final|if|guard|for|while|switch|do|try\s*\{)\b", src.skel[start:stop]):
+            return src.code[start:stop]
+        return None
+
+    def _path_parts(self, src: Source, expr: str, depth: int, seen: set[str], unsure: list[str], dirs: dict) -> list:
+        """The pieces of a path expression in order: ("dir", path) for a known directory in `dirs`, ("name", s) for
+        each literal path component and ("up", None) for a step to the parent. Variables and functions it names are
+        followed inside the same file, string constants anywhere; a name the scan cannot follow goes into `unsure`."""
         parts: list = []
         token = re.compile(r"""(['"])((?:(?!\1)[^\\\n]|\\.)*)\1|(?<![\w.])([A-Za-z_]\w*)|\.\s*([A-Za-z_]\w*)""")
         for m in token.finditer(expr):
             if m.group(1):
-                parts += self._literal_parts(src, m.group(2), depth, seen, unsure)
+                parts += self._literal_parts(src, m.group(2), depth, seen, unsure, dirs)
                 continue
             name = m.group(3) or m.group(4)
-            if name in self.ANDROID_DIRS:
-                parts.append(("dir", self.ANDROID_DIRS[name]))
-            elif m.group(4) or name in self.PATH_NOISE or name in seen:
-                continue
+            if name in dirs:
+                parts.append(("dir", dirs[name]))
+            elif name in self.PATH_UP:
+                parts.append(("up", None))
+            elif m.group(4) or name in self.PATH_NOISE or name in seen or re.match(r"\s*:(?!:)", expr[m.end():]):
+                continue  # a member, a word that adds nothing, or an argument label (`for:`, `path:`)
+            elif name in self._params:
+                unsure.append(name)  # a parameter of the function being judged: its callers say what it is
             elif depth < 3 and (value := self._definition(src, name)) is not None:
-                parts += self._path_parts(src, value, depth + 1, seen | {name}, unsure)
+                parts += self._path_parts(src, value, depth + 1, seen | {name}, unsure, dirs)
             elif len(set(self._constants().get(name, []))) == 1:
-                parts += self._literal_parts(src, self._constants()[name][0], depth, seen, unsure)
+                parts += self._literal_parts(src, self._constants()[name][0], depth, seen, unsure, dirs)
             elif not name[0].isupper():
                 unsure.append(name)
         return parts
 
-    def _literal_parts(self, src: Source, text: str, depth: int, seen: set[str], unsure: list[str]) -> list:
+    def _literal_parts(self, src: Source, text: str, depth: int, seen: set[str], unsure: list[str], dirs: dict) -> list:
         parts, i, plain = [], 0, ""
 
         def flush():
-            parts.extend(("name", s) for s in plain.split("/") if s and s != ".")
+            parts.extend(("up", None) if s == ".." else ("name", s) for s in plain.split("/") if s and s != ".")
 
         while i < len(text):
             if text.startswith("${", i) or text.startswith("\\(", i):
                 flush()
                 plain, end = "", _skip_group(text, i + 1, text[i + 1], "}" if text[i + 1] == "{" else ")")
-                parts += self._path_parts(src, text[i + 2:end - 1], depth, seen, unsure)
+                parts += self._path_parts(src, text[i + 2:end - 1], depth, seen, unsure, dirs)
                 i = end
             elif (m := re.match(r"\$([A-Za-z_]\w*)", text[i:])) and src.lang in ("dart", "kt"):
                 flush()
                 plain = ""
-                parts += self._path_parts(src, m.group(1), depth, seen, unsure)
+                parts += self._path_parts(src, m.group(1), depth, seen, unsure, dirs)
                 i += m.end()
             else:
                 plain += text[i]
@@ -1007,31 +1047,188 @@ class Scanner:
         flush()
         return parts
 
-    def android_vault_paths(self) -> list[tuple[Source, int, tuple[str, ...] | None, bool]]:
-        """(file, position, path under the data directory or None if Android never backs it up, sure) for every
-        `Vault.withFile` path that starts in a known Android directory."""
+    def _resolve(self, src: Source, expr: str, dirs: dict, unsure: list[str]):
+        """(base, names) of a path expression: base is the known directory it starts in (None if the platform never
+        backs it up, False if it starts nowhere the scan knows), names the components under it."""
+        base, names = False, []
+        for kind, value in self._path_parts(src, expr, 0, set(), unsure, dirs):
+            if kind == "dir":
+                base, names = value, []
+            elif kind == "name":
+                names.append(value)
+            elif names:
+                names.pop()
+            elif base:
+                base = base[:-1]
+            else:
+                unsure.append("..")
+        return base, names
+
+    @staticmethod
+    def _first_arg(src: Source, a: int, b: int) -> str:
+        cut = a
+        while cut < b and src.skel[cut] != ",":
+            cut = _skip_group(src.skel, cut, "(", ")") if src.skel[cut] == "(" else cut + 1
+        return re.sub(r"^\s*(?:_|[A-Za-z_]\w*)\s*:(?!:)\s*|^\s*path\s*=\s*", "", src.code[a:cut])
+
+    def vault_paths(self, langs: tuple[str, ...], dirs: dict) -> list[tuple[Source, int, tuple[str, ...] | None, bool]]:
+        """(file, position, path under the platform's app directory or None if the platform never backs it up, sure)
+        for every `Vault.withFile` path that starts in a directory of `dirs`."""
         out = []
         for src in self.sources:
-            if src.lang not in ("kt", "java", "dart"):
+            if src.lang not in langs:
                 continue
             for name, qual, start, a, b in src.calls():
                 if name not in ("withFile", "with_file") or (qual and not qual.endswith("Vault.")):
                     continue
-                cut = a
-                while cut < b and src.skel[cut] != ",":
-                    cut = _skip_group(src.skel, cut, "(", ")") if src.skel[cut] == "(" else cut + 1
-                arg = re.sub(r"^\s*path\s*[:=]\s*", "", src.code[a:cut])
                 unsure: list[str] = []
-                base, names = False, []
-                for kind, value in self._path_parts(src, arg, 0, set(), unsure):
-                    if kind == "dir":
-                        base, names = value, []
-                    else:
-                        names.append(value)
+                base, names = self._resolve(src, self._first_arg(src, a, b), dirs, unsure)
                 if base is False:
                     continue
                 out.append((src, start, None if base is None else base + tuple(names), not unsure and bool(names)))
         return out
+
+    def android_vault_paths(self) -> list[tuple[Source, int, tuple[str, ...] | None, bool]]:
+        return self.vault_paths(("kt", "java", "dart"), self.ANDROID_DIRS)
+
+    # ---- what an iOS app excludes from backup, to check it against the vault's path
+    _params: frozenset = frozenset()
+    EXCLUDE_CALL = re.compile(r"(?i)(?:set)?exclude[ds]?\w*FromBackup")
+    SWIFT_EXCLUDE = re.compile(r"isExcludedFromBackup\s*=(?!=)\s*(\w+)|"
+                               r"setResourceValue\s*\(\s*(\w+)\s*,\s*forKey:\s*[\w.]*ExcludedFromBackupKey")
+    # The URL a resource value is set on: `url.`, `dir.url!.`, `(url as NSURL).`
+    RECEIVER = r"((?:\([^()]*\)|[A-Za-z_]\w*)(?:\s*[?!]?\s*\.\s*[A-Za-z_]\w*)*)\s*[?!]?\s*\.\s*"
+    CHANNEL_HANDLER = re.compile(r"FlutterMethodC(?:all|hannel)|setMethodCallHandler")
+
+    @staticmethod
+    def _args(skel: str, a: int, b: int) -> list[tuple[int, int]]:
+        """Spans of the top-level arguments between a and b."""
+        out, start, i = [], a, a
+        while i < b:
+            c = skel[i]
+            if c in "([{":
+                i = _skip_group(skel, i, c, {"(": ")", "[": "]", "{": "}"}[c], b)
+                continue
+            if c == ",":
+                out.append((start, i))
+                start = i + 1
+            i += 1
+        if skel[start:b].strip():
+            out.append((start, b))
+        return out
+
+    @staticmethod
+    def _unlabel(text: str) -> str:
+        return re.sub(r"^\s*(?:_|[A-Za-z_]\w*)\s*:(?!:)\s*", "", text)
+
+    def _enclosing_func(self, src: Source, pos: int) -> tuple[str, list[str]] | None:
+        """Name and parameter names of the innermost Swift function around pos."""
+        best = None
+        for m in re.finditer(r"\bfunc\s+([A-Za-z_]\w*)\s*(?:<[^>{]*>)?\s*\(", src.skel):
+            if m.start() > pos:
+                break
+            close = _skip_group(src.skel, m.end() - 1, "(", ")")
+            brace = src.skel.find("{", close)
+            if brace < 0 or brace > pos or _skip_group(src.skel, brace, "{", "}") <= pos:
+                continue
+            params = []
+            for a, b in self._args(src.skel, m.end(), close - 1):
+                head = src.skel[a:b].split(":")[0].split()
+                params.append(head[-1] if head else "")
+            best = (m.group(1), params)
+        return best
+
+    def _ios_target(self, src: Source, pos: int, expr: str, targets: list, depth: int = 0) -> bool:
+        """Adds what `expr` (a directory or file excluded from backup) resolves to; False if the scan cannot tell.
+        A parameter of the Swift function around pos is followed to that function's callers."""
+        func = self._enclosing_func(src, pos) if src.lang == "swift" and depth < 2 else None
+        unsure: list[str] = []
+        self._params = frozenset(p for p in (func[1] if func else []) if p and p != "_")
+        try:
+            base, names = self._resolve(src, expr, self.IOS_DIRS, unsure)
+        finally:
+            self._params = frozenset()
+        if base is not False:
+            targets.append((src, pos, None if base is None else base + tuple(names), not unsure))
+            return True
+        param = next((n for n in unsure if func and n in func[1]), None)
+        if param is None:
+            return False
+        index, found = func[1].index(param), False
+        for other in self.sources:
+            if other.lang != "swift":
+                continue
+            for name, _q, start, a, b in other.calls():
+                if name != func[0] or re.search(r"\bfunc\s+$", other.skel[max(0, start - 40):start]):
+                    continue
+                args = self._args(other.skel, a, b)
+                if index >= len(args) or not self._ios_target(other, start, self._unlabel(
+                        other.code[args[index][0]:args[index][1]]), targets, depth + 1):
+                    return False
+                found = True
+        return found
+
+    def ios_backup_targets(self) -> tuple[list, list]:
+        """(targets, unresolved): what the app excludes from backup as (file, position, path under the app container
+        or None for a directory iOS never backs up, sure), and where it excludes something the scan cannot follow."""
+        targets: list = []
+        unresolved: list = []
+        channel = False
+        for src in self.sources:
+            if src.lang == "dart":
+                handled = []
+                for m in re.finditer(r"""\binvokeMethod\s*(?:<[^>()]*>)?\s*\(\s*(['"])(\w+)\1""", src.code):
+                    if not self.EXCLUDE_CALL.fullmatch(m.group(2)) and not m.group(2).startswith("is"):
+                        continue
+                    handled.append((m.start(), m.end()))
+                    if m.group(2).startswith("is"):
+                        continue  # asks whether a path is excluded
+                    channel = True
+                    open_i = src.code.index("(", m.start())
+                    args = self._args(src.skel, open_i + 1, _skip_group(src.skel, open_i, "(", ")") - 1)
+                    if len(args) < 2 or not self._ios_target(src, m.start(), src.code[args[1][0]:args[1][1]],
+                                                             targets):
+                        unresolved.append((src, m.start()))
+                for m in re.finditer(r"isExcludedFromBackup|NSURLIsExcludedFromBackupKey|[eE]xclude[ds]?FromBackup",
+                                     src.code):
+                    if not any(a <= m.start() < b for a, b in handled) and \
+                            not self.EXCLUDE_CALL.fullmatch(src.code[m.start():m.end()]):
+                        unresolved.append((src, m.start()))
+            if src.lang in ("dart", "swift"):
+                # A helper named like the action: excludeFromBackup(url), setExcludedFromBackup(dir)…
+                for name, _q, start, a, b in src.calls():
+                    if not self.EXCLUDE_CALL.fullmatch(name) or \
+                            re.search(r"\b(?:func|fun|void|Future<void>)\s+$", src.skel[max(0, start - 40):start]):
+                        continue
+                    args = self._args(src.skel, a, b)
+                    if not args or not self._ios_target(src, start, self._unlabel(src.code[args[0][0]:args[0][1]]),
+                                                        targets):
+                        unresolved.append((src, start))
+            if src.lang == "swift":
+                for m in self.SWIFT_EXCLUDE.finditer(src.skel):
+                    value = m.group(1) or m.group(2)
+                    if value in ("false",):
+                        continue
+                    receiver = None
+                    if value == "true" and m.group(2):
+                        r = re.search(self.RECEIVER + r"$", src.skel[max(0, m.start() - 200):m.start()])
+                        receiver = r.group(1) if r else None
+                    elif value == "true":
+                        holder = re.search(r"([A-Za-z_]\w*)\s*\.\s*$", src.skel[max(0, m.start() - 80):m.start()])
+                        if holder:
+                            r = re.search(self.RECEIVER + r"setResourceValues\s*\(\s*" + re.escape(holder.group(1))
+                                          + r"\b",
+                                          src.skel[m.end():m.end() + 800])
+                            receiver = r.group(1) if r else None
+                    if receiver is None or not self._ios_target(src, m.start(), receiver, targets):
+                        unresolved.append((src, m.start()))
+            elif src.lang in ("objc", "js") and re.search(r"ExcludedFromBackup", src.code):
+                unresolved.append((src, src.code.find("ExcludedFromBackup")))
+        if channel:
+            # The native end of a Flutter channel whose Dart callers were judged above.
+            unresolved = [(s, p) for s, p in unresolved
+                          if not (s.lang == "swift" and re.search(self.CHANNEL_HANDLER, s.code))]
+        return targets, unresolved
 
     def _backs_up(self, section: ET.Element, path: tuple[str, ...]) -> bool:
         """Whether a rules section (or a whole fullBackupContent) still copies the file at `path`."""
@@ -1175,6 +1372,8 @@ class Scanner:
         if not any(excludes(s.code) for s in self.sources):
             self.add("ios-backup", apps[0], None,
                      "Nothing in the code excludes files from iCloud/iTunes backup (isExcludedFromBackup)")
+        else:
+            self._judge_ios_exclusions()
         snap = re.compile(r"UIVisualEffectView|UIBlurEffect|ignoreSnapshotOnNextApplicationLaunch|"
                           r"AppLifecycleState\.inactive|\.privacySensitive\(|AppState\.addEventListener")
         if not any(snap.search(s.code) for s in self.sources) and not self._dep(
@@ -1182,6 +1381,35 @@ class Scanner:
              "react-native-privacy-snapshot")
         ):
             self.add("ios-snapshot", apps[0], None, "No blur or cover for the app-switcher snapshot found")
+
+    def _judge_ios_exclusions(self) -> None:
+        """Every exclusion the scan can follow is checked against every vault path it can follow; nothing is judged
+        while one exclusion goes somewhere the scan cannot see."""
+        targets, unresolved = self.ios_backup_targets()
+        if unresolved:
+            return
+        known = [t for t in targets if t[2] is not None]
+        reported = set()
+        for src, pos, path, sure in self.vault_paths(("swift", "dart"), self.IOS_DIRS):
+            if path is None or path in reported:
+                continue
+            if any(len(t[2]) < len(path) and path[:len(t[2])] == t[2] for t in known):
+                continue
+            reported.add(path)
+            sure = sure and all(t[3] for t in targets)
+            where = f"Vault.withFile in {src.rel}:{src.line_of(pos)}{'' if sure else ', path partly guessed'}"
+            on_file = [t for t in known if t[2] == path]
+            if on_file:
+                t = on_file[0]
+                msg = (f"isExcludedFromBackup is set on the vault file {'/'.join(path)} itself ({t[0].rel}:"
+                       f"{t[0].line_of(t[1])}): the library replaces the file on every write and the flag is lost; "
+                       f"set it on the vault's directory ({where})")
+            else:
+                excluded = ", ".join(sorted({"/".join(t[2]) or "(app container)" for t in known})) or \
+                    "only directories iOS never backs up"
+                msg = (f"The backup exclusion does not cover the vault at {'/'.join(path)} (app container; {where}); "
+                       f"excluded: {excluded}")
+            self.add_at("ios-backup", src, pos, msg, severity=None if sure else "warning")
 
     # ---- dependencies
     def _dep(self, names) -> bool:
