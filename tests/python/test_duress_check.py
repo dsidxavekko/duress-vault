@@ -145,6 +145,17 @@ class CleanApp(unittest.TestCase):
         scan(files)
         self.assertLess(time.monotonic() - start, 5)
 
+    def test_member_chain_root_is_linear(self):
+        # A regex for the receiver of a member backtracked exponentially on `A.A .A .A …(` (CodeQL).
+        start = time.monotonic()
+        for chain in ("A.A" + " .A" * 100000 + "(", "A.A" + " .A" * 100000):
+            dc.Scanner._chain_root(chain)
+        self.assertLess(time.monotonic() - start, 5)
+        for before, root in (("paths", True), ("x = Store", True), ("a ?. b", True), ("this.dir", True),
+                             ("File(x)", False), ("ctx.getFilesDir()", False), (".x1", True), ("1x1", True),
+                             ("context", False)):
+            self.assertEqual(dc.Scanner._chain_root(before), root, before)
+
 
 class Words(unittest.TestCase):
     def test_revealing_words(self):

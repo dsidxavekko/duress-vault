@@ -1088,10 +1088,44 @@ class Scanner:
     def _chain_root(before: str) -> bool:
         """True if the member after `before` hangs off a variable or a type name (`paths.`, `Store.`), not off a
         call such as `File(x).` or a standard-library word."""
-        m = re.search(r"([A-Za-z_]\w*)\s*[?!]?\s*(?:\.\s*[A-Za-z_]\w*\s*(?:\([^()]*\))?\s*[?!]?\s*)*$", before)
-        if not m:
-            return False
-        root = m.group(1)
+        # Walked from the end, without a regular expression: a chain such as `a .b .c …` stays linear.
+        s, i = before, len(before)
+
+        def skip_space(k: int) -> int:
+            while k and before[k - 1].isspace():
+                k -= 1
+            return k
+
+        last = None  # the element after the last dot: the root if the chain cannot go further back
+        while True:
+            i = skip_space(i)
+            if i and s[i - 1] in "?!":
+                i = skip_space(i - 1)
+            called = bool(i) and s[i - 1] == ")"
+            if called:  # `member(args)`: arguments without nested brackets
+                open_i = s.rfind("(", 0, i - 1)
+                i = -1 if open_i < 0 or ")" in s[open_i + 1:i - 1] else skip_space(open_i)
+            j = i
+            while j > 0 and (s[j - 1].isalnum() or s[j - 1] == "_"):
+                j -= 1
+            while j < i and s[j].isdigit():
+                j += 1
+            if i < 0 or j == i:
+                if last is None or last[1]:
+                    return False
+                root = last[0]
+                break
+            k = skip_space(j)
+            if k and s[k - 1] == ".":
+                last, i = (s[j:i], called), k - 1
+                continue
+            if called:  # the root is a call (`File(x).`), not a variable or a type
+                if last is None or last[1]:
+                    return False
+                root = last[0]
+                break
+            root = s[j:i]
+            break
         return root in ("this", "self") or root not in Scanner.PATH_NOISE
 
     def _member_follows(self, src: Source, rest: str) -> bool:
