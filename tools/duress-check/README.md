@@ -173,7 +173,7 @@ next to wallet, profile, vault, account, seed or PIN; a hidden balance is not a 
 is a UI string, not a setting.
 | `log-leak` | error | Logs, crash reports and analytics (`print`, `debugPrint`, `debugPrintSynchronously`, `Log.d`, `Timber` (also `Timber.tag(…)`), `NSLog`, `logger.*`, `log?.call`, `logEvent`, Crashlytics, Sentry, …) that name a profile |
 | `clipboard-seed` | error | A seed phrase, mnemonic or private key copied to the clipboard: by name (`mnemonic`, `secret`, `words`, `keyBytes`, …, also inside string interpolation) or through a local variable assigned from one; values named as public (`address`, `xpub`, …) pass |
-| `device-secret` | error | `VaultConfig` without a device secret, or with `null`/`nil` |
+| `device-secret` | error | `VaultConfig` without a device secret, or with `null`/`nil`; a secret cleared after construction (`copyWith(deviceSecret: null)`, `copy(deviceSecret = null)`, `config.deviceSecret = null`). A warning when the secret comes from a helper declared in the same file that returns a nullable type, or from `?.`, `as?`, `try?` or a platform-channel `invokeMethod<T>`, with no null check |
 | `unlock-padding` | error | `VaultConfig(minUnlockMs: 0)` (the padding that hides which PIN was entered is off); a literal below the default 750 ms is a warning |
 | `weak-kdf` | warning | `KdfConfig` with a literal `mCostKib` below 65536 (64 MiB) or `tCost` below 3: every PIN becomes cheaper to guess |
 | `app-storage` | warning | `Vault.withStorage(…)` or `Vault.withStorageAndLockFile(…)`: the app's storage must replace bytes atomically and never go back to an older copy; with `withStorage` it must also be opened from one process only; `Vault.withFile` does all of this |
@@ -222,8 +222,8 @@ reported.
   file (`paths.vaultFile()`) is not judged. On iOS nothing is judged while one exclusion goes somewhere the scan
   cannot follow (a value from a channel without a Dart caller, Objective-C, React Native).
 - Data flow beyond one step inside a file: a file name or log message built in another function or file, a value
-  passed through fields or parameters, or a device secret cleared after construction
-  (`config.copyWith(deviceSecret: null)`) or one taken from a helper that can return null. Names are judged by
+  passed through fields or parameters, or a device secret from a helper declared in another file or
+  with a null check the scan cannot see (a name checked anywhere in the file is not reported). Names are judged by
   their words, so a secret held in a variable with a neutral name is not seen. `minUnlockMs` and `KdfConfig` are
   judged only when written as integer literals in the call.
 - Anything that happens at run time: that is what the PIN scenario and the timing check are for (above).

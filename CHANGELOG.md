@@ -27,6 +27,10 @@ otherwise one slot at a time as each PIN is used ([SPEC §10.3](docs/SPEC.md#103
   reports an error when no exclusion covers the vault's directory or when the flag is set on the vault file itself
   (the library replaces the file on every write, so the flag is lost). Nothing is judged while one exclusion goes
   somewhere the scan cannot follow. Before, any `isExcludedFromBackup` passed.
+- `duress-check` follows the device secret one step further. A secret cleared after construction
+  (`copyWith(deviceSecret: null)`, Kotlin `copy(deviceSecret = null)`, `config.deviceSecret = null` in Kotlin and
+  Swift) is an error. A secret taken from a helper declared in the same file with a nullable return type, or from
+  `?.`, `as?` or `try?`, with no null check, is a warning.
 
 ### Project
 

@@ -502,12 +502,81 @@ class Scanner:
             if src.lang == "js":
                 self._scan_text_inputs(src)
             self._scan_calls(src)
+            self._scan_secret_assignments(src)
             self._scan_keychain(src)
             self._scan_misc(src)
 
     def _named(self, args: str, name: str) -> str | None:
         m = re.search(r"(?<![\w.])" + name + r"\s*[:=]\s*([^,\n)]+)", args)
         return m.group(1).strip() if m else None
+
+    def _arg_value(self, src: Source, a: int, b: int, name: str) -> str:
+        """The whole expression of the named argument `name` inside the call arguments src.code[a:b]."""
+        m = re.search(r"(?<![\w.])`?" + name + r"`?\s*[:=]\s*", src.skel[a:b])
+        if not m:
+            return ""
+        i, depth = a + m.end(), 0
+        while i < b:
+            c = src.skel[i]
+            if c in "([{":
+                depth += 1
+            elif c in ")]}":
+                depth -= 1
+            elif c == "," and depth == 0:
+                break
+            i += 1
+        return src.code[a + m.end():i].strip()
+
+    # An expression that proves the value is not null (or stops on null).
+    NONNULL = re.compile(r"[\w)\]]!(?!=)|\?\?|\?:|\brequireNotNull\b|\bcheckNotNull\b|\bguard\s+let\b|\bif\s+let\b")
+    # An expression that is optional by construction.
+    OPTIONAL = re.compile(r"\?\.(?!\.)|\bas\?|\btry\?|\binvokeMethod\s*<")
+    FN_DECL = {
+        "dart": r"(?m)^[ \t]*(?:static\s+|external\s+)*([\w<>?,.\[\] ]+?)\s+{n}\s*(?:<[^>]*>)?\s*\([^)]*\)\s*(?:async\s*)?(?:=>|\{{)",
+        "kt": r"\bfun\s+(?:<[^>]+>\s*)?(?:[\w.]+\.)?{n}\s*\([^)]*\)\s*(?::\s*([\w<>?.,\[\] ]+?))?\s*(?:=|\{{)",
+        "swift": r"\bfunc\s+{n}\s*(?:<[^>]*>)?\s*\([^)]*\)\s*(?:async\s+)?(?:throws\s+)?(?:->\s*([\w<>?.\[\]: ]+?))?\s*\{{",
+    }
+
+    def _nullable_secret(self, src: Source, expr: str, depth: int = 0) -> str | None:
+        """Why the expression given as a device secret can be null (a short description), or None when it cannot
+        be told or a null check is visible. Looks one function or variable deep inside the same file."""
+        e = re.sub(r"^(?:await|try)\s+", "", expr.strip())
+        if not e or self.NONNULL.search(e):
+            return None
+        if self.OPTIONAL.search(e):
+            return "an optional expression (`?.`, `as?`, `try?` or a platform-channel call that returns null)"
+        m = re.fullmatch(r"[A-Za-z_]\w*", e)
+        if m and depth < 2:
+            n = re.escape(e)
+            # Any null check on the name anywhere in the file: judging scopes is beyond this scan.
+            if re.search(rf"\b{n}\s*(?:[!=]=\s*(?:null|nil)\b|!)|\b(?:null|nil)\s*[!=]=\s*{n}\b|"
+                         rf"\b(?:guard|if)\s+(?:let|var)\s+{n}\b|\b(?:requireNotNull|checkNotNull)\s*\(\s*{n}\b|"
+                         rf"\b{n}\s*(?:\?\?|\?:)|\b{n}\s+(?:is|as)\b|\bcase\b[^)\n]*\b{n}\b", src.skel):
+                return None
+            if len(re.findall(self.VAR_DEF + n + r"\b", src.skel)) != 1:
+                return None
+            value = self._definition(src, e)
+            return self._nullable_secret(src, value, depth + 1) if value else None
+        call = re.fullmatch(r"(?:[A-Za-z_]\w*\s*[?!]?\s*\.\s*)*([A-Za-z_]\w*)\s*\((?:[^()]|\([^()]*\))*\)", e)
+        decl = self.FN_DECL.get(src.lang)
+        if not call or not decl:
+            return None
+        fn = call.group(1)
+        found = list(re.finditer(decl.format(n=re.escape(fn)), src.skel))
+        if len(found) != 1 or not found[0].group(1):
+            return None
+        rtype = found[0].group(1).strip()
+        if rtype.split()[-1] in ("return", "await", "else", "new", "throw") or not (
+                rtype.endswith("?") or re.fullmatch(r"Future<.*\?>", rtype)):
+            return None
+        return f"`{fn}()`, which returns `{rtype}` and is not checked for null"
+
+    def _scan_secret_assignments(self, src: Source) -> None:
+        """`config.deviceSecret = null` (Kotlin and Swift records are mutable; the Dart fields are final)."""
+        if src.lang not in ("kt", "swift", "java"):
+            return
+        for m in re.finditer(r"[\w)\]]\s*[?!]?\.\s*`?(?:deviceSecret|device_secret)`?\s*=(?!=)\s*(null|nil)\b", src.skel):
+            self.add_at("device-secret", src, m.start(), f"the device secret is cleared after construction ({m.group(1)})")
 
     def _scan_calls(self, src: Source) -> None:
         for name, qual, start, a, b in src.calls():
@@ -576,6 +645,9 @@ class Scanner:
                     self.add_at("device-secret", src, start, "VaultConfig(…) without deviceSecret")
                 elif ds is not None and ds in ("null", "nil", "None"):
                     self.add_at("device-secret", src, start, f"VaultConfig(…) with deviceSecret {ds}")
+                elif ds is not None and (why := self._nullable_secret(src, self._arg_value(src, a, b, "deviceSecret"))):
+                    self.add_at("device-secret", src, start, f"VaultConfig(…) takes its deviceSecret from {why}",
+                                severity="warning")
                 allow = self._named(args, "allowWithoutDeviceSecret") or self._named(args, "allow_without_device_secret")
                 if allow in ("true", "True"):
                     self.add_at("device-secret", src, start,
@@ -586,6 +658,14 @@ class Scanner:
                                 "VaultConfig(…) turns the minimum unlock time off (minUnlockMs 0)" if ms == 0 else
                                 f"VaultConfig(…) lowers minUnlockMs to {ms} ms (default {MIN_UNLOCK_MS})",
                                 severity=None if ms == 0 else "warning")
+                continue
+            if name in ("copy", "copyWith", "replace") and (
+                    ds := self._named(args, "deviceSecret") or self._named(args, "device_secret")) is not None:
+                if ds in ("null", "nil", "None"):
+                    self.add_at("device-secret", src, start, f"{full}(…) clears the device secret (deviceSecret {ds})")
+                elif why := self._nullable_secret(src, self._arg_value(src, a, b, "deviceSecret")):
+                    self.add_at("device-secret", src, start, f"{full}(…) sets the deviceSecret from {why}",
+                                severity="warning")
                 continue
             if name == "KdfConfig":
                 m = _int_literal(self._named(args, "mCostKib") or self._named(args, "m_cost_kib"))
