@@ -1163,6 +1163,75 @@ let b = KdfConfig(mCostKib: 1024, tCost: 3, pCost: 1)
 """)
         self.assertEqual(sorted(sw), [("unlock-padding", "warning", 1), ("weak-kdf", "warning", 2)])
 
+    def test_dart_constants_and_expressions(self):
+        got = self.findings("lib/cfg.dart", """\
+const kFast = 300;
+final int kSlow = 2 * 500 + 250;
+const kMem = 64 * 1024;
+const kLow = 1 << 12;
+final a = VaultConfig(deviceSecret: s, minUnlockMs: kFast);
+final b = VaultConfig(deviceSecret: s, minUnlockMs: kSlow);
+final c = KdfConfig(mCostKib: kLow, tCost: 3, pCost: 1);
+final d = KdfConfig(mCostKib: kMem, tCost: 3, pCost: 1);
+final e = KdfConfig(mCostKib: 64_000, tCost: (1 + 1).toInt(), pCost: 1);
+final f = VaultConfig(deviceSecret: s, minUnlockMs: measured());
+final g = VaultConfig(deviceSecret: s, minUnlockMs: kFast * 4);
+final h = KdfConfig(mCostKib: 1 << 16, tCost: 3, pCost: 1);
+""")
+        self.assertEqual(sorted(got), [("unlock-padding", "warning", 5), ("weak-kdf", "warning", 7),
+                                       ("weak-kdf", "warning", 9)])
+
+    def test_kotlin_constants_and_casts(self):
+        got = self.findings("android/app/src/main/kotlin/w/Cfg.kt", """\
+const val FAST = 300L
+private val MEM = 64 * 1024
+object Defaults { const val PASSES: UInt = 2u }
+val a = VaultConfig(deviceSecret = s, minUnlockMs = FAST.toULong())
+val b = KdfConfig(mCostKib = MEM.toUInt(), tCost = Defaults.PASSES, pCost = 1u)
+val c = VaultConfig(deviceSecret = s, minUnlockMs = (FAST * 3).toULong())
+val d = KdfConfig(mCostKib = MEM.toUInt(), tCost = 3u, pCost = 1u)
+val e = VaultConfig(deviceSecret = s, minUnlockMs = unknown.toULong())
+""")
+        self.assertEqual(sorted(got), [("unlock-padding", "warning", 4), ("weak-kdf", "warning", 5)])
+
+    def test_swift_constants_and_casts(self):
+        got = self.findings("ios/Runner/Cfg.swift", """\
+let fast = 100
+let mem: UInt32 = 1 << 10
+let a = VaultConfig(deviceSecret: s, minUnlockMs: UInt64(fast))
+let b = KdfConfig(mCostKib: mem, tCost: UInt32(3), pCost: 1)
+let c = VaultConfig(deviceSecret: s, minUnlockMs: UInt64(fast * 20))
+let d = KdfConfig(mCostKib: UInt32(64 * 1024), tCost: 3, pCost: 1)
+let e = VaultConfig(deviceSecret: s, minUnlockMs: slowest)
+""")
+        self.assertEqual(sorted(got), [("unlock-padding", "warning", 3), ("weak-kdf", "warning", 4)])
+
+    def test_constant_in_another_file(self):
+        app = good_app()
+        app["android/app/src/main/kotlin/w/Limits.kt"] = "object Limits { const val MIN_MS = 200L }\n"
+        app["android/app/src/main/java/w/Other.java"] = "class Other { static final long OTHER_MS = 100; }\n"
+        app["android/app/src/main/kotlin/w/Cfg.kt"] = (
+            "val a = VaultConfig(deviceSecret = s, minUnlockMs = Limits.MIN_MS.toULong())\n"
+            "val b = VaultConfig(deviceSecret = s, minUnlockMs = Other.OTHER_MS.toULong())\n"
+            "val c = VaultConfig(deviceSecret = s, minUnlockMs = TWICE.toULong())\n")
+        app["android/app/src/main/kotlin/w/A.kt"] = "const val TWICE = 100L\n"
+        app["android/app/src/main/kotlin/w/B.kt"] = "const val TWICE = 900L\n"
+        got = [(f.rule, f.line) for f in scan(app) if f.path.endswith("Cfg.kt")]
+        # A name two files define differently is not guessed.
+        self.assertEqual(sorted(got), [("unlock-padding", 1), ("unlock-padding", 2)])
+
+    def test_constants_cycles_and_long_input_stay_fast(self):
+        long_sum = " + ".join(["1"] * 5000)
+        nested = "(" * 3000 + "1" + ")" * 3000
+        code = ("const a = b;\nconst b = a;\n"
+                f"final x = VaultConfig(deviceSecret: s, minUnlockMs: a);\n"
+                f"final y = VaultConfig(deviceSecret: s, minUnlockMs: {long_sum});\n"
+                f"final z = VaultConfig(deviceSecret: s, minUnlockMs: {nested});\n"
+                "final w = VaultConfig(deviceSecret: s, minUnlockMs: " + "0_" * 5000 + "x);\n")
+        start = time.monotonic()
+        self.assertEqual(self.findings("lib/long.dart", code), [])
+        self.assertLess(time.monotonic() - start, 5)
+
     def test_test_directories_are_skipped(self):
         # Low KDF settings and no padding are normal in tests, which the scan skips by default.
         app = good_app()
