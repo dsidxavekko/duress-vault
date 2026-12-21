@@ -67,7 +67,8 @@ RULES = {
     "log-leak": (
         "error",
         "Profile information in logs, crash reports or analytics",
-        "Never log the profile kind, the unlock outcome or the number of profiles.",
+        "Never log the profile kind, the unlock outcome or the number of profiles, nor a variable that holds the PIN "
+        "or the device secret.",
         "§2",
     ),
     "clipboard-seed": (
@@ -601,7 +602,19 @@ class Scanner:
                                 + self._ident_note(sev), severity=sev)
                 elif PROFILE_INTERP.search(args):
                     self.add_at("per-profile-name", src, start, f"{full}(…) uses a settings key built from a profile")
+                elif not (name in self.SECURE_STORAGE_CALLS and not self.STORAGE_CALLS.match(name)
+                          and "forKey" not in args) and (hit := self._secret_hit(src, a, b)):
+                    # Secure storage is where a device secret belongs; preferences and defaults are not.
+                    self.add_at("storage-key", src, start, f"{full}(…) stores '{hit[0]}', which holds {hit[1]}",
+                                severity=hit[2])
                 continue
+            if name in self.FLOW_WRITES or (name == "write" and src.lang == "swift"
+                                            and re.match(r"\s*(?:to|toFile)\s*:", args)):
+                names = [n for n in re.findall(r"[A-Za-z_]\w*", qual) if n not in ("self", "this")][:1] \
+                    if name == "write" else None
+                if hit := self._secret_hit(src, a, b, names=names):
+                    self.add_at("storage-key", src, start, f"{full}(…) writes '{hit[0]}', which holds {hit[1]}, to a "
+                                "plain file", severity=hit[2])
             if name in self.FILE_CALLS or (name == "URL" and "fileURLWithPath" in args):
                 if name in ("join", "resolve", "Path") and not re.search(r"['\"`]", args):
                     continue
@@ -630,6 +643,9 @@ class Scanner:
                 w = revealing(args)
                 if w:
                     self.add_at("log-leak", src, start, f"{full}(…) logs something that names a profile ('{w}')")
+                elif hit := self._secret_hit(src, a, b):
+                    self.add_at("log-leak", src, start, f"{full}(…) logs '{hit[0]}', which holds {hit[1]}",
+                                severity=hit[2])
                 continue
             if name in ("setData", "setPrimaryClip", "newPlainText", "setString", "setText", "setClipboard") and (
                 "Clipboard" in qual or "clipboard" in qual.lower() or name in ("setPrimaryClip", "newPlainText")
@@ -637,6 +653,8 @@ class Scanner:
                 w = self._clipboard_secret(src, args)
                 if w:
                     self.add_at("clipboard-seed", src, start, f"{full}(…) copies a {w} to the clipboard")
+                elif hit := self._secret_hit(src, a, b, clipboard=True):
+                    self.add_at("clipboard-seed", src, start, f"{full}(…) copies '{hit[0]}', which holds {hit[1]}")
                 continue
             if name == "VaultConfig":
                 ds = self._named(args, "deviceSecret") or self._named(args, "device_secret")
@@ -735,6 +753,165 @@ class Scanner:
                         taint.setdefault(m.group(1), w)
             src._taint = taint
         return src._taint
+
+    # ---- secrets followed through assignments (one function deep, inside one file)
+    FLOW_LANGS = ("dart", "kt", "swift")
+    FLOW_PIN_CALLS = re.compile(r"\b(?:unlock|openAdmin|open_admin)\s*\(")
+    FLOW_DECL = re.compile(r"\b(?:final|var|val|let|const|late)\b([^=;\n(){}]{0,200})=(?![=>])[ \t]*(?:\n[ \t]*)?([^;\n]+)")
+    FLOW_ASSIGN = re.compile(r"(?:^|[;{}\n])[ \t]*((?:(?:this|self)[ \t]*\.[ \t]*)?)([A-Za-z_]\w*)[ \t]*=(?![=>])[ \t]*"
+                             r"([^;\n]+)")
+    # Conversions that keep the value: `pin.trim()`, `utf8.encode(pin)`, `Data(pin.utf8)`. Any other call hides it.
+    FLOW_PASS = {"toString", "trim", "toByteArray", "toCharArray", "encode", "utf8", "Data", "String", "Uint8List",
+                 "fromList", "encodeToByteArray", "copyOf", "base64Encode"}
+    # `pinLength`, `pinFocusNode`: names with a PIN word that are not the PIN.
+    FLOW_NOT_PIN = {"count", "length", "len", "size", "number", "num", "total", "max", "min", "hint", "label", "title",
+                    "style", "theme", "error", "errors", "attempts", "digits", "focus", "node", "key", "form", "field",
+                    "dots", "keyboard", "policy", "is", "has", "enabled", "valid", "required", "changed", "mode"}
+    FLOW_DERIVED = re.compile(r"==|!=|<=|>=|&&|\|\||\.\s*(?:length|size|count|isEmpty|isNotEmpty|isBlank|hashCode)\b")
+    FLOW_INTERP = re.compile(r"\$\{([^}\n]*)\}|\$([A-Za-z_]\w*)|\\\(([^)\n]*)\)")
+    FLOW_WRITES = {"writeAsString", "writeAsBytes", "writeText", "writeBytes", "appendText", "appendBytes"}
+
+    @staticmethod
+    def _secret_kind(ident: str) -> tuple[str, str | None] | None:
+        """What a name says it holds: (description, severity), or None for a neutral name. Profile words are
+        a warning like other rules that only have an identifier to go on."""
+        ws = words(ident)
+        if "device" in ws and "secret" in ws:
+            return "the device secret", None
+        if {"pin", "pins", "passcode"} & set(ws) and not set(ws) & Scanner.FLOW_NOT_PIN:
+            return "the PIN", None
+        if w := seed_like(ident):
+            return f"a secret ('{w}')", None
+        if w := revealing(ident):
+            return f"profile data ('{w}')", "warning"
+        return None
+
+    FLOW_PROPERTY = re.compile(r"\s*[?!]?\s*\.\s*(?:length|size|count|isEmpty|isNotEmpty|isBlank|hashCode)\b")
+
+    def _flow_idents(self, src: Source, a: int, b: int, passing: bool, sink: bool = False) -> list[str]:
+        """Names used in src[a:b], with those in string interpolations. `passing`: only names whose value can still
+        be the secret, that is outside calls except the conversions in FLOW_PASS."""
+        out: list[str] = []
+        stack: list[bool] = []
+        prev = ""
+        for m in re.finditer(r"[A-Za-z_]\w*|[(\[{)\]}]", src.skel[a:b]):
+            t = m.group(0)
+            if t in "([{":
+                stack.append(t == "(" and prev in self.FLOW_PASS)
+            elif t in ")]}":
+                if stack:
+                    stack.pop()
+            elif not passing or all(stack):
+                # A sink sees the value itself: not its length, not a call to a function named after it.
+                rest = src.skel[a + m.end():a + m.end() + 40]
+                if not (sink and (self.FLOW_PROPERTY.match(rest) or rest.lstrip().startswith("("))):
+                    out.append(t)
+            prev = t
+        if sink and re.search(r"==|!=|<=|>=", src.skel[a:b]):
+            return []  # a comparison is a boolean
+        for m in self.FLOW_INTERP.finditer(src.code[a:b]):
+            inner = " ".join(g or "" for g in m.groups())
+            out += [n.group(0) for n in re.finditer(r"[A-Za-z_]\w*", inner)
+                    if not (sink and self.FLOW_PROPERTY.match(inner[n.end():]))]
+        return out
+
+    def _flow(self, src: Source) -> dict[str, list[list]]:
+        """Neutrally named variables and fields that hold a secret: name -> [start, end of scope, kind, rhs span, own
+        name is neutral] per definition. A value comes from a secret by name (`val x = pin`) or goes to one (`x` is
+        passed to `unlock`); a second step follows `val y = x`. The scope of a local ends with its block."""
+        if hasattr(src, "_flow"):
+            return src._flow
+        defs: dict[str, list[list]] = {}
+        src._flow = defs
+        if src.lang not in self.FLOW_LANGS:
+            return defs
+        found = []
+        for m in self.FLOW_DECL.finditer(src.skel):
+            names = re.findall(r"[A-Za-z_]\w*", m.group(1).split(":")[0])
+            if names:
+                found.append((m.start(1), names[-1], m.start(2), m.end(2), False))
+        for m in self.FLOW_ASSIGN.finditer(src.skel):
+            if not src.skel[m.start(3):m.end(3)].rstrip().endswith(","):  # `name = value,` is a named argument
+                wide = bool(m.group(1)) or m.group(2).startswith("_")
+                found.append((m.start(2), m.group(2), m.start(3), m.end(3), wide))
+        found.sort()
+        closes: dict[int, int] = {}
+        opens: list[int] = []
+        for m in re.finditer(r"[{}]", src.skel):
+            if m.group(0) == "{":
+                opens.append(m.start())
+            elif opens:
+                closes[opens.pop()] = m.start()
+        # Enclosing block of each definition in one sweep over the braces.
+        braces = sorted([(o, 1) for o in closes] + [(c, -1) for c in closes.values()])
+        stack: list[int] = []
+        k = 0
+        for pos, name, a, b, wide in found:
+            while k < len(braces) and braces[k][0] < pos:
+                if braces[k][1] == 1:
+                    stack.append(braces[k][0])
+                elif stack:
+                    stack.pop()
+                k += 1
+            end = len(src.skel) if wide or not stack else closes[stack[-1]]
+            rhs_ok = not self.FLOW_DERIVED.search(src.skel[a:b])
+            defs.setdefault(name, []).append([0 if wide else pos, end, None, (a, b) if rhs_ok else None,
+                                              self._secret_kind(name) is None, pos])
+        # The PIN passed to unlock or openAdmin.
+        pin_uses = []
+        for m in self.FLOW_PIN_CALLS.finditer(src.skel):
+            close = _skip_group(src.skel, m.end() - 1, "(", ")", m.end() + CALL_SCAN_LIMIT)
+            spans = self._args(src.skel, m.end(), close - 1)
+            labelled = [s for s in spans if re.match(r"\s*pin\s*[:=]", src.skel[s[0]:s[1]])]
+            for a, b in (labelled or spans[:1]):
+                pin_uses.append((m.start(), a, b))
+        for _ in range(3):
+            changed = False
+            for name, items in defs.items():
+                for d in items:
+                    if d[2] is None and d[4] and d[3]:
+                        for n in self._flow_idents(src, *d[3], passing=True):
+                            kind = self._secret_kind(n) or self._flow_kind(defs, n, d[5])
+                            if kind:
+                                d[2], changed = kind, True
+                                break
+            for pos, a, b in pin_uses:
+                for n in self._flow_idents(src, a, b, passing=False):
+                    d = self._flow_def(defs, n, pos)
+                    while d is not None and d[4] and d[2] is None:
+                        d[2], changed = ("the PIN", None), True
+                        # `val v = controller.text` is the PIN, and so is what it was copied from.
+                        nxt = [x for x in self._flow_idents(src, *d[3], passing=True)] if d[3] else []
+                        d = next((e for e in (self._flow_def(defs, x, d[5]) for x in nxt) if e is not None), None)
+            if not changed:
+                break
+        return defs
+
+    @staticmethod
+    def _flow_def(defs: dict[str, list[list]], name: str, pos: int) -> list | None:
+        """The definition of `name` in scope at pos: the nearest one that starts before pos and has not ended."""
+        for d in reversed(defs.get(name, ())):
+            if d[0] < pos <= d[1] and d[5] != pos:
+                return d
+        return None
+
+    def _flow_kind(self, defs: dict[str, list[list]], name: str, pos: int):
+        d = self._flow_def(defs, name, pos)
+        return d[2] if d else None
+
+    def _secret_hit(self, src: Source, a: int, b: int, names: list[str] | None = None, clipboard: bool = False):
+        """(name, what it holds, severity) for the first secret variable among the names in src[a:b], or None."""
+        if src.lang not in self.FLOW_LANGS:
+            return None
+        defs = self._flow(src)
+        if names is None:
+            names = self._flow_idents(src, a, b, passing=False, sink=True)
+        for n in dict.fromkeys(names):
+            d = self._flow_def(defs, n, a)
+            kind = d[2] if d is not None and d[2] and d[4] else self._secret_kind(n)  # an alias, or the secret itself
+            if kind and not (clipboard and kind[1]):
+                return n, kind[0], kind[1]
+        return None
 
     def _clipboard_secret(self, src: Source, args: str) -> str | None:
         w = seed_like(args)

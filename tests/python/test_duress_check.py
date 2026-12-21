@@ -1305,6 +1305,189 @@ Future<void> a(Uint8List? secret) async {
 """), [])
 
 
+class SecretSourceFlow(unittest.TestCase):
+    """A secret held in a neutrally named variable: the PIN, the device secret or a value judged secret by name."""
+
+    def flow(self, rel, code):
+        app = good_app()
+        app[rel] = code
+        return sorted((f.rule, f.line) for f in scan(app) if f.path.endswith(rel))
+
+    def test_dart(self):
+        self.assertEqual(self.flow("lib/f.dart", """\
+Future<void> a(String pin, Uint8List deviceSecret, SharedPreferences prefs) async {
+  final t = pin;
+  final u = t.trim();
+  print(u);
+  final d = deviceSecret;
+  await prefs.setString('k', d);
+  Clipboard.setData(ClipboardData(text: t));
+  final c = decoyKey;
+  debugPrint(c);
+}
+"""), [("clipboard-seed", 7), ("log-leak", 4), ("log-leak", 9), ("storage-key", 6)])
+
+    def test_dart_goes_to_unlock(self):
+        self.assertEqual(self.flow("lib/g.dart", """\
+Future<void> a(TextEditingController controller, Vault vault) async {
+  final v = controller.text;
+  final w = v;
+  print(w);
+  vault.unlock(pin: utf8.encode(w));
+}
+Future<void> b(TextEditingController controller) async {
+  final v = controller.text;
+  print(v);
+}
+"""), [("log-leak", 4)])
+
+    def test_dart_non_secret_is_silent(self):
+        self.assertEqual(self.flow("lib/h.dart", """\
+Future<void> a(String pin, String name, SharedPreferences prefs, Vault vault) async {
+  final t = name;
+  final n = pin.length;
+  final ok = pin == name;
+  final s = vault.unlock(pin: utf8.encode(pin));
+  final pinLength = 6;
+  final k = pinLength;
+  print(t);
+  print(n);
+  print(ok);
+  print(s);
+  print(k);
+  prefs.setInt('x', n);
+}
+"""), [])
+
+    def test_kotlin(self):
+        self.assertEqual(self.flow("android/app/src/main/kotlin/w/Flow.kt", """\
+class Flow(private val prefs: SharedPreferences, private val vault: Vault) {
+    fun a(pin: String, deviceSecret: ByteArray) {
+        val x = pin
+        val y = x
+        Log.d("t", y)
+        prefs.edit().putString("k", "$x").apply()
+        val z = deviceSecret
+        File(dir, "f").writeBytes(z)
+        val n = pin.length
+        Log.d("t", "$n")
+    }
+
+    fun b(editText: EditText) {
+        val raw = editText.text.toString()
+        Timber.i(raw)
+        vault.unlock(raw.toByteArray())
+        val other = editText.hint.toString()
+        Timber.i(other)
+    }
+}
+"""), [("log-leak", 5), ("log-leak", 15), ("storage-key", 6), ("storage-key", 8)])
+
+    def test_dart_own_name(self):
+        self.assertEqual(self.flow("lib/o.dart", """\
+Future<void> a(String pin, Uint8List deviceSecret, SharedPreferences prefs) async {
+  print(pin);
+  print('pin=$pin');
+  print("pin=${pin}");
+  debugPrint('$deviceSecret');
+  await prefs.setString('k', pin);
+  print('Enter PIN');
+  print(pin.length);
+  print('${pin.length}');
+  print(pin.isEmpty);
+  print(pin == 'x');
+  print(isPinSet());
+  print(pinLength);
+}
+"""), [("log-leak", 2), ("log-leak", 3), ("log-leak", 4), ("log-leak", 5), ("storage-key", 6)])
+
+    def test_kotlin_own_name(self):
+        self.assertEqual(self.flow("android/app/src/main/kotlin/w/Own.kt", """\
+fun f(pin: String, deviceSecret: ByteArray, dir: File) {
+    Log.d("t", pin)
+    Log.d("t", "pin=$pin")
+    Log.d("t", "pin=${pin}")
+    File(dir, "f").writeBytes(deviceSecret)
+    Log.d("t", "Enter PIN")
+    Log.d("t", "${pin.length}")
+    Log.d("t", pin.isEmpty().toString())
+    Log.d("t", (pin == "1").toString())
+    Log.d("t", pinOf(1))
+}
+"""), [("log-leak", 2), ("log-leak", 3), ("log-leak", 4), ("storage-key", 5)])
+
+    def test_swift_own_name(self):
+        self.assertEqual(self.flow("ios/Runner/Own.swift", """\
+func f(pin: String, deviceSecret: Data) {
+    NSLog("%@", pin)
+    NSLog("pin=\\(pin)")
+    UserDefaults.standard.set(deviceSecret, forKey: "k")
+    NSLog("Enter PIN")
+    NSLog("\\(pin.isEmpty)")
+    NSLog("%d", pin.isEmpty)
+    NSLog("%d", pin == "1")
+}
+"""), [("log-leak", 2), ("log-leak", 3), ("storage-key", 4)])
+
+    def test_local_stays_in_its_function(self):
+        self.assertEqual(self.flow("android/app/src/main/kotlin/w/Scope.kt", """\
+class Scope {
+    fun a(pin: String) {
+        val x = pin
+    }
+
+    fun b(x: String) {
+        Log.d("t", x)
+    }
+}
+"""), [])
+
+    def test_kotlin_field(self):
+        self.assertEqual(self.flow("android/app/src/main/kotlin/w/Field.kt", """\
+class Field(private val vault: Vault) {
+    private var cache: String? = null
+    fun a(pin: String) { this.cache = pin }
+    fun b() { Log.w("t", cache) }
+}
+"""), [("log-leak", 4)])
+
+    def test_swift(self):
+        self.assertEqual(self.flow("ios/Runner/Flow.swift", """\
+func a(pin: String, deviceSecret: Data) throws {
+    let t = deviceSecret
+    UserDefaults.standard.set(t, forKey: "k")
+    let u = pin
+    NSLog("%@", u)
+    try t.write(to: url)
+    UIPasteboard.general.string = u
+    let q = pin.isEmpty
+    NSLog("%d", q)
+}
+func b(field: UITextField, vault: Vault) throws {
+    let v = field.text ?? ""
+    os_log("%@", v)
+    _ = try vault.unlock(pin: Data(v.utf8))
+    let w = field.placeholder ?? ""
+    os_log("%@", w)
+}
+"""), [("log-leak", 5), ("log-leak", 13), ("storage-key", 3), ("storage-key", 6)])
+
+    def test_secure_storage_is_where_a_device_secret_belongs(self):
+        self.assertEqual(self.flow("lib/s.dart", """\
+Future<void> a(Uint8List deviceSecret, FlutterSecureStorage store) async {
+  final d = base64Encode(deviceSecret);
+  await store.write(key: 'c7', value: d);
+}
+"""), [])
+
+    def test_long_input_scans_fast(self):
+        code = "void a() {\n" + "val x = y = " * 4000 + "\n" + " " * 100000 + "\nunlock(" + "(" * 5000 + "\n" * 30000 + "}\n"
+        start = time.monotonic()
+        self.flow("android/app/src/main/kotlin/w/Long.kt", code)
+        self.flow("lib/long.dart", "final t = " + "a.trim() " * 5000 + "\n" + "x = " * 20000 + ";\n")
+        self.assertLess(time.monotonic() - start, 10)
+
+
 class Cli(unittest.TestCase):
     def run_cli(self, files, *args):
         with tempfile.TemporaryDirectory() as d:
