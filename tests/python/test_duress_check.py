@@ -913,6 +913,13 @@ class DeviceSecretFlow(unittest.TestCase):
         return sorted(((f.severity, f.line) for f in scan(app) if f.rule == "device-secret" and f.path.endswith(rel)),
                       key=lambda x: x[1])
 
+    def test_long_chain_as_secret_scans_fast(self):
+        # The helper-call regex backtracked exponentially on `A .A .A …(` (CodeQL).
+        code = "final c = VaultConfig(deviceSecret: A" + " .A" * 40 + "(, minUnlockMs: 750);\n"
+        start = time.monotonic()
+        self.assertEqual(self.ds("lib/c.dart", code), [])
+        self.assertLess(time.monotonic() - start, 5)
+
     def test_dart_cleared(self):
         self.assertEqual(self.ds("lib/c.dart", """\
 final a = base.copyWith(deviceSecret: null, minUnlockMs: 750);

@@ -557,7 +557,8 @@ class Scanner:
                 return None
             value = self._definition(src, e)
             return self._nullable_secret(src, value, depth + 1) if value else None
-        call = re.fullmatch(r"(?:[A-Za-z_]\w*\s*[?!]?\s*\.\s*)*([A-Za-z_]\w*)\s*\((?:[^()]|\([^()]*\))*\)", e)
+        # One way to match each space before a `.`: adjacent optional spaces backtrack exponentially (CodeQL).
+        call = re.fullmatch(r"(?:[A-Za-z_]\w*(?:\s*[?!])?\s*\.\s*)*([A-Za-z_]\w*)\s*\((?:[^()]|\([^()]*\))*\)", e)
         decl = self.FN_DECL.get(src.lang)
         if not call or not decl:
             return None
