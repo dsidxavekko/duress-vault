@@ -27,6 +27,9 @@ otherwise one slot at a time as each PIN is used ([SPEC §10.3](docs/SPEC.md#103
   reports an error when no exclusion covers the vault's directory or when the flag is set on the vault file itself
   (the library replaces the file on every write, so the flag is lost). Nothing is judged while one exclusion goes
   somewhere the scan cannot follow. Before, any `isExcludedFromBackup` passed.
+- `duress-check` follows the vault's path into other files: a function, property or getter that exactly one other
+  Kotlin/Java, Dart or Swift file declares (`paths.vaultFile()`, `Dirs.support`) is resolved for the Android and iOS
+  backup checks. Several definitions of the same name make the path a warning, not an error.
 - `duress-check` also judges wallet SDK files against the backup rules and exclusions: a path built with
   `session.blobName(...)` or a database or wallet file literal (`wallet.db`, `bdk.sqlite`) is resolved like the
   vault's and reported as an `android-backup` or `ios-backup` error when a backup restored after a panic would bring
