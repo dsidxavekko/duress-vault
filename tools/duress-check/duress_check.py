@@ -1888,6 +1888,13 @@ class Scanner:
     # Names that are wallet SDK data (databases, wallet files) when they appear as a literal in a path.
     SDK_LITERAL = re.compile(r"""(['"])([\w./ -]*\.(?:db|sqlite|sqlite3|realm|isar|hive|wallet|keys))\1""")
     SDK_NAME = re.compile(r"blobName\s*\(")
+    # A declaration keyword and the words after it (type, modifiers, name), and a function without arguments.
+    NAME_DECL = re.compile(r"\b(?:val|var|let|final|const|static|get|fun|func|def)\b((?:\s+[\w<>?.]+){1,3})|"
+                           r"(?<![\w.])([A-Za-z_]\w*)\s*\(\s*\)\s*(?:=>|=|\{)")
+    NAME_WORDS = {"val", "var", "let", "final", "const", "static", "get", "fun", "func", "def", "private", "public",
+                  "internal", "override", "async", "lazy", "late", "return"}
+    # A value that is nothing but an SDK file name: a database or wallet file literal or one `blobName(...)` call.
+    NAME_VALUE = re.compile(r"[\w.?!]*blobName\s*\([^()]*\)")
     DECLARATION = re.compile(r"^\s*(?:(?:val|var|let|final|const|static|late)\s+)*(?:[\w<>?.]+\s+)?[A-Za-z_]\w*\s*"
                              r"(?::\s*[\w?<>.]+\s*)?=(?![=>])\s*")
 
@@ -1922,17 +1929,46 @@ class Scanner:
             start += 1
         return start, self._expr_end(src, start)
 
+    def _sdk_names(self) -> dict[str, list[tuple[Source, bool]]]:
+        """Names of constants, getters and functions whose whole value is an SDK file name (a literal or one
+        `blobName(...)` call): name -> [(file, declared where other files can see it)]."""
+        names: dict[str, list[tuple[Source, bool]]] = {}
+        for src in self.sources:
+            if not (self.SDK_NAME.search(src.code) or self.SDK_LITERAL.search(src.code)):
+                continue
+            words: set[str] = set()
+            for m in self.NAME_DECL.finditer(src.skel):
+                words.update(m.group(2).split() if m.group(2) else re.findall(r"[A-Za-z_]\w*", m.group(1)))
+            for name in sorted(words - self.NAME_WORDS - self.PATH_NOISE - self.MEMBER_SKIP):
+                for members in (True, False):
+                    value = self._definition(src, name, members=members)
+                    if value is not None and (self.SDK_LITERAL.fullmatch(value.strip()) or
+                                              self.NAME_VALUE.fullmatch(value.strip())):
+                        names.setdefault(name, []).append((src, members))
+                        break
+        return names
+
     def sdk_paths(self, langs: tuple[str, ...], dirs: dict) -> list[tuple[Source, int, tuple[str, ...], bool]]:
         """(file, position, path under the platform's app directory, sure) for the wallet SDK files the app opens:
         a statement that names a file with `blobName(...)` or a database/wallet file literal, and starts in a
         directory of `dirs` that the platform may back up. The vault's own path is left to `vault_paths`."""
         vaults = {path for _s, _p, path, _ok in self.vault_paths(langs, dirs) if path is not None}
         out, seen = [], set()
+        sdk_names = self._sdk_names()
         for src in self.sources:
             if src.lang not in langs:
                 continue
             hits = [m.start() for m in self.SDK_NAME.finditer(src.code)]
             hits += [m.start() for m in self.SDK_LITERAL.finditer(src.code)]
+            # A use of a name defined as an SDK file name: in its own file, or from another file of the family.
+            uses: dict[int, str] = {}
+            used = [n for n, defs in sdk_names.items() if any(
+                d is src or (shared and self.FAMILIES.get(d.lang) == self.FAMILIES.get(src.lang))
+                for d, shared in defs)]
+            if used:
+                use = re.compile(r"(?<![\w$])(?:" + "|".join(map(re.escape, used)) + r")(?!\w)")
+                uses = {m.start(): m.group(0) for m in use.finditer(src.code)}
+                hits += list(uses)
             for hit in sorted(hits):
                 a, b = self._statement(src, hit)
                 if (src.path, a) in seen:
@@ -1944,6 +1980,8 @@ class Scanner:
                 expr = self.DECLARATION.sub("", expr, count=1)
                 unsure: list[str] = []
                 base, names = self._resolve(src, expr, dirs, unsure)
+                if hit in uses and base and not names and uses[hit] in unsure:
+                    names = [f"<{uses[hit]}>"]  # a name with several definitions: a file, but which one is unsure
                 if base is False or base is None or not names:
                     continue  # nowhere the scan knows, or a directory the platform never backs up
                 path = base + tuple(names)
