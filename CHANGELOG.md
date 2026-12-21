@@ -17,6 +17,11 @@ otherwise one slot at a time as each PIN is used ([SPEC §10.3](docs/SPEC.md#103
 
 ### Added
 
+- `duress-check` follows a secret held in a neutrally named variable or field (Dart, Kotlin, Swift): the PIN, the
+  device secret or a value named as a seed or profile word, by assignment (`val x = pin`) or because the variable is
+  later passed to `unlock`, one more step inside the same function. Logging, analytics, clipboard, preferences,
+  UserDefaults and plain-file writes of such a variable, or of the PIN or device secret under its own name (bare or
+  interpolated, not `pin.length`), are reported.
 - `duress-check` resolves non-literal guardrail values: `minUnlockMs` and `KdfConfig` are now judged when written as
   a named constant (in the same file or defined once in another file), with digit separators, `*`, `+`, `-`, `1 << n`,
   numeric suffixes or casts; a value it cannot evaluate is still not reported.
