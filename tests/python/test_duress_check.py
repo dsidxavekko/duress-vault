@@ -483,6 +483,66 @@ fun open(context: Context, config: VaultConfig): Vault {
         self.assertIn("files/c7", found[0].message)
         self.assertIn("main.dart:10", found[0].message)
 
+    PATHS_KT = """\
+class ProfilePaths(private val context: Context) {
+    fun vaultDir(): File = File(context.filesDir, "s").apply { mkdirs() }
+    fun vaultFile(): File = File(vaultDir(), "c7")
+}
+"""
+    STORE_KT = """\
+class Store(private val paths: ProfilePaths) {
+    fun open(config: VaultConfig): Vault {
+        val file = paths.vaultFile()
+        return Vault.withFile(file.path, config)
+    }
+}
+"""
+
+    def test_vault_path_defined_in_another_kotlin_file(self):
+        extra = {"android/app/src/main/kotlin/w/Paths.kt": self.PATHS_KT}
+        f, msg = self.vault_rules(self.STORE_KT, '<exclude domain="file" path="x"/>', extra=extra)
+        self.assertEqual(f, [("error", 2)])
+        self.assertIn("files/s/c7", msg[0])
+        self.assertEqual(self.vault_rules(self.STORE_KT, '<exclude domain="file" path="s"/>', extra=extra), ([], []))
+
+    def test_vault_path_from_a_kotlin_getter_in_another_file(self):
+        paths = 'class P(val context: Context) {\n    val vaultFile: File\n        get() = File(File(context.filesDir, "s"), "c7")\n}\n'
+        store = self.STORE_KT.replace("paths.vaultFile()", "paths.vaultFile")
+        f, msg = self.vault_rules(store, '<exclude domain="file" path="x"/>',
+                                  extra={"android/app/src/main/kotlin/w/Paths.kt": paths})
+        self.assertEqual(f, [("error", 2)])
+        self.assertIn("files/s/c7", msg[0])
+
+    def test_vault_path_defined_in_another_dart_file(self):
+        app = good_app()
+        app["lib/main.dart"] = GOOD_DART.replace("await vaultPath()", "await VaultPaths.file()")
+        app["lib/paths.dart"] = ("class VaultPaths {\n  static Future<String> file() async =>\n"
+                                 "      '${(await getApplicationSupportDirectory()).path}/s/c7';\n}\n")
+        app["android/app/src/main/res/xml/extraction.xml"] = GOOD_RULES.replace('path="c7"', 'path="x"')
+        found = [f for f in scan(app) if f.rule == "android-backup"]
+        self.assertEqual([(f.severity, f.line) for f in found], [("error", 2)])
+        self.assertIn("files/s/c7", found[0].message)
+        app["android/app/src/main/res/xml/extraction.xml"] = GOOD_RULES.replace('path="c7"', 'path="s"')
+        self.assertEqual([f for f in scan(app) if f.rule == "android-backup"], [])
+
+    def test_vault_path_with_several_definitions_is_a_warning(self):
+        store = self.STORE_KT.replace("paths.vaultFile()", 'File(File(context.filesDir, "s"), paths.vaultName())')
+        one = "class A { fun vaultName(): String = \"c7\" }\n"
+        extra = {"android/app/src/main/kotlin/w/A.kt": one}
+        f, msg = self.vault_rules(store, '<exclude domain="file" path="x"/>', extra=extra)
+        self.assertEqual(f, [("error", 2)])
+        extra["android/app/src/main/kotlin/w/B.kt"] = one.replace("A", "B").replace("c7", "d8")
+        f, msg = self.vault_rules(store, '<exclude domain="file" path="x"/>', extra=extra)
+        self.assertEqual(f, [("warning", 2)])
+        self.assertIn("partly guessed", msg[0])
+
+    def test_vault_path_ignores_a_local_variable_of_another_file(self):
+        # `vaultFile` is a local there, not something Store.kt can reach: nothing to follow.
+        other = "fun f() {\n    val vaultFile = File(context.filesDir, \"zz\")\n}\n"
+        f, _ = self.vault_rules(self.STORE_KT, '<exclude domain="file" path="x"/>',
+                                extra={"android/app/src/main/kotlin/w/Other.kt": other})
+        self.assertEqual(f, [])
+
     def test_vault_path_with_a_name_the_scan_cannot_follow_is_a_warning(self):
         kotlin = self.KOTLIN_VAULT.replace('File(dir, "c7")', 'File(dir, name)')
         f, msg = self.vault_rules(kotlin, '<exclude domain="file" path="x"/>')
@@ -770,6 +830,23 @@ enum Store {
         store = self.STORE.replace(".applicationSupportDirectory", ".cachesDirectory").replace(
             "var url = vault.deletingLastPathComponent()", "var url = URL.documentsDirectory")
         self.assertEqual(rules(scan(self.ios_app(Store=store))), [])
+
+    def test_exclusion_with_the_directory_defined_in_another_swift_file(self):
+        dirs = 'import Foundation\nenum Dirs {\n  static let support = URL.applicationSupportDirectory.appending(path: "s")\n}\n'
+        store = self.STORE.replace("dir.appendingPathComponent", "Dirs.support.appendingPathComponent").replace(
+            "var url = vault.deletingLastPathComponent()", "var url = URL.documentsDirectory")
+        f = scan(self.ios_app(Store=store, Dirs=dirs))
+        self.assertEqual(rules(f), [("ios-backup", "Store.swift", 13)])
+        self.assertIn("Library/Application Support/s/c7", f[0].message)
+        ok = store.replace("URL.documentsDirectory", "vault.deletingLastPathComponent()")
+        self.assertEqual(rules(scan(self.ios_app(Store=ok, Dirs=dirs))), [])
+
+    def test_exclusion_with_several_definitions_is_not_judged(self):
+        dirs = 'import Foundation\nenum Dirs {\n  static let support = URL.applicationSupportDirectory.appending(path: "s")\n}\n'
+        other = dirs.replace("Dirs", "More").replace('"s"', '"t"')
+        store = self.STORE.replace("dir.appendingPathComponent", "Dirs.support.appendingPathComponent").replace(
+            "var url = vault.deletingLastPathComponent()", "var url = URL.documentsDirectory")
+        self.assertEqual(rules(scan(self.ios_app(Store=store, Dirs=dirs, More=other))), [])
 
     HELPER = """\
 import Foundation
