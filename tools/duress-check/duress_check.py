@@ -166,13 +166,6 @@ KDF_DEFAULT_M = 64 * 1024
 KDF_DEFAULT_T = 3
 
 
-def _int_literal(value: str | None) -> int | None:
-    """An integer literal as Dart, Kotlin (`750u`, `750UL`), Swift or Python write it; None for anything else, which
-    the scan cannot evaluate."""
-    m = re.fullmatch(r"(\d[\d_]*)(?:[uU]?[lL]?)", value or "")
-    return int(m.group(1).replace("_", "")) if m else None
-
-
 CODE_EXT = {
     ".dart": "dart",
     ".kt": "kt",
@@ -511,6 +504,123 @@ class Scanner:
         m = re.search(r"(?<![\w.])" + name + r"\s*[:=]\s*([^,\n)]+)", args)
         return m.group(1).strip() if m else None
 
+    INT_TOKEN = re.compile(r"\s*(?:(0[xX][0-9a-fA-F_]+|\d[\d_]*)[uUlL]*|([A-Za-z_]\w*)|(<<|[-+*().]))")
+    # Integer types written as a cast (`UInt32(750)`) and conversions written as a call (`750.toUInt()`).
+    INT_TYPES = {"Int", "UInt", "Int8", "UInt8", "Int16", "UInt16", "Int32", "UInt32", "Int64", "UInt64", "Long",
+                 "ULong", "Short", "UShort", "Byte", "UByte"}
+    INT_CONVERT = {"toInt", "toUInt", "toLong", "toULong", "toShort", "toUShort", "toByte", "toUByte"}
+
+    def _int_arg(self, src: Source, a: int, b: int, *names: str) -> int | None:
+        """The integer value of the first of the named arguments that is present, or None if it is absent or the scan
+        cannot evaluate it (a value measured at run time is the app's call, so it is not reported)."""
+        for name in names:
+            if value := self._arg_value(src, a, b, name):
+                return self._eval_int(src, value, 0, frozenset())
+        return None
+
+    def _eval_int(self, src: Source, expr: str, depth: int, seen: frozenset) -> int | None:
+        """The value of an integer expression: literals (`64_000`, `750L`, `0x2EE`), `+ - *`, a lone `<<`,
+        parentheses, casts and named constants defined in this file or once in another file of the language family.
+        Scanned token by token (no backtracking), so a long input stays linear; anything else gives None."""
+        tokens, pos = [], 0
+        while pos < len(expr):
+            m = self.INT_TOKEN.match(expr, pos)
+            if not m:
+                if expr[pos:].strip():
+                    return None
+                break
+            pos = m.end()
+            if m.group(1):
+                tokens.append((m.group(1).replace("_", ""), "n"))
+            else:
+                tokens.append((m.group(2) or m.group(3), "i" if m.group(2) else "o"))
+            if len(tokens) > 200:
+                return None
+        def level(i: int, nest: int) -> tuple[int, int] | None:
+            """One parenthesis level: operands and operators, evaluated with `*` before `+` and `-`."""
+            vals: list[int] = []
+            ops: list[str] = []
+            while True:
+                got = operand(i, nest)
+                if got is None:
+                    return None
+                vals.append(got[0])
+                i = got[1]
+                if i < len(tokens) and tokens[i][1] == "o" and tokens[i][0] in ("+", "-", "*", "<<"):
+                    ops.append(tokens[i][0])
+                    i += 1
+                else:
+                    break
+            # Languages disagree on how tightly `<<` binds, so it is only judged on its own.
+            if "<<" in ops and (len(ops) > 1 or vals[0] < 0 or not 0 <= vals[1] < 64):
+                return None
+            if ops == ["<<"]:
+                return vals[0] << vals[1], i
+            k = 0
+            while k < len(ops):  # `*` first, left to right
+                if ops[k] == "*":
+                    vals[k:k + 2] = [vals[k] * vals[k + 1]]
+                    del ops[k]
+                else:
+                    k += 1
+            total = vals[0]
+            for op, v in zip(ops, vals[1:]):
+                total = total + v if op == "+" else total - v
+            return total, i
+
+        def postfix(value: int, i: int) -> tuple[int, int] | None:
+            while i < len(tokens) and tokens[i] == (".", "o"):
+                if not (i + 1 < len(tokens) and tokens[i + 1][1] == "i" and tokens[i + 1][0] in self.INT_CONVERT
+                        and tokens[i + 2:i + 4] == [("(", "o"), (")", "o")]):
+                    return None
+                i += 4
+            return value, i
+
+        def operand(i: int, nest: int) -> tuple[int, int] | None:
+            if i >= len(tokens) or nest > 12:
+                return None
+            tok, kind = tokens[i]
+            if kind == "n":
+                if len(tok) > 18:
+                    return None
+                return postfix(int(tok, 16 if tok[:2] in ("0x", "0X") else 10), i + 1)
+            if tok == "(" and kind == "o":
+                inner = level(i + 1, nest + 1)
+                if inner is None or inner[1] >= len(tokens) or tokens[inner[1]] != (")", "o"):
+                    return None
+                return postfix(inner[0], inner[1] + 1)
+            if kind != "i":
+                return None
+            if tok in self.INT_TYPES and i + 1 < len(tokens) and tokens[i + 1] == ("(", "o"):
+                inner = level(i + 2, nest + 1)
+                if inner is None or inner[1] >= len(tokens) or tokens[inner[1]] != (")", "o"):
+                    return None
+                return postfix(inner[0], inner[1] + 1)
+            # A name or a qualified name (`Defaults.minMs`): the last word is the constant.
+            while i + 2 < len(tokens) and tokens[i + 1] == (".", "o") and tokens[i + 2][1] == "i" and not (
+                    i + 3 < len(tokens) and tokens[i + 3] == ("(", "o")):
+                i += 2
+            if i + 1 < len(tokens) and tokens[i + 1] == ("(", "o"):
+                return None
+            value = self._const_int(src, tokens[i][0], depth, seen)
+            return None if value is None else postfix(value, i + 1)
+
+        got = level(0, 0)
+        return got[0] if got is not None and got[1] == len(tokens) else None
+
+    def _const_int(self, src: Source, name: str, depth: int, seen: frozenset) -> int | None:
+        """The value of the constant `name`: defined in this file, else defined once in another file of the same
+        language family. Several definitions of it, or one that is not an integer expression, give None."""
+        if depth >= 4 or name in seen:
+            return None
+        value = self._definition(src, name)
+        if value is not None:
+            return self._eval_int(src, value, depth + 1, seen | {name})
+        found = self._elsewhere(src, name)
+        if found is None or found == "many":
+            return None
+        return self._eval_int(found[0], found[1], depth + 1, seen | {name})
+
     def _arg_value(self, src: Source, a: int, b: int, name: str) -> str:
         """The whole expression of the named argument `name` inside the call arguments src.code[a:b]."""
         m = re.search(r"(?<![\w.])`?" + name + r"`?\s*[:=]\s*", src.skel[a:b])
@@ -671,7 +781,7 @@ class Scanner:
                 if allow in ("true", "True"):
                     self.add_at("device-secret", src, start,
                                 "VaultConfig(…) allows decoys and panic PINs without a device secret")
-                ms = _int_literal(self._named(args, "minUnlockMs") or self._named(args, "min_unlock_ms"))
+                ms = self._int_arg(src, a, b, "minUnlockMs", "min_unlock_ms")
                 if ms is not None and ms < MIN_UNLOCK_MS:
                     self.add_at("unlock-padding", src, start,
                                 "VaultConfig(…) turns the minimum unlock time off (minUnlockMs 0)" if ms == 0 else
@@ -687,8 +797,8 @@ class Scanner:
                                 severity="warning")
                 continue
             if name == "KdfConfig":
-                m = _int_literal(self._named(args, "mCostKib") or self._named(args, "m_cost_kib"))
-                t = _int_literal(self._named(args, "tCost") or self._named(args, "t_cost"))
+                m = self._int_arg(src, a, b, "mCostKib", "m_cost_kib")
+                t = self._int_arg(src, a, b, "tCost", "t_cost")
                 weak = []
                 if m is not None and m < KDF_DEFAULT_M:
                     weak.append(f"mCostKib {m} < {KDF_DEFAULT_M}")
