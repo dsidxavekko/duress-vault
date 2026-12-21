@@ -21,6 +21,12 @@ otherwise one slot at a time as each PIN is used ([SPEC §10.3](docs/SPEC.md#103
   opens from `filesDir`, `noBackupFilesDir`, `getApplicationSupportDirectory()` and the other app directories, and
   reports an error when the rules exclude other files but not the vault (a warning when part of the path is a name
   it cannot follow). Before, any `<exclude>` in a section passed.
+- `duress-check` checks the iOS backup exclusion against the vault's path. It follows the path `Vault.withFile`
+  opens (Swift or Dart) and every `isExcludedFromBackup` the app sets, through Swift `setResourceValues`, a Flutter
+  channel call such as `invokeMethod('excludeFromBackup', dir.path)` and the callers of a helper function, and
+  reports an error when no exclusion covers the vault's directory or when the flag is set on the vault file itself
+  (the library replaces the file on every write, so the flag is lost). Nothing is judged while one exclusion goes
+  somewhere the scan cannot follow. Before, any `isExcludedFromBackup` passed.
 
 ### Project
 
