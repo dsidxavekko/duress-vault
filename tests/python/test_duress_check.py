@@ -145,6 +145,15 @@ class CleanApp(unittest.TestCase):
         scan(files)
         self.assertLess(time.monotonic() - start, 5)
 
+    def test_long_chain_in_an_sdk_path_scans_fast(self):
+        # The `receiver.blobName(` token backtracked exponentially on `A .A .A …(` (CodeQL).
+        files = good_app()
+        files["lib/sdk.dart"] = ("Future<void> f() async { final db = File('${(await getApplicationSupportDirectory())"
+                                 ".path}/' + A" + " .A" * 40 + "(x) + s.blobName('bdk.sqlite')); }\n")
+        start = time.monotonic()
+        scan(files)
+        self.assertLess(time.monotonic() - start, 5)
+
 
 class Words(unittest.TestCase):
     def test_revealing_words(self):

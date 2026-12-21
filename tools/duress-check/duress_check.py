@@ -1003,7 +1003,8 @@ class Scanner:
         each literal path component and ("up", None) for a step to the parent. Variables and functions it names are
         followed inside the same file, string constants anywhere; a name the scan cannot follow goes into `unsure`."""
         parts: list = []
-        token = re.compile(r"""(?<![\w.])((?:[A-Za-z_]\w*\s*[?!]?\s*\.\s*)*blobName)\s*\(|"""
+        # One way to match each space before a `.`: adjacent optional spaces backtrack exponentially (CodeQL).
+        token = re.compile(r"""(?<![\w.])((?:[A-Za-z_]\w*(?:\s*[?!])?\s*\.\s*)*blobName)\s*\(|"""
                            r"""(['"])((?:(?!\2)[^\\\n]|\\.)*)\2|(?<![\w.])([A-Za-z_]\w*)|\.\s*([A-Za-z_]\w*)""")
         pos = 0
         while (m := token.search(expr, pos)) is not None:
