@@ -34,6 +34,9 @@ otherwise one slot at a time as each PIN is used ([SPEC §10.3](docs/SPEC.md#103
   `session.blobName(...)` or a database or wallet file literal (`wallet.db`, `bdk.sqlite`) is resolved like the
   vault's and reported as an `android-backup` or `ios-backup` error when a backup restored after a panic would bring
   it back (a warning when part of the path is a name the scan cannot follow).
+- `duress-check` judges SDK file names held in a constant, getter or function (`val walletDb get() = "wallet.db"`,
+  `static const walletDb = 'wallet.db'`, `static let walletDb = "wallet.realm"`) in the same file or one other file of
+  the same language, as it judges the literal itself; several definitions make it a warning.
 - `duress-check` follows the device secret one step further. A secret cleared after construction
   (`copyWith(deviceSecret: null)`, Kotlin `copy(deviceSecret = null)`, `config.deviceSecret = null` in Kotlin and
   Swift) is an error. A secret taken from a helper declared in the same file with a nullable return type, or from

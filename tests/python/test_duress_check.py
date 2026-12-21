@@ -154,6 +154,21 @@ class CleanApp(unittest.TestCase):
         scan(files)
         self.assertLess(time.monotonic() - start, 5)
 
+    def test_name_declarations_and_uses_scan_fast(self):
+        # The declaration words, `name ( ) =` and `blobName(` patterns must not backtrack on long runs.
+        files = good_app()
+        files["lib/names.dart"] = (
+            "class N { static const walletDb = 'wallet.db'; }\n"
+            "void a() { val " + "a?.b " * 20000 + "; }\n"
+            "void b() { " + "x ( " * 1000 + "; }\n"
+            "void c() { get " + "a " * 20000 + "; }\n"
+            "void d() { s.blobName(" + " " * 50000 + "); }\n"
+            "void e() { final p = (await getApplicationSupportDirectory()).path + walletDb;" + " " * 50000 + "}\n"
+            "void f() { final x = " + "walletDb ( ) " * 100 + "; }\n")
+        start = time.monotonic()
+        scan(files)
+        self.assertLess(time.monotonic() - start, 5)
+
     def test_member_chain_root_is_linear(self):
         # A regex for the receiver of a member backtracked exponentially on `A.A .A .A …(` (CodeQL).
         start = time.monotonic()
@@ -525,6 +540,64 @@ fun open(context: Context, config: VaultConfig, session: Session): Vault {
             with self.subTest(line=line):
                 self.assertEqual(self.vault_rules(self.KOTLIN_SDK % line, '<exclude domain="file" path="s"/>'),
                                  ([], []))
+
+    NAMES_DIR = "android/app/src/main/kotlin/w/"
+
+    def test_sdk_file_named_by_a_constant_or_getter_is_judged(self):
+        rule = '<exclude domain="file" path="s"/>'
+        kotlin = self.KOTLIN_SDK % "val db = context.getDatabasePath(Names.walletDb)"
+        for names in ('object Names {\n    val walletDb get() = "wallet.db"\n}\n',
+                      'object Names {\n    const val walletDb = "wallet.db"\n}\n',
+                      'object Names {\n    fun walletDb(): String { return session.blobName("bdk.sqlite") }\n}\n'):
+            with self.subTest(names=names):
+                f, msg = self.vault_rules(kotlin, rule, extra={self.NAMES_DIR + "Names.kt": names})
+                self.assertEqual(f, [("error", 2)])
+                self.assertIn("SDK file at databases/", msg[0])
+        # The same file, and a Java constant.
+        same = (self.KOTLIN_SDK % "val db = context.getDatabasePath(walletDb)") + 'val walletDb get() = "wallet.db"\n'
+        self.assertEqual(self.vault_rules(same, rule)[0], [("error", 2)])
+        java = "class Names {\n    static final String WALLET_DB = \"wallet.db\";\n}\n"
+        kotlin = self.KOTLIN_SDK % "val db = context.getDatabasePath(Names.WALLET_DB)"
+        self.assertEqual(self.vault_rules(kotlin, rule, extra={self.NAMES_DIR + "Names.java": java})[0],
+                         [("error", 2)])
+
+    def test_sdk_file_named_by_a_constant_is_not_judged_when_covered_or_not_a_file_name(self):
+        names = {self.NAMES_DIR + "Names.kt": 'object Names {\n    val walletDb get() = "wallet.db"\n'
+                                              '    val title = "Wallet"\n}\n'}
+        kotlin = self.KOTLIN_SDK % "val db = File(dir, Names.walletDb)"
+        self.assertEqual(self.vault_rules(kotlin, '<exclude domain="file" path="s"/>', extra=names), ([], []))
+        kotlin = self.KOTLIN_SDK % "val db = context.getDatabasePath(Names.title)"
+        self.assertEqual(self.vault_rules(kotlin, '<exclude domain="file" path="s"/>', extra=names), ([], []))
+
+    def test_sdk_file_named_by_a_constant_with_several_definitions_is_a_warning(self):
+        kotlin = self.KOTLIN_SDK % "val db = context.getDatabasePath(Names.walletDb)"
+        extra = {self.NAMES_DIR + "Names.kt": 'object Names {\n    val walletDb get() = "wallet.db"\n}\n',
+                 self.NAMES_DIR + "More.kt": 'object More {\n    val walletDb get() = "other.db"\n}\n'}
+        f, msg = self.vault_rules(kotlin, '<exclude domain="file" path="s"/>', extra=extra)
+        self.assertEqual(f, [("warning", 2)])
+        self.assertIn("partly guessed", msg[0])
+
+    def test_dart_sdk_file_named_by_a_constant_or_getter(self):
+        dart = GOOD_DART.replace("Vault.withFile(path: await vaultPath(), ", "Vault.open(").replace(
+            "debugPrint('wallet opened');", "await openDatabase(join(await getDatabasesPath(), Names.walletDb));")
+        rule = '<exclude domain="file" path="s"/>'
+        for names in ("class Names {\n  static const walletDb = 'wallet.db';\n}\n",
+                      "class Names {\n  static String get walletDb => 'wallet.db';\n}\n",
+                      "class Names {\n  String walletDb() => 'wallet.db';\n}\n"):
+            with self.subTest(names=names):
+                f, msg = self.vault_rules(self.KOTLIN_VAULT, rule,
+                                          extra={"lib/main.dart": dart, "lib/names.dart": names})
+                self.assertEqual(f, [("error", 2)])
+                self.assertIn("databases/wallet.db", msg[0])
+        names = "class Names {\n  static const walletDb = 'wallet.db';\n}\n"
+        other = names.replace("Names", "More").replace("wallet.db", "x.db")
+        f, msg = self.vault_rules(self.KOTLIN_VAULT, rule, extra={"lib/main.dart": dart, "lib/names.dart": names,
+                                                                  "lib/more.dart": other})
+        self.assertEqual(f, [("warning", 2)])
+        # A constant that is not a file name is not judged.
+        label = names.replace("wallet.db", "wallet")
+        self.assertEqual(self.vault_rules(self.KOTLIN_VAULT, rule,
+                                          extra={"lib/main.dart": dart, "lib/names.dart": label}), ([], []))
 
     def test_vault_android_never_backs_up_needs_no_rule(self):
         kotlin = self.KOTLIN_VAULT.replace("context.filesDir", "context.noBackupFilesDir")
@@ -917,6 +990,30 @@ enum Store {
         self.assertEqual([(x.rule, x.severity) for x in f], [("ios-backup", "warning")])
         store = self.sdk_store('let db = URL.cachesDirectory.appendingPathComponent("wallet.db")')
         self.assertEqual(rules(scan(self.ios_app(Store=store))), [])
+
+    SWIFT_NAMES = 'import Foundation\nenum Names {\n  static let walletDb = "wallet.realm"\n}\n'
+
+    def test_sdk_file_named_by_a_swift_constant_or_getter_is_judged(self):
+        store = self.sdk_store("let db = URL.documentsDirectory.appendingPathComponent(Names.walletDb)")
+        for names in (self.SWIFT_NAMES,
+                      'enum Names {\n  static var walletDb: String { "wallet.realm" }\n}\n',
+                      'enum Names {\n  static func walletDb() -> String { return session.blobName("bdk.sqlite") }\n}\n'):
+            with self.subTest(names=names):
+                f = scan(self.ios_app(Store=store, Names=names))
+                self.assertEqual(rules(f), [("ios-backup", "Store.swift", 8)])
+                self.assertEqual(f[0].severity, "error")
+                self.assertIn("SDK file Documents/", f[0].message)
+        # In the vault's directory it is covered; a constant that is not a file name is not judged.
+        covered = self.sdk_store("let db = dir.appendingPathComponent(Names.walletDb)")
+        self.assertEqual(rules(scan(self.ios_app(Store=covered, Names=self.SWIFT_NAMES))), [])
+        label = self.SWIFT_NAMES.replace("wallet.realm", "wallet")
+        self.assertEqual(rules(scan(self.ios_app(Store=store, Names=label))), [])
+
+    def test_sdk_file_named_by_a_swift_constant_with_several_definitions_is_a_warning(self):
+        store = self.sdk_store("let db = URL.documentsDirectory.appendingPathComponent(Names.walletDb)")
+        other = self.SWIFT_NAMES.replace("Names", "More").replace("wallet.realm", "x.realm")
+        f = scan(self.ios_app(Store=store, Names=self.SWIFT_NAMES, More=other))
+        self.assertEqual([(x.rule, x.severity) for x in f], [("ios-backup", "warning")])
 
     def test_vault_in_a_directory_ios_never_backs_up_is_not_judged(self):
         store = self.STORE.replace(".applicationSupportDirectory", ".cachesDirectory").replace(
