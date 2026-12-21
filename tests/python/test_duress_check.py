@@ -145,6 +145,15 @@ class CleanApp(unittest.TestCase):
         scan(files)
         self.assertLess(time.monotonic() - start, 5)
 
+    def test_long_chain_in_an_sdk_path_scans_fast(self):
+        # The `receiver.blobName(` token backtracked exponentially on `A .A .A …(` (CodeQL).
+        files = good_app()
+        files["lib/sdk.dart"] = ("Future<void> f() async { final db = File('${(await getApplicationSupportDirectory())"
+                                 ".path}/' + A" + " .A" * 40 + "(x) + s.blobName('bdk.sqlite')); }\n")
+        start = time.monotonic()
+        scan(files)
+        self.assertLess(time.monotonic() - start, 5)
+
     def test_member_chain_root_is_linear(self):
         # A regex for the receiver of a member backtracked exponentially on `A.A .A .A …(` (CodeQL).
         start = time.monotonic()
@@ -365,7 +374,9 @@ fun leaks(ctx: Context, profileId: Int) {
     val config = VaultConfig(deviceSecret = null, minUnlockMs = 750u)
 }
 """
+        # The `decoy.db` database is also an SDK-style file in the data directory that the good rules do not exclude.
         self.assertEqual(rules(scan(app)), [
+            ("android-backup", "AndroidManifest.xml", 2),
             ("clipboard-seed", "Leaks.kt", 8),
             ("device-secret", "Leaks.kt", 9),
             ("file-name", "Leaks.kt", 7),
@@ -472,6 +483,48 @@ fun open(context: Context, config: VaultConfig): Vault {
         self.assertIn("from: device-to-device transfer", msg[0])
         self.assertEqual(self.vault_rules(self.KOTLIN_VAULT, '<exclude domain="file" path="x"/>',
                                           '<exclude domain="file" path="s"/>', attrs=attrs), ([], []))
+
+    KOTLIN_SDK = """\
+fun open(context: Context, config: VaultConfig, session: Session): Vault {
+    val dir = File(context.filesDir, "s").apply { mkdirs() }
+    %s
+    return Vault.withFile(File(dir, "c7").path, config)
+}
+"""
+
+    def test_sdk_file_next_to_the_vault_passes_with_the_directory_excluded(self):
+        kotlin = self.KOTLIN_SDK % 'val db = File(dir, session.blobName("bdk.sqlite"))'
+        self.assertEqual(self.vault_rules(kotlin, '<exclude domain="file" path="s"/>'), ([], []))
+
+    def test_sdk_file_the_rules_still_back_up_is_an_error(self):
+        kotlin = self.KOTLIN_SDK % 'val db = context.getDatabasePath(session.blobName("bdk.sqlite"))'
+        f, msg = self.vault_rules(kotlin, '<exclude domain="file" path="s"/>')
+        self.assertEqual(f, [("error", 2)])
+        self.assertIn("SDK file at databases/bdk.sqlite", msg[0])
+        self.assertIn("Store.kt:3", msg[0])
+        # Excluding the databases directory covers it.
+        self.assertEqual(self.vault_rules(kotlin, '<exclude domain="file" path="s"/><exclude domain="database"/>'),
+                         ([], []))
+        # A database named with a literal, from Dart's sqflite.
+        dart = GOOD_DART.replace("Vault.withFile(path: await vaultPath(), ", "Vault.open(").replace(
+            "debugPrint('wallet opened');", "await openDatabase(join(await getDatabasesPath(), 'wallet.db'));")
+        f, msg = self.vault_rules(self.KOTLIN_VAULT, '<exclude domain="file" path="s"/>', extra={"lib/main.dart": dart})
+        self.assertEqual(f, [("error", 2)])
+        self.assertIn("databases/wallet.db", msg[0])
+
+    def test_sdk_file_on_a_path_the_scan_only_guesses_is_a_warning(self):
+        kotlin = self.KOTLIN_SDK % 'val db = File(File(context.filesDir, folder), session.blobName("bdk.sqlite"))'
+        f, msg = self.vault_rules(kotlin, '<exclude domain="file" path="s"/>')
+        self.assertEqual(f, [("warning", 2)])
+        self.assertIn("partly guessed", msg[0])
+
+    def test_sdk_file_where_the_scan_cannot_place_it_or_android_never_backs_it_up_is_not_judged(self):
+        for line in ('val db = File(someDir, session.blobName("bdk.sqlite"))',
+                     'val db = File(context.noBackupFilesDir, session.blobName("bdk.sqlite"))',
+                     'val db = File(context.cacheDir, "wallet.db")'):
+            with self.subTest(line=line):
+                self.assertEqual(self.vault_rules(self.KOTLIN_SDK % line, '<exclude domain="file" path="s"/>'),
+                                 ([], []))
 
     def test_vault_android_never_backs_up_needs_no_rule(self):
         kotlin = self.KOTLIN_VAULT.replace("context.filesDir", "context.noBackupFilesDir")
@@ -836,6 +889,34 @@ enum Store {
         self.assertEqual(rules(f), [("ios-backup", "Store.swift", 13)])
         self.assertIn("on the vault file", f[0].message)
         self.assertIn("Store.swift:11", f[0].message)
+
+    def sdk_store(self, line):
+        return self.STORE.replace("    let vault = ", f"    {line}\n    let vault = ")
+
+    def test_exclusion_of_the_vault_directory_covers_an_sdk_file_next_to_it(self):
+        store = self.sdk_store('let db = dir.appendingPathComponent(session.blobName("bdk.sqlite"))')
+        self.assertEqual(rules(scan(self.ios_app(Store=store))), [])
+
+    def test_exclusion_that_leaves_an_sdk_file_out_is_an_error(self):
+        store = self.sdk_store('let db = URL.documentsDirectory.appendingPathComponent("wallet.db")')
+        f = scan(self.ios_app(Store=store))
+        self.assertEqual(rules(f), [("ios-backup", "Store.swift", 8)])
+        self.assertEqual(f[0].severity, "error")
+        self.assertIn("SDK file Documents/wallet.db", f[0].message)
+        self.assertIn("excluded: Library/Application Support/s", f[0].message)
+        # A flag on the file itself covers it.
+        store = store.replace("var values =", 'var w = URL.documentsDirectory.appendingPathComponent("wallet.db")\n'
+                              "    var wv = URLResourceValues()\n    wv.isExcludedFromBackup = true\n"
+                              "    try w.setResourceValues(wv)\n    var values =")
+        self.assertEqual(rules(scan(self.ios_app(Store=store))), [])
+
+    def test_sdk_file_in_a_guessed_ios_directory_is_a_warning_and_a_cache_is_not_judged(self):
+        store = self.sdk_store('let db = URL.documentsDirectory.appendingPathComponent(folder).appendingPathComponent'
+                               '(session.blobName("bdk.sqlite"))')
+        f = scan(self.ios_app(Store=store))
+        self.assertEqual([(x.rule, x.severity) for x in f], [("ios-backup", "warning")])
+        store = self.sdk_store('let db = URL.cachesDirectory.appendingPathComponent("wallet.db")')
+        self.assertEqual(rules(scan(self.ios_app(Store=store))), [])
 
     def test_vault_in_a_directory_ios_never_backs_up_is_not_judged(self):
         store = self.STORE.replace(".applicationSupportDirectory", ".cachesDirectory").replace(
