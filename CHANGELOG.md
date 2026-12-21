@@ -17,6 +17,11 @@ otherwise one slot at a time as each PIN is used ([SPEC §10.3](docs/SPEC.md#103
 
 ### Added
 
+- `duress-check` follows a secret held in a neutrally named variable or field (Dart, Kotlin, Swift): the PIN, the
+  device secret or a value named as a seed or profile word, by assignment (`val x = pin`) or because the variable is
+  later passed to `unlock`, one more step inside the same function. Logging, analytics, clipboard, preferences,
+  UserDefaults and plain-file writes of such a variable, or of the PIN or device secret under its own name (bare or
+  interpolated, not `pin.length`), are reported.
 - `duress-check` checks the Android backup rules against the vault's path: it follows the path `Vault.withFile`
   opens from `filesDir`, `noBackupFilesDir`, `getApplicationSupportDirectory()` and the other app directories, and
   reports an error when the rules exclude other files but not the vault (a warning when part of the path is a name
