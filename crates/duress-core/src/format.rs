@@ -97,7 +97,8 @@ impl VaultFile {
     }
 
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(INNER_LEN);
+        let mut out =
+            Vec::with_capacity(if self.wraps.is_some() { INNER_LEN + WRAP_LEN * SLOT_COUNT } else { INNER_LEN });
         let h = &self.header;
         for v in [h.kdf.m_cost_kib, h.kdf.t_cost, h.kdf.p_cost, h.max_attempts, h.failed_attempts] {
             out.extend_from_slice(&v.to_le_bytes());
@@ -152,6 +153,7 @@ impl VaultFile {
 
     pub fn bind_pin(&mut self, index: usize, pin: &Key, data: &Key) {
         let aad = self.wrap_aad(index);
+        debug_assert!(self.wraps.is_some(), "bind_pin is for v2 files");
         if let Some(wraps) = &mut self.wraps {
             wraps[index] = crypto::seal(pin, &aad, data.as_ref());
         }
@@ -171,7 +173,10 @@ impl VaultFile {
             None => Some(Zeroizing::new(*pin)),
             Some(wraps) => {
                 let plain = crypto::open(pin, &self.wrap_aad(index), &wraps[index])?;
-                let mut key = Zeroizing::new([0; 32]);
+                if plain.len() != 32 {
+                    return None;
+                }
+                let mut key = Zeroizing::new([0u8; 32]);
                 key.copy_from_slice(&plain);
                 Some(key)
             }
@@ -303,6 +308,9 @@ impl SlotContent {
             }
             Self::Decoy { profile } => encode_profile(&mut body, profile)?,
             Self::Panic { decoy_index, decoy_key, wipe } => {
+                if wipe.len() > SLOT_COUNT {
+                    return Err(Error::Corrupt);
+                }
                 body.push(*decoy_index);
                 body.extend_from_slice(decoy_key.as_ref());
                 body.push(wipe.len() as u8);

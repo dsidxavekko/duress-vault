@@ -82,7 +82,8 @@ def verify(directory, version):
         libraries = {n.removeprefix(root) for n in package.namelist()
                  if n.startswith(root) and n.endswith((".so", ".dylib", ".dll"))}
         if libraries != NATIVE:
-            raise ValueError(f"unexpected Dart native libraries: {sorted(libraries - NATIVE)}")
+            raise ValueError(f"Dart native libraries: missing {sorted(NATIVE - libraries)}, "
+                             f"unexpected {sorted(libraries - NATIVE)}")
         check_sums(package.read(root + "SHA256SUMS"), libraries, lambda name: package.open(root + name))
 
 

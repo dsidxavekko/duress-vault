@@ -195,7 +195,8 @@ pub struct ProfileInfo {
 }
 
 fn options(config: VaultConfig) -> Result<core::VaultOptions> {
-    let device_secret = match config.device_secret {
+    // Wipe the incoming copy on every path, including the length-mismatch error.
+    let device_secret = match config.device_secret.map(zeroize::Zeroizing::new) {
         None => None,
         Some(v) => Some(
             <[u8; 32]>::try_from(v.as_slice())
@@ -264,17 +265,20 @@ impl Vault {
             },
             max_attempts: config.max_attempts,
         };
+        let primary_pin = zeroize::Zeroizing::new(primary_pin);
         let admin = self.inner.create(opts, &primary_pin, profile.into())?;
         Ok(Arc::new(Admin { inner: Mutex::new(Some(admin)) }))
     }
 
     /// Opens whichever profile the PIN belongs to; the session does not reveal which kind.
     pub fn unlock(&self, pin: Vec<u8>) -> Result<Arc<Session>> {
+        let pin = zeroize::Zeroizing::new(pin);
         Ok(Arc::new(Session { inner: Mutex::new(Some(self.inner.unlock(&pin)?)) }))
     }
 
     /// Profile management; only the primary PIN succeeds.
     pub fn open_admin(&self, pin: Vec<u8>) -> Result<Arc<Admin>> {
+        let pin = zeroize::Zeroizing::new(pin);
         Ok(Arc::new(Admin { inner: Mutex::new(Some(self.inner.open_admin(&pin)?)) }))
     }
 }
@@ -324,17 +328,21 @@ impl Session {
     }
 
     pub fn save(&self, profile: Profile) -> Result<()> {
-        open(&self.inner, |s| Ok(s.save(profile.into())?))
+        // Convert first: core::Profile holds the buffers in Zeroizing, so they are wiped even if `open` fails.
+        let profile = core::Profile::from(profile);
+        open(&self.inner, |s| Ok(s.save(profile)?))
     }
 
     /// Saves only if no other session or handle has saved this profile since this session last read or wrote it.
     /// `false`: nothing was written and `profile()` now returns the stored profile; merge and call again.
     pub fn save_if_unchanged(&self, profile: Profile) -> Result<bool> {
-        open(&self.inner, |s| Ok(s.save_if_unchanged(profile.into())?))
+        let profile = core::Profile::from(profile);
+        open(&self.inner, |s| Ok(s.save_if_unchanged(profile)?))
     }
 
     pub fn set_settings(&self, settings: Vec<u8>) -> Result<()> {
-        open(&self.inner, |s| Ok(s.set_settings(settings)?))
+        let mut settings = zeroize::Zeroizing::new(settings);
+        open(&self.inner, |s| Ok(s.set_settings(std::mem::take(&mut *settings))?))
     }
 
     /// Wipes this session's key and profile on the Rust side now; every later call fails with `Wiped`. Closing
@@ -363,12 +371,14 @@ impl Admin {
     }
 
     pub fn save(&self, profile: Profile) -> Result<()> {
-        open(&self.inner, |a| Ok(a.session_mut().save(profile.into())?))
+        let profile = core::Profile::from(profile);
+        open(&self.inner, |a| Ok(a.session_mut().save(profile)?))
     }
 
     /// As `Session.save_if_unchanged`, for the primary profile.
     pub fn save_if_unchanged(&self, profile: Profile) -> Result<bool> {
-        open(&self.inner, |a| Ok(a.session_mut().save_if_unchanged(profile.into())?))
+        let profile = core::Profile::from(profile);
+        open(&self.inner, |a| Ok(a.session_mut().save_if_unchanged(profile)?))
     }
 
     pub fn blob_key(&self) -> Result<Vec<u8>> {
@@ -396,10 +406,13 @@ impl Admin {
     }
 
     pub fn add_decoy(&self, pin: Vec<u8>, profile: Profile) -> Result<u32> {
-        open(&self.inner, |a| Ok(a.add_decoy(&pin, profile.into())?.to_raw().into()))
+        let pin = zeroize::Zeroizing::new(pin);
+        let profile = core::Profile::from(profile);
+        open(&self.inner, |a| Ok(a.add_decoy(&pin, profile)?.to_raw().into()))
     }
 
     pub fn add_panic(&self, pin: Vec<u8>, opens: u32, also_wipe: Vec<u32>) -> Result<u32> {
+        let pin = zeroize::Zeroizing::new(pin);
         let wipe = also_wipe.into_iter().map(id).collect::<Result<Vec<_>>>()?;
         let opens = id(opens)?;
         open(&self.inner, |a| Ok(a.add_panic(&pin, opens, &wipe)?.to_raw().into()))
@@ -411,8 +424,9 @@ impl Admin {
     }
 
     pub fn update_decoy(&self, profile_id: u32, profile: Profile) -> Result<()> {
+        let profile = core::Profile::from(profile);
         let pid = id(profile_id)?;
-        open(&self.inner, |a| Ok(a.update_decoy(pid, profile.into())?))
+        open(&self.inner, |a| Ok(a.update_decoy(pid, profile)?))
     }
 
     pub fn remove(&self, profile_id: u32) -> Result<()> {
@@ -421,10 +435,12 @@ impl Admin {
     }
 
     pub fn change_primary_pin(&self, new_pin: Vec<u8>) -> Result<()> {
+        let new_pin = zeroize::Zeroizing::new(new_pin);
         open(&self.inner, |a| Ok(a.change_pin(PinTarget::Primary, &new_pin)?))
     }
 
     pub fn change_profile_pin(&self, profile_id: u32, new_pin: Vec<u8>) -> Result<()> {
+        let new_pin = zeroize::Zeroizing::new(new_pin);
         let pid = id(profile_id)?;
         open(&self.inner, |a| Ok(a.change_pin(PinTarget::Profile(pid), &new_pin)?))
     }
@@ -446,6 +462,7 @@ impl Admin {
 /// wiped in any of the bound languages: prefer [`bip85_mnemonic_bytes_from_seed`] and wipe its result.
 #[uniffi::export]
 pub fn bip85_mnemonic_from_seed(seed: Vec<u8>, words: u32, index: u32) -> Result<String> {
+    let seed = zeroize::Zeroizing::new(seed);
     Ok(core::bip85::derive_bip39_from_seed(&seed, words, index)?.to_string())
 }
 
@@ -453,7 +470,8 @@ pub fn bip85_mnemonic_from_seed(seed: Vec<u8>, words: u32, index: u32) -> Result
 /// wipe when done.
 #[uniffi::export]
 pub fn bip85_mnemonic_bytes_from_seed(seed: Vec<u8>, words: u32, index: u32) -> Result<Vec<u8>> {
-    let phrase = zeroize::Zeroizing::new(core::bip85::derive_bip39_from_seed(&seed, words, index)?.to_string());
+    let seed = zeroize::Zeroizing::new(seed);
+    let phrase = core::bip85::derive_bip39_from_seed(&seed, words, index)?;
     Ok(phrase.as_bytes().to_vec())
 }
 

@@ -101,7 +101,9 @@ every attempt. Low values are for tests only.
 
 The PIN is not stored in any reversible form; the only "verifier" is that a slot decrypts under `SK` (R3). Management
 calls that take a new PIN (§5, `open_admin`) refuse one that already opens any slot, so whoever holds the real PIN
-can test whether a given PIN is in use. This needs the real PIN and reveals nothing to anyone else.
+can test whether a given PIN is in use. This needs the real PIN and reveals nothing to anyone else. (In v2 a
+decoy or panic session can also rotate its own PIN, which refuses a PIN that opens another slot. That call is
+metered like an unlock, see the v2 section, so it is not a free oracle.)
 
 ## 5. Unlocking
 
@@ -364,7 +366,11 @@ indexes), and re-encryption of the opened slot plus the outer layer on every wri
 The default writer still creates v1. After verifying recovery backups and upgrading every reader,
 call `Session::upgrade_to_v2` on a primary unlock (or use the Admin binding). This is an explicit,
 one-way migration. A v1 decoy cannot migrate the primary directory. Older readers reject v2.
-Use a device secret. The preview has not been independently reviewed.
+Use a device secret. The preview has not been independently reviewed. Migrating a primary-only vault works
+without one (as v1 does); migrating a vault whose directory lists decoys or panic PINs requires one (or
+`allow_without_device_secret`) and returns `InvalidArgument` otherwise. Without a device secret the outer layer does not hide which envelope or slot changed between two copies of the file. After a successful
+migration the migrating session holds the profile read during the migration; other open handles keep their
+earlier copy and should be closed and reopened.
 
 The outer version and its associated data are 0x02. Keep the v1 header, KDF and outer key derivations,
 slot offsets and plaintext layouts. Replace the slot AAD label with `duress/v2/slot`. Append four
@@ -381,7 +387,26 @@ Derive it with HKDF-SHA-256 from the candidate slot key, no salt, ASCII info
 `duress/v2/missed-envelope`, output length 32 bytes. A matching
 envelope with an invalid payload is corruption. Session PIN rotation checks the current envelope,
 rejects occupied PINs and replaces just that envelope under a fresh nonce and the new PIN-derived key.
-Panic sessions cannot rotate PINs. Close old handles after changes. On I/O errors reopen and verify
+A panic session is the session of the decoy it opens (R7): it carries the decoy's envelope as stored after the
+wipe, so a PIN change rotates the decoy PIN (the panic PIN keeps opening the decoy, the wiped primary stays
+wiped), `upgrade_to_v2` on a v2 file returns the same result as for the decoy, and saves check the envelope like a
+decoy's do, except for PINs of slots the panic wiped, which only someone who already knows them can test.
+Refusing only the panic session would show an observer which PIN was entered. Because a refused PIN
+(`PinInUse`) tells the caller that another slot uses it, a session's rotation is metered like an unlock: it takes at
+least `min_unlock_duration`; it durably adds one to `failed_attempts` before comparing; a collision keeps the
+count and, at `max_attempts`, randomizes every slot as a failed unlock does (the call still returns `PinInUse`);
+a success restores the earlier counter, never lowering it. The admin path (`Admin::change_pin(Primary)`) already
+required the primary PIN and is not counted or padded. Rotation computes
+Argon2id for the new PIN outside the storage lock, then reloads the file and repeats every check under the lock;
+an empty new PIN is rejected before any storage access. Close old handles after changes. On I/O errors reopen and verify
 which state persisted. PIN changes cannot revoke copies of previously unlocked data or prevent rollback
 of file snapshots. The version and migration event are observable. The v1 timing results and reference
 reader do not establish v2 properties.
+
+Test vectors for v2 are in `test-vectors/v2/` (the v1 JSON shape, with `format_version` 2 and a 16,925-byte
+`file`). They cover vaults migrated from v1 with primary, decoy and panic PINs, unlocking by each PIN, PINs rotated
+from sessions and from the admin view, and auto-wipe, which also randomizes the envelopes. Each vector carries a
+`missed_envelope` known answer for the dummy payload key derived as above. The independent Python reference
+(`reference/python`) reads and unlocks v1 and v2 files and checks every vector
+(`python3 -I reference/python/check_vectors.py`). Passing the vectors shows format interoperability only; it does
+not establish v2 timing or security properties.

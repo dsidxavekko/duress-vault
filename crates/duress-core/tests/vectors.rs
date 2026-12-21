@@ -1,4 +1,4 @@
-//! Conformance with `test-vectors/v1`. The unlock check needs no special features and is what other
+//! Conformance with `test-vectors/v1` and the experimental `test-vectors/v2`. The unlock check needs no special features and is what other
 //! implementations should replicate; the regeneration check runs with `--features insecure-test-rng`.
 
 use std::path::PathBuf;
@@ -14,8 +14,8 @@ mod common {
     pub mod vectors;
 }
 
-fn vectors() -> Vec<(PathBuf, Value)> {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../test-vectors/v1");
+fn vectors_in(version: &str) -> Vec<(PathBuf, Value)> {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../test-vectors").join(version);
     let mut out: Vec<_> = std::fs::read_dir(&dir)
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -26,7 +26,7 @@ fn vectors() -> Vec<(PathBuf, Value)> {
         })
         .collect();
     out.sort_by(|a, b| a.0.cmp(&b.0));
-    assert!(out.len() >= 4, "test vectors missing in {}", dir.display());
+    assert!(out.len() >= if version == "v1" { 4 } else { 5 }, "test vectors missing in {}", dir.display());
     out
 }
 
@@ -43,9 +43,34 @@ fn result(v: &Vault, pin: &str) -> Value {
 
 #[test]
 fn stored_files_unlock_as_recorded() {
-    for (path, v) in vectors() {
+    check_unlocks("v1", FILE_LEN, 1);
+}
+
+#[test]
+fn v2_stored_files_unlock_as_recorded() {
+    check_unlocks("v2", V2_FILE_LEN, 2);
+    assert_eq!(V2_FILE_LEN, 16_925);
+}
+
+/// The envelope-miss dummy payload key is a pure function of the candidate slot key (SPEC, experimental v2).
+#[test]
+fn v2_missed_envelope_dummy_key_matches() {
+    for (path, v) in vectors_in("v2") {
+        let m = &v["missed_envelope"];
+        assert_eq!(m["info"], "duress/v2/missed-envelope", "{}", path.display());
+        let slot_key = hex::decode(m["slot_key"].as_str().unwrap()).unwrap();
+        let mut dummy = [0u8; 32];
+        hkdf::Hkdf::<sha2::Sha256>::new(None, &slot_key).expand(b"duress/v2/missed-envelope", &mut dummy).unwrap();
+        assert_eq!(hex::encode(dummy), m["dummy_key"].as_str().unwrap(), "{}", path.display());
+    }
+}
+
+fn check_unlocks(version: &str, file_len: usize, format_version: u64) {
+    for (path, v) in vectors_in(version) {
         let file = hex::decode(v["file"].as_str().unwrap()).unwrap();
-        assert_eq!(file.len(), FILE_LEN, "{}", path.display());
+        assert_eq!(file.len(), file_len, "{}", path.display());
+        assert_eq!(v["format_version"], format_version, "{}", path.display());
+        assert_eq!(u64::from(file[0]), format_version, "{}", path.display());
         let device_secret = v["device_secret"].as_str().map(|h| <[u8; 32]>::try_from(hex::decode(h).unwrap()).unwrap());
         let st = Arc::new(MemoryStorage::new());
         st.replace(Some(file));
@@ -63,11 +88,12 @@ fn stored_files_unlock_as_recorded() {
 #[cfg(feature = "insecure-test-rng")]
 #[test]
 fn regeneration_is_byte_identical() {
-    let stored = vectors();
-    let scenarios = common::vectors::scenarios();
-    assert_eq!(stored.len(), scenarios.len());
-    for ((path, v), s) in stored.iter().zip(&scenarios) {
-        assert_eq!(&common::vectors::run(s), v, "{} changed: format or RNG order drifted", path.display());
+    for (version, scenarios) in [("v1", common::vectors::scenarios()), ("v2", common::vectors::scenarios_v2())] {
+        let stored = vectors_in(version);
+        assert_eq!(stored.len(), scenarios.len());
+        for ((path, v), s) in stored.iter().zip(&scenarios) {
+            assert_eq!(&common::vectors::run(s), v, "{} changed: format or RNG order drifted", path.display());
+        }
     }
 }
 

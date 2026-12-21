@@ -45,6 +45,6 @@ cp "$TARGET"/aarch64-apple-ios-sim/release/libduress_ffi.dylib "$NATIVE/iphonesi
 cp "$TARGET"/x86_64-apple-ios/release/libduress_ffi.dylib "$NATIVE/iphonesimulator/x86_64/"
 # rustc records the build path as the install name; apps load it from their bundle via @rpath.
 for lib in "$NATIVE"/iphoneos/libduress_ffi.dylib "$NATIVE"/iphonesimulator/*/libduress_ffi.dylib; do
-  install_name_tool -id @rpath/libduress_ffi.dylib "$lib" 2>/dev/null
+  install_name_tool -id @rpath/libduress_ffi.dylib "$lib" 2> >(grep -v 'invalidate the code signature' >&2)
 done
 echo "iOS: ios/DuressFFI.xcframework + Swift sources, and dart/duress/native/ios (Dart/Flutter)"

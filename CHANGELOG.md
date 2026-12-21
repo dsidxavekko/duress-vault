@@ -59,6 +59,11 @@ primary session; ordinary unlocks never change the format ([SPEC §10.3](docs/SP
 - Added explicit one-way migration from v1 to v2 and PIN changes through a primary or decoy session.
   Creation still writes v1. Before testing migration, update every reader and allow 16,925 bytes in
   custom storage. Released packages through alpha.10 cannot reopen v2. See the [API notes](docs/API.md#experimental-v2).
+- v2: a panic session is now the session of the decoy it opens. It rotates the decoy PIN, returns the decoy's
+  result from `upgrade_to_v2` and checks its envelope on saves, so no call tells the two apart (except PINs of slots the panic wiped, which only someone who knows them can test). A session's `change_pin` is now metered like an unlock (padding, a counted attempt that collisions keep and successes restore, auto-wipe at `max_attempts`), because `PinInUse` was an unlimited PIN oracle. `upgrade_to_v2` of a vault with decoys requires a device secret. `change_pin` rejects
+  an empty PIN before touching storage and runs Argon2id outside the storage lock; `upgrade_to_v2` refreshes the
+  migrating session's profile. `open_admin` rejects an empty PIN like `unlock`. `FileStorage` refuses a path without
+  a file name and a non-regular file at the vault path (a FIFO no longer blocks the read).
 
 ### Project
 

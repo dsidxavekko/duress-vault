@@ -30,8 +30,8 @@ GOOD_MANIFEST = """\
 """
 GOOD_RULES = """\
 <data-extraction-rules>
-    <cloud-backup><exclude domain="file" path="c7"/></cloud-backup>
-    <device-transfer><exclude domain="file" path="c7"/></device-transfer>
+    <cloud-backup><exclude domain="file" path="."/></cloud-backup>
+    <device-transfer><exclude domain="file" path="."/></device-transfer>
 </data-extraction-rules>
 """
 GOOD_KOTLIN = """\
@@ -426,19 +426,19 @@ fun leaks(ctx: Context, profileId: Int) {
         self.assertIn("device-to-device", raw[0].message)
 
     def test_rules_without_device_transfer(self):
-        cloud_only = "<data-extraction-rules><cloud-backup><exclude domain=\"file\" path=\"c7\"/></cloud-backup>" \
+        cloud_only = "<data-extraction-rules><cloud-backup><exclude domain=\"file\" path=\".\"/></cloud-backup>" \
                      "</data-extraction-rules>"
         f, _ = self.manifest('android:allowBackup="false" android:dataExtractionRules="@xml/extraction"', cloud_only)
         self.assertEqual(f, [("android-backup", "warning", 2)])
         f, raw = self.manifest('android:dataExtractionRules="@xml/extraction" android:fullBackupContent="@xml/legacy"',
-                               cloud_only, '<full-backup-content><exclude domain="file" path="c7"/></full-backup-content>')
+                               cloud_only, '<full-backup-content><exclude domain="file" path="."/></full-backup-content>')
         self.assertEqual(f, [("android-backup", "error", 2)])
         self.assertIn("device-to-device", raw[0].message)
         self.assertNotIn("cloud backup", raw[0].message)
 
     def test_backup_on_with_all_rules_passes(self):
         f, _ = self.manifest('android:dataExtractionRules="@xml/extraction" android:fullBackupContent="@xml/legacy"',
-                             GOOD_RULES, '<full-backup-content><exclude domain="file" path="c7"/></full-backup-content>')
+                             GOOD_RULES, '<full-backup-content><exclude domain="file" path="."/></full-backup-content>')
         self.assertEqual(f, [])
 
     def test_backup_on_with_missing_rules_file(self):
@@ -471,11 +471,37 @@ fun open(context: Context, config: VaultConfig): Vault {
 """
 
     def test_rules_that_exclude_the_vault_directory_pass(self):
-        for rule in ('<exclude domain="file" path="s"/>', '<exclude domain="file" path="s/c7"/>',
+        for rule in ('<exclude domain="file" path="s"/>',
                      '<exclude domain="file" path="./s/"/>', '<exclude domain="root" path="files/s"/>',
                      '<exclude domain="file"/>', '<include domain="sharedpref" path="settings.xml"/>'):
             with self.subTest(rule=rule):
                 self.assertEqual(self.vault_rules(self.KOTLIN_VAULT, rule), ([], []))
+
+    def test_excluding_only_the_vault_file_leaves_its_siblings_in(self):
+        f, msg = self.vault_rules(self.KOTLIN_VAULT, '<exclude domain="file" path="s/c7"/>')
+        self.assertEqual(f, [("warning", 2)])
+        self.assertIn("c7.tmp", msg[0])
+        self.assertIn("c7.lock", msg[0])
+        self.assertIn("exclude the directory files/s", msg[0])
+        # Only the rules that name just the file are reported.
+        f, msg = self.vault_rules(self.KOTLIN_VAULT, '<exclude domain="file" path="s/c7"/>',
+                                  transfer='<exclude domain="file" path="s"/>', legacy='<exclude domain="file" path="s"/>')
+        self.assertEqual(f, [("warning", 2)])
+        self.assertIn("cloud backup", msg[0])
+        self.assertNotIn("device-to-device", msg[0])
+
+    def test_excluding_the_siblings_too_is_enough(self):
+        f, _ = self.vault_rules(self.KOTLIN_VAULT, '<exclude domain="file" path="s/c7"/>'
+                                '<exclude domain="file" path="s/c7.tmp"/><exclude domain="file" path="s/c7.lock"/>')
+        self.assertEqual(f, [])
+        f, _ = self.vault_rules(self.KOTLIN_VAULT, '<exclude domain="file" path="s/c7"/>'
+                                '<exclude domain="file" path="s/c7.tmp"/>')
+        self.assertEqual(f, [("warning", 2)])
+
+    def test_sibling_warning_is_not_repeated_per_call_site(self):
+        f, _ = self.vault_rules(self.KOTLIN_VAULT, '<exclude domain="file" path="s/c7"/>',
+                                extra={"android/app/src/main/kotlin/w/Again.kt": self.KOTLIN_VAULT})
+        self.assertEqual(f, [("warning", 2)])
 
     def test_rules_that_leave_the_vault_out_are_an_error(self):
         f, msg = self.vault_rules(self.KOTLIN_VAULT, '<exclude domain="file" path="wallet.db"/>',
@@ -615,7 +641,7 @@ fun open(context: Context, config: VaultConfig, session: Session): Vault {
     def test_vault_path_through_a_dart_function(self):
         # The clean app's vaultPath() puts the vault at files/c7; rules for another file miss it.
         app = good_app()
-        app["android/app/src/main/res/xml/extraction.xml"] = GOOD_RULES.replace('path="c7"', 'path="s"')
+        app["android/app/src/main/res/xml/extraction.xml"] = GOOD_RULES.replace('path="."', 'path="s"')
         found = [f for f in scan(app) if f.rule == "android-backup"]
         self.assertEqual([(f.severity, f.line) for f in found], [("error", 2)])
         self.assertIn("files/c7", found[0].message)
@@ -656,11 +682,11 @@ class Store(private val paths: ProfilePaths) {
         app["lib/main.dart"] = GOOD_DART.replace("await vaultPath()", "await VaultPaths.file()")
         app["lib/paths.dart"] = ("class VaultPaths {\n  static Future<String> file() async =>\n"
                                  "      '${(await getApplicationSupportDirectory()).path}/s/c7';\n}\n")
-        app["android/app/src/main/res/xml/extraction.xml"] = GOOD_RULES.replace('path="c7"', 'path="x"')
+        app["android/app/src/main/res/xml/extraction.xml"] = GOOD_RULES.replace('path="."', 'path="x"')
         found = [f for f in scan(app) if f.rule == "android-backup"]
         self.assertEqual([(f.severity, f.line) for f in found], [("error", 2)])
         self.assertIn("files/s/c7", found[0].message)
-        app["android/app/src/main/res/xml/extraction.xml"] = GOOD_RULES.replace('path="c7"', 'path="s"')
+        app["android/app/src/main/res/xml/extraction.xml"] = GOOD_RULES.replace('path="."', 'path="s"')
         self.assertEqual([f for f in scan(app) if f.rule == "android-backup"], [])
 
     def test_vault_path_with_several_definitions_is_a_warning(self):
@@ -724,6 +750,101 @@ class Store(private val paths: ProfilePaths) {
 </LinearLayout>
 """
         self.assertEqual(rules(scan(app)), [("pin-keyboard", "lock.xml", 4)])
+
+    LAYOUT_TWO_FIELDS = """\
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android">
+    <EditText android:id="@+id/pin" android:inputType="numberPassword"/>
+    <EditText android:id="@+id/other_pin" android:inputType="numberPassword"/>
+</LinearLayout>
+"""
+
+    def test_ime_flag_in_code_exempts_only_the_view_it_names(self):
+        app = good_app()
+        app["android/app/src/main/res/layout/lock.xml"] = self.LAYOUT_TWO_FIELDS
+        # A flag set somewhere unrelated no longer hides every layout field.
+        app["android/app/src/main/kotlin/w/Other.kt"] = (
+            "fun a(e: EditText) { e.imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING }\n")
+        self.assertEqual(rules(scan(app)), [("pin-keyboard", "lock.xml", 2), ("pin-keyboard", "lock.xml", 3)])
+        # The source that sets the flag refers to one of the ids.
+        app["android/app/src/main/kotlin/w/Other.kt"] = (
+            "fun a(act: Activity) {\n  act.findViewById<EditText>(R.id.pin).imeOptions = "
+            "EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING\n}\n")
+        self.assertEqual(rules(scan(app)), [("pin-keyboard", "lock.xml", 3)])
+        # View binding: the property of the field, or the activity that inflates the layout.
+        app["android/app/src/main/kotlin/w/Other.kt"] = (
+            "fun a(binding: LockBinding) { binding.otherPin.imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING }\n")
+        self.assertEqual(rules(scan(app)), [("pin-keyboard", "lock.xml", 2)])
+        # A member access that is no binding (user.otherPin) proves nothing.
+        app["android/app/src/main/kotlin/w/Other.kt"] = (
+            "fun a(user: User) { user.otherPin; EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING }\n")
+        self.assertEqual(rules(scan(app)), [("pin-keyboard", "lock.xml", 2), ("pin-keyboard", "lock.xml", 3)])
+        # Inflating the layout exempts it only when it has a single password field.
+        app["android/app/src/main/kotlin/w/Other.kt"] = (
+            "class A { fun a() { setContentView(R.layout.lock); EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING } }\n")
+        self.assertEqual(rules(scan(app)), [("pin-keyboard", "lock.xml", 2), ("pin-keyboard", "lock.xml", 3)])
+        app["android/app/src/main/res/layout/lock.xml"] = self.LAYOUT_TWO_FIELDS.replace(
+            '    <EditText android:id="@+id/other_pin" android:inputType="numberPassword"/>\n', "")
+        self.assertEqual(rules(scan(app)), [])
+
+    TWO_ACTIVITIES = GOOD_MANIFEST.replace("</application>", '<activity android:name=".SecondActivity"/>\n</application>')
+
+    def test_recents_class_parsing(self):
+        base = good_app()
+        manifest = GOOD_MANIFEST.replace("</application>",
+                                         '<activity android:name=".A"/><activity android:name="w.B"/></application>')
+        base["android/app/src/main/AndroidManifest.xml"] = manifest
+        protected = "class Base : FlutterActivity() { fun p() { window.addFlags(FLAG_SECURE) } }\n"
+        for header in ("class A(val x: Int) : Base()", "class A<T : View> : Base()", "class A : Iface, Base()"):
+            app = dict(base)
+            app["android/app/src/main/kotlin/w/Base.kt"] = protected
+            app["android/app/src/main/kotlin/w/A.kt"] = header + " {}\n"
+            app["android/app/src/main/kotlin/w/B.kt"] = "class B : Base()\n"
+            with self.subTest(header=header):
+                self.assertEqual([x for x in scan(app) if x.rule == "android-recents"], [])
+        app = dict(base)
+        app["android/app/src/main/kotlin/w/Base.kt"] = "class Base {\n  // class Fake\n  fun p() { window.addFlags(FLAG_SECURE) }\n}\n"
+        app["android/app/src/main/kotlin/w/A.java"] = "public class A extends Base {}\n"
+        app["android/app/src/main/kotlin/w/B.kt"] = "class B : Other()\n"
+        f = [x for x in scan(app) if x.rule == "android-recents"]
+        self.assertEqual(len(f), 1)
+        self.assertTrue(f[0].message.endswith("found in: B"), f[0].message)
+        self.assertNotIn("A,", f[0].message)
+
+    def test_recents_warning_once_per_manifest_and_not_across_packages(self):
+        app = good_app()
+        app["android/app/src/main/AndroidManifest.xml"] = self.TWO_ACTIVITIES
+        app["android/app/src/debug/AndroidManifest.xml"] = self.TWO_ACTIVITIES
+        app["android/app/src/main/kotlin/w/Second.kt"] = "class SecondActivity : FlutterActivity() {}\n"
+        f = [x for x in scan(app) if x.rule == "android-recents"]
+        self.assertLessEqual(len(f), 2)
+        for x in f:
+            self.assertEqual(x.message.count("SecondActivity"), 1)
+        # Same simple name in two packages: the one the manifest names is judged.
+        app = good_app()
+        app["android/app/src/main/AndroidManifest.xml"] = GOOD_MANIFEST.replace(
+            "<manifest", '<manifest package="w"', 1).replace(
+            "</application>", '<activity android:name="w.sub.SecondActivity"/></application>')
+        app["android/app/src/main/kotlin/w/sub/Second.kt"] = (
+            "package w.sub\nclass SecondActivity : FlutterActivity() {}\n")
+        app["android/app/src/main/kotlin/w/other/Second.kt"] = (
+            "package w.other\nclass SecondActivity : FlutterActivity() { fun p() { window.addFlags(FLAG_SECURE) } }\n")
+        f = [x for x in scan(app) if x.rule == "android-recents"]
+        self.assertEqual([x.severity for x in f], ["warning"])
+
+    def test_recents_protection_for_only_some_activities_is_a_warning(self):
+        app = good_app()
+        app["android/app/src/main/AndroidManifest.xml"] = self.TWO_ACTIVITIES
+        app["android/app/src/main/kotlin/w/Second.kt"] = "class SecondActivity : FlutterActivity() {}\n"
+        f = [x for x in scan(app) if x.rule == "android-recents"]
+        self.assertEqual([x.severity for x in f], ["warning"])
+        self.assertIn("SecondActivity", f[0].message)
+        # A protected superclass covers the subclass.
+        app["android/app/src/main/kotlin/w/Second.kt"] = "class SecondActivity : MainActivity() {}\n"
+        self.assertEqual([x for x in scan(app) if x.rule == "android-recents"], [])
+        # So does the same call in its own class.
+        app["android/app/src/main/kotlin/w/Second.kt"] = GOOD_KOTLIN.replace("MainActivity", "SecondActivity")\
+            .split("object DeviceSecret")[0]
+        self.assertEqual([x for x in scan(app) if x.rule == "android-recents"], [])
 
     COMPOSE_LOCK = """\
 @Composable
@@ -1112,6 +1233,30 @@ enum Backup {
         app["ios/Runner/SceneDelegate.swift"] = "import UIKit\n"
         self.assertEqual(rules(scan(app)), [("ios-backup", "Runner.xcodeproj", None),
                                             ("ios-snapshot", "Runner.xcodeproj", None)])
+
+    def test_lifecycle_hook_without_a_cover_is_not_snapshot_protection(self):
+        app = good_app()
+        app["ios/Runner/SceneDelegate.swift"] = "import UIKit\n"
+        app["lib/lifecycle.dart"] = ("void didChangeAppLifecycleState(AppLifecycleState s) {\n"
+                                     "  if (s == AppLifecycleState.inactive) { log(s); }\n}\n")
+        app["ios/Runner/Store.swift"] = IosLeaks.STORE
+        self.assertIn(("ios-snapshot", "Runner.xcodeproj", None), rules(scan(app)))
+        app["lib/lifecycle.dart"] = ("void didChangeAppLifecycleState(AppLifecycleState s) {\n"
+                                     "  if (s == AppLifecycleState.inactive) { showPrivacyCover(); }\n}\n")
+        self.assertNotIn(("ios-snapshot", "Runner.xcodeproj", None), rules(scan(app)))
+
+    def test_unrelated_blur_and_cover_names_are_not_a_cover(self):
+        app = good_app()
+        app["ios/Runner/SceneDelegate.swift"] = "import UIKit\n"
+        app["ios/Runner/Store.swift"] = IosLeaks.STORE
+        app["lib/lifecycle.dart"] = (
+            "void didChangeAppLifecycleState(AppLifecycleState s) {\n"
+            "  if (s == AppLifecycleState.inactive) { recover(); }\n}\n"
+            "Widget f() => TextField(onBlur: () {}, placeholder: 'x', child: Text('Privacy Policy'));\n")
+        self.assertIn(("ios-snapshot", "Runner.xcodeproj", None), rules(scan(app)))
+        app["lib/lifecycle.dart"] = ("void didChangeAppLifecycleState(AppLifecycleState s) {\n"
+                                     "  if (s == AppLifecycleState.inactive) { x = BackdropFilter(); }\n}\n")
+        self.assertNotIn(("ios-snapshot", "Runner.xcodeproj", None), rules(scan(app)))
 
     def test_macos_project_is_not_ios(self):
         app = good_app()
@@ -2102,6 +2247,15 @@ class DeviceReports(unittest.TestCase):
         code, out = self.run_all(scenario_line(state=False), timing_line(), args=())
         self.assertEqual(code, 0, out)
         self.assertIn("WARNING: no persistentState given", out)
+
+    def test_one_of_two_state_checks_is_a_failure(self):
+        one = scenario_line(drop=(dc.SCENARIO_STATE_CHECKS[1],))
+        for args in (("--all",), ()):
+            code, out = self.run_all(one, timing_line(), args=args)
+            self.assertEqual(code, 1, out)
+            self.assertIn(f"{dc.SCENARIO_STATE_CHECKS[1]}: missing from the report", out)
+        self.assertEqual(self.run_all(scenario_line(), timing_line())[0], 0)
+        self.assertEqual(self.run_all(scenario_line(state=False), timing_line(), args=())[0], 0)
 
     def test_run_id_binds_reports_to_the_run(self):
         def with_id(line, run_id):

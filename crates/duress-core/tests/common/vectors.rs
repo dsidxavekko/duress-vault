@@ -29,6 +29,19 @@ pub enum Op {
         pin: &'static str,
         plaintext_prefix: &'static [u8],
     },
+    /// Migrates to format v2 from the primary session (`Session::upgrade_to_v2`).
+    UpgradeV2,
+    /// Unlocks with `pin` and rotates that profile's own PIN to `new_pin` (`Session::change_pin`). Ends the
+    /// admin view, so later steps cannot use it.
+    ChangePin {
+        pin: &'static str,
+        new_pin: &'static str,
+    },
+    /// Admin PIN change; `step` is an earlier setup step (0 is the primary).
+    AdminChangePin {
+        step: usize,
+        new_pin: &'static str,
+    },
 }
 
 pub struct Scenario {
@@ -137,6 +150,98 @@ pub fn scenarios() -> Vec<Scenario> {
     ]
 }
 
+/// Scenarios for `test-vectors/v2`: vaults migrated to the experimental format v2, built with the v1 writer and
+/// then upgraded. Unlock results are recorded exactly as for v1.
+pub fn scenarios_v2() -> Vec<Scenario> {
+    vec![
+        Scenario {
+            name: "01-migrated",
+            description: "A v1 vault with a real profile, one decoy and a panic PIN, migrated to v2; device secret \
+                          set. Every PIN is tried; the panic PIN comes after the real PIN and wipes it.",
+            seed: [7; 32],
+            device_secret: Some([0x7a; 32]),
+            kdf: KDF,
+            max_attempts: 0,
+            setup: vec![
+                Op::Create { pin: "482915", secret: b"real secret", settings: b"real settings" },
+                Op::AddDecoy { pin: "1379", secret: b"decoy secret", settings: b"decoy settings" },
+                Op::AddPanic { pin: "0000", opens: 1, also_wipe: &[] },
+                Op::UpgradeV2,
+            ],
+            unlocks: vec!["482915", "1379", "9999", "0000", "482915", "1379", "0000"],
+        },
+        Scenario {
+            name: "02-migrated-full",
+            description: "All four slots used (real profile, two decoys, a panic PIN that opens the first decoy \
+                          and wipes the second), migrated to v2; no device secret.",
+            seed: [8; 32],
+            device_secret: None,
+            kdf: KDF,
+            max_attempts: 0,
+            setup: vec![
+                Op::Create { pin: "11111111", secret: b"real", settings: b"" },
+                Op::AddDecoy { pin: "2222", secret: b"decoy one", settings: b"1" },
+                Op::AddDecoy { pin: "3333", secret: b"decoy two", settings: b"2" },
+                Op::AddPanic { pin: "4444", opens: 1, also_wipe: &[2] },
+                Op::UpgradeV2,
+            ],
+            unlocks: vec!["3333", "2222", "4444", "3333", "11111111", "2222"],
+        },
+        Scenario {
+            name: "03-rotated-pins",
+            description: "Migrated to v2, then the real profile and the decoy each rotate their own PIN from \
+                          their own session. The old PINs stop working; the panic PIN still opens the decoy \
+                          because it holds the decoy's data key, not its PIN.",
+            seed: [9; 32],
+            device_secret: Some([0x9b; 32]),
+            kdf: KDF,
+            max_attempts: 0,
+            setup: vec![
+                Op::Create { pin: "482915", secret: b"real secret", settings: b"real settings" },
+                Op::AddDecoy { pin: "1379", secret: b"decoy secret", settings: b"decoy settings" },
+                Op::AddPanic { pin: "0000", opens: 1, also_wipe: &[] },
+                Op::UpgradeV2,
+                Op::ChangePin { pin: "482915", new_pin: "739150" },
+                Op::ChangePin { pin: "1379", new_pin: "2468" },
+            ],
+            unlocks: vec!["482915", "1379", "739150", "2468", "0000", "739150", "2468"],
+        },
+        Scenario {
+            name: "04-admin-rotated-pins",
+            description: "Migrated to v2, then the admin view changes the primary PIN and a decoy PIN. The panic \
+                          PIN keeps opening the decoy.",
+            seed: [10; 32],
+            device_secret: None,
+            kdf: KDF,
+            max_attempts: 0,
+            setup: vec![
+                Op::Create { pin: "482915", secret: b"real secret", settings: b"" },
+                Op::AddDecoy { pin: "1379", secret: b"decoy secret", settings: b"" },
+                Op::AddPanic { pin: "0000", opens: 1, also_wipe: &[] },
+                Op::UpgradeV2,
+                Op::AdminChangePin { step: 0, new_pin: "6060" },
+                Op::AdminChangePin { step: 1, new_pin: "7171" },
+            ],
+            unlocks: vec!["482915", "1379", "6060", "7171", "0000", "6060"],
+        },
+        Scenario {
+            name: "05-auto-wipe",
+            description: "A migrated vault with max_attempts = 3: two failures, a decoy unlock (returns only its \
+                          own attempt), then a third failure wipes every slot and every envelope.",
+            seed: [11; 32],
+            device_secret: None,
+            kdf: KDF,
+            max_attempts: 3,
+            setup: vec![
+                Op::Create { pin: "482915", secret: b"real", settings: b"" },
+                Op::AddDecoy { pin: "1379", secret: b"decoy", settings: b"" },
+                Op::UpgradeV2,
+            ],
+            unlocks: vec!["1", "2", "1379", "3", "482915", "1379"],
+        },
+    ]
+}
+
 /// A valid `Decoy` plaintext (storage key 0x11…, secret "decoy", no settings) followed by one padding byte 0x01.
 const DIRTY_DECOY: &[u8] = &[
     2, 45, 0, 0, 0, // kind Decoy, body_len 45
@@ -194,23 +299,53 @@ pub fn run(s: &Scenario) -> Value {
                         json!({"op": "tamper_slot", "pin": pin, "plaintext_prefix": hex::encode(plaintext_prefix)}),
                     );
                 }
+                Op::UpgradeV2 => {
+                    admin.as_mut().unwrap().session_mut().upgrade_to_v2().unwrap();
+                    setup.push(json!({"op": "upgrade_to_v2"}));
+                }
+                Op::ChangePin { pin, new_pin } => {
+                    admin = None;
+                    v.unlock(pin.as_bytes()).unwrap().change_pin(new_pin.as_bytes()).unwrap();
+                    setup.push(json!({"op": "change_pin", "pin": pin, "new_pin": new_pin}));
+                }
+                Op::AdminChangePin { step, new_pin } => {
+                    let target = match ids[*step] {
+                        None => PinTarget::Primary,
+                        Some(id) => PinTarget::Profile(id),
+                    };
+                    admin.as_mut().unwrap().change_pin(target, new_pin.as_bytes()).unwrap();
+                    setup.push(json!({"op": "admin_change_pin", "step": step, "new_pin": new_pin}));
+                }
             }
         }
         drop(admin);
         let file = st.snapshot().unwrap();
         let unlocks: Vec<Value> = s.unlocks.iter().map(|pin| unlock_json(&v, pin)).collect();
-        json!({
+        let mut out = json!({
             "name": s.name,
             "description": s.description,
-            "format_version": 1,
+            "format_version": file[0],
             "rng_seed": hex::encode(s.seed),
             "device_secret": s.device_secret.map(hex::encode),
             "kdf": {"m_cost_kib": s.kdf.m_cost_kib, "t_cost": s.kdf.t_cost, "p_cost": s.kdf.p_cost},
             "max_attempts": s.max_attempts,
             "setup": setup,
-            "file": hex::encode(file),
+            "file": hex::encode(&file),
             "unlocks": unlocks,
-        })
+        });
+        if file[0] == 2 {
+            // Known answer for the envelope-miss dummy payload key (SPEC, experimental v2): HKDF-SHA-256 from
+            // the candidate slot key, no salt, fixed info, 32 bytes.
+            let slot_key = [s.seed[0]; 32];
+            let mut dummy = [0u8; 32];
+            hkdf::Hkdf::<sha2::Sha256>::new(None, &slot_key).expand(b"duress/v2/missed-envelope", &mut dummy).unwrap();
+            out["missed_envelope"] = json!({
+                "info": "duress/v2/missed-envelope",
+                "slot_key": hex::encode(slot_key),
+                "dummy_key": hex::encode(dummy),
+            });
+        }
+        out
     })
 }
 

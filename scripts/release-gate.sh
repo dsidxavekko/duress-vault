@@ -28,12 +28,16 @@ for wf in "$@"; do
   ok=""
   for c in $(git rev-list --max-count=50 --first-parent "$commit"); do
     runs=$(gh api "repos/$repo/actions/workflows/$wf/runs?head_sha=$c&per_page=20" \
-      --jq '[.workflow_runs[] | select(.status == "completed") | .conclusion]')
-    if [ "$(jq 'index("success") != null' <<<"$runs")" = true ]; then
+      --jq '[.workflow_runs[] | select(.status == "completed") | {id, conclusion, updated_at}]')
+    # Judge the most recently finished run of this SHA, so a failed rerun is not hidden by an earlier success.
+    # Each run carries the state of its latest attempt; run_attempt is per run id, so it must not be compared across
+    # runs (a push run and a workflow_dispatch run on the same SHA). ISO-8601 timestamps sort as strings.
+    latest=$(jq -r 'sort_by([.updated_at, .id]) | last | .conclusion // empty' <<<"$runs")
+    if [ "$latest" = success ]; then
       ok=$c
       break
     fi
-    if [ "$(jq length <<<"$runs")" -gt 0 ]; then
+    if [ -n "$latest" ]; then
       echo "::error::$wf did not succeed on ${c:0:7}: fix it and push again before tagging"
       exit 1
     fi

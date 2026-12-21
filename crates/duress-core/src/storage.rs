@@ -103,10 +103,21 @@ impl FileStorage {
         self.sibling(".lock")
     }
 
+    /// `<name><suffix>` next to the vault. Callers check [`FileStorage::check_path`] first, so a path without a file
+    /// name never gets here; if it does, the result is still a path that cannot name the vault itself.
     fn sibling(&self, suffix: &str) -> PathBuf {
         let mut name = self.path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
         name.push(suffix);
         self.path.with_file_name(name)
+    }
+
+    /// A vault path must name a file: `/`, `..` or an empty path would put the temporary and lock files somewhere
+    /// unrelated.
+    fn check_path(&self) -> io::Result<()> {
+        if self.path.file_name().is_none() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "vault path has no file name"));
+        }
+        Ok(())
     }
 }
 
@@ -132,17 +143,34 @@ fn no_follow(o: &mut OpenOptions) -> &mut OpenOptions {
     o
 }
 
+/// [`no_follow`] plus `O_NONBLOCK`, for reads: opening a FIFO must not wait for a writer.
+fn no_block_no_follow(o: &mut OpenOptions) -> &mut OpenOptions {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    o
+}
+
 impl Storage for FileStorage {
     /// Reads at most `FILE_LEN + 1` bytes: a vault file has a fixed size, so a longer file is corrupt whatever follows,
     /// and a planted multi-gigabyte file must not be read into memory to find that out. A symlink at the vault path
     /// is refused (`Io` error), as for the temporary and lock files: a write would replace the link, not its target,
     /// so following it on read would let a planted link make the vault read something it never wrote.
     fn load(&self) -> io::Result<Option<Vec<u8>>> {
-        let f = match no_follow(OpenOptions::new().read(true)).open(&self.path) {
+        self.check_path()?;
+        // `O_NONBLOCK` (in `no_block_no_follow`): opening a FIFO planted at the path must not block; it is refused below.
+        let f = match no_block_no_follow(OpenOptions::new().read(true)).open(&self.path) {
             Ok(f) => f,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e),
         };
+        if !f.metadata()?.is_file() {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "vault path is not a regular file"));
+        }
+        // `O_NONBLOCK` stays set: it has no effect on reads of a regular file, and clearing it needs `fcntl`, which
+        // is unsafe (this crate forbids unsafe code).
         let mut b = Vec::with_capacity(FILE_LEN + 1);
         f.take(FILE_LEN as u64 + 1).read_to_end(&mut b)?;
         Ok(Some(b))
@@ -152,6 +180,7 @@ impl Storage for FileStorage {
     /// its place: another user's file, a symlink) is removed first, so the new one is always created by this call:
     /// `create_new` never follows a symlink and never reuses a file whose permissions someone else chose.
     fn store(&self, bytes: &[u8]) -> io::Result<()> {
+        self.check_path()?;
         let tmp = self.tmp_path();
         match fs::remove_file(&tmp) {
             Ok(()) => {}
@@ -175,6 +204,7 @@ impl Storage for FileStorage {
     /// `flock` on Unix, `LockFileEx` on Windows, on `<name>.lock`. Advisory: it excludes other users of this
     /// library (any process, any `Vault` instance), not arbitrary programs.
     fn lock(&self) -> io::Result<StorageLock> {
+        self.check_path()?;
         LockFile::new(self.lock_path()).acquire()
     }
 }
@@ -204,6 +234,9 @@ impl LockFile {
     /// Blocks until no other holder has the lock, then holds it until the returned value is dropped.
     pub fn acquire(&self) -> io::Result<StorageLock> {
         let f = private(OpenOptions::new().read(true).write(true).create(true).truncate(false)).open(&self.path)?;
+        if !f.metadata()?.is_file() {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "lock path is not a regular file"));
+        }
         f.lock()?;
         Ok(StorageLock { _file: Some(f), held: None })
     }

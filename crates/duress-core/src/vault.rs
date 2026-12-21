@@ -141,8 +141,8 @@ impl Shared {
 
     fn store(&self, file: &VaultFile) -> Result<()> {
         let inner = Zeroizing::new(file.to_bytes());
-        let mut out = Vec::with_capacity(FILE_LEN);
         let version = if file.wraps.is_some() { 2 } else { VERSION };
+        let mut out = Vec::with_capacity(if version == 2 { V2_FILE_LEN } else { FILE_LEN });
         out.push(version);
         out.extend_from_slice(&crypto::seal(&self.outer_key, &[version], &inner));
         debug_assert_eq!(out.len(), if version == 2 { V2_FILE_LEN } else { FILE_LEN });
@@ -150,11 +150,27 @@ impl Shared {
         Ok(())
     }
 
+    /// Decoys and panic PINs need a device secret unless the app opted out ([`VaultOptions`]).
+    fn ensure_device_secret(&self) -> Result<()> {
+        if self.kdf_secret.is_none() && !self.allow_without_device_secret {
+            return Err(Error::InvalidArgument(
+                "decoy and panic PINs need a device secret (or allow_without_device_secret)",
+            ));
+        }
+        Ok(())
+    }
+
     fn slot_key(&self, pin: &[u8], file: &VaultFile) -> Result<Key> {
+        self.slot_key_with(pin, &file.header.salt, &file.header.kdf)
+    }
+
+    /// The slot key for `pin` under the given salt and KDF parameters. Takes no lock: callers that must not hold the
+    /// storage lock while Argon2id runs read the parameters under a short lock and call this outside it.
+    fn slot_key_with(&self, pin: &[u8], salt: &[u8; 32], kdf: &KdfParams) -> Result<Key> {
         if pin.is_empty() {
             return Err(Error::InvalidArgument("PIN must not be empty"));
         }
-        let k = crypto::argon2id(pin, &file.header.salt, &file.header.kdf, self.kdf_secret.as_ref().map(|s| &s[..]))?;
+        let k = crypto::argon2id(pin, salt, kdf, self.kdf_secret.as_ref().map(|s| &s[..]))?;
         Ok(crypto::hkdf32(k.as_ref(), None, SLOT_KEY_INFO))
     }
 
@@ -224,7 +240,7 @@ impl Shared {
             Err(e) => {
                 // A panic slot that does not decode must still wipe (fail safe, never fail open): its wipe list
                 // cannot be trusted, so every other slot goes. Other kinds fail closed and change nothing.
-                if pt[0] == SlotKind::Panic as u8 {
+                if pt.first() == Some(&(SlotKind::Panic as u8)) {
                     for i in (0..SLOT_COUNT).filter(|&i| i != index) {
                         file.randomize_slot(i);
                     }
@@ -260,7 +276,10 @@ impl Shared {
                     _ => return Err(Error::Corrupt),
                 };
                 file.write_plaintext(d, &decoy_key, decoy.as_ref().unwrap());
-                Opened { binding: None, index: decoy_index, key: decoy_key, profile, dir: None }
+                // The session is the decoy's: it carries the decoy slot's binding exactly as the file will store it
+                // (the wipe above never touches the decoy's wrap), so on v2 `change_pin`, `upgrade_to_v2` and saves
+                // behave as they do for the decoy session (SPEC §5, R7). `None` on v1.
+                Opened { binding: file.binding(d), index: decoy_index, key: decoy_key, profile, dir: None }
             }
         };
         Ok(opened)
@@ -359,6 +378,10 @@ impl Vault {
     /// with [`Error::Corrupt`]: management is never granted on a directory the file contradicts.
     pub fn open_admin(&self, pin: &[u8]) -> Result<Admin> {
         let opened = self.padded(|| {
+            // Same rejection as `unlock`, and no storage access: a bad argument is not an attempt.
+            if pin.is_empty() {
+                return Err(Error::InvalidArgument("PIN must not be empty"));
+            }
             let attempt = self.shared.attempt(pin);
             // Re-read the file for every outcome, not only for the primary, so the number of reads says nothing
             // about which PIN was entered; only the primary's directory is then checked against it.
@@ -418,7 +441,13 @@ impl Session {
         let SlotContent::Primary { profile, mut dir } = file.read_slot(own, &self.key)? else {
             return Err(Error::InvalidPin);
         };
+        let migrated = profile.clone();
         check_dir(&file, self.index, &dir)?;
+        // A primary-only vault may migrate without a device secret (as v1 works); one that holds decoys or panic
+        // PINs may not, for the reasons `ensure_device_secret` gives.
+        if !dir.is_empty() {
+            self.shared.ensure_device_secret()?;
+        }
         let mut contents = Vec::new();
         for entry in &dir {
             contents.push(file.read_slot(entry.index as usize, &entry.key)?);
@@ -445,21 +474,79 @@ impl Session {
         self.shared.store(&file)?;
         self.key = key;
         self.binding = file.binding(own);
+        // The migration read the stored profile, so the session now holds it, not the copy from unlock.
+        self.profile = migrated;
         Ok(())
     }
 
-    /// Rewrap only this session's data key. Panic sessions do not authorize PIN changes.
+    /// Rewrap only this session's data key (v2 only). A panic session is the decoy's session and rotates the decoy
+    /// PIN exactly as a decoy session does (SPEC §5, R7).
+    ///
+    /// Because a PIN that opens another slot is refused with [`Error::PinInUse`], this call would be an oracle for
+    /// other profiles' PINs, so it is metered like an unlock: it takes at least `min_unlock_duration`, it counts as a
+    /// failed attempt in the header (durably, before the PIN is compared), a collision keeps the count and applies
+    /// the auto-wipe threshold like a failed unlock, and a success restores the earlier count. An empty new PIN is
+    /// rejected before any storage access.
     pub fn change_pin(&mut self, new_pin: &[u8]) -> Result<()> {
+        if new_pin.is_empty() {
+            return Err(Error::InvalidArgument("PIN must not be empty"));
+        }
+        let start = Instant::now();
+        let r = self.rotate_pin(new_pin, true);
+        if let Some(rest) = self.shared.min_unlock.checked_sub(start.elapsed()) {
+            std::thread::sleep(rest);
+        }
+        r
+    }
+
+    /// Argon2id for the new PIN runs outside the storage lock; the file is then reloaded and every check repeated
+    /// under the lock, so a concurrent change is never overwritten. `counted` is `false` only for the admin path.
+    fn rotate_pin(&mut self, new_pin: &[u8], counted: bool) -> Result<()> {
+        if new_pin.is_empty() {
+            return Err(Error::InvalidArgument("PIN must not be empty"));
+        }
+        let (kdf, salt) = {
+            let _guard = self.shared.guard()?;
+            let file = self.shared.load()?;
+            if file.wraps.is_none() {
+                return Err(Error::InvalidArgument("upgrade required"));
+            }
+            self.check_binding(&file)?;
+            (file.header.kdf, file.header.salt)
+        };
+        let pin = self.shared.slot_key_with(new_pin, &salt, &kdf)?;
         let _guard = self.shared.guard()?;
         let mut file = self.shared.load()?;
         if file.wraps.is_none() {
             return Err(Error::InvalidArgument("upgrade required"));
         }
         self.check_binding(&file)?;
+        // The key was derived from the parameters read above; a file that changed them meanwhile is not the one the
+        // new PIN was derived for.
+        if file.header.kdf != kdf || file.header.salt != salt {
+            return Err(Error::Corrupt);
+        }
         let i = self.index as usize;
         file.read_slot(i, &self.key)?;
-        let pin = self.shared.slot_key(new_pin, &file)?;
-        ensure_pin_free(&file, &pin)?;
+        let before = file.header.failed_attempts;
+        if counted {
+            // Count the attempt durably before comparing, as `Shared::attempt` does.
+            file.header.failed_attempts = before.saturating_add(1);
+            self.shared.store(&file)?;
+        }
+        if file.any_opens(&pin) {
+            if counted {
+                let h = &file.header;
+                if h.max_attempts > 0 && h.failed_attempts >= h.max_attempts {
+                    for s in 0..SLOT_COUNT {
+                        file.randomize_slot(s);
+                    }
+                }
+                self.shared.store(&file)?;
+            }
+            return Err(Error::PinInUse);
+        }
+        file.header.failed_attempts = before;
         file.bind_pin(i, &pin, &self.key);
         self.shared.store(&file)?;
         self.binding = file.binding(i);
@@ -712,7 +799,8 @@ impl Admin {
 
     pub fn change_pin(&mut self, target: PinTarget, new_pin: &[u8]) -> Result<()> {
         if matches!(target, PinTarget::Primary) && self.session.binding.is_some() {
-            return self.session.change_pin(new_pin);
+            // The real PIN already proved who is asking, so this path does not count an attempt or pad.
+            return self.session.rotate_pin(new_pin, false);
         }
         let key = self.new_pin_key(new_pin)?;
         match target {
@@ -787,16 +875,13 @@ impl Admin {
     /// Argon2id for a new PIN, done outside the lock.
     /// Decoys and panic PINs are deniable only with a device secret ([`VaultOptions::allow_without_device_secret`]).
     fn ensure_device_secret(&self) -> Result<()> {
-        let shared = &self.session.shared;
-        if shared.kdf_secret.is_none() && !shared.allow_without_device_secret {
-            return Err(Error::InvalidArgument(
-                "decoy and panic PINs need a device secret (or allow_without_device_secret)",
-            ));
-        }
-        Ok(())
+        self.session.shared.ensure_device_secret()
     }
 
     fn new_pin_key(&self, pin: &[u8]) -> Result<Key> {
+        if pin.is_empty() {
+            return Err(Error::InvalidArgument("PIN must not be empty"));
+        }
         let file = {
             let _g = self.session.shared.guard()?;
             self.session.shared.load()?

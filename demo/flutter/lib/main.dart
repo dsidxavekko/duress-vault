@@ -406,10 +406,17 @@ class _SetupScreenState extends State<SetupScreen> {
 
   Future<void> _submit() async {
     if (_busy) return;
-    final v = {for (final e in _c.entries) e.key: e.value.text.trim()};
+    // PINs are used exactly as typed (the lock screen does not trim either); other fields are trimmed.
+    final v = {
+      for (final e in _c.entries)
+        e.key: e.key.endsWith('Pin') ? e.value.text : e.value.text.trim(),
+    };
     final pins = [v['realPin']!, v['decoyPin']!, v['panicPin']!];
     if (v.values.any((s) => s.isEmpty)) {
       return setState(() => _error = 'Fill in every field');
+    }
+    if (pins.any((p) => p.contains(RegExp(r'\s')))) {
+      return setState(() => _error = 'PINs must not contain spaces');
     }
     // At least 6 digits: online guessing through the app costs ≥ 750 ms per try (docs/SPEC.md §10.2).
     if (pins.any((p) => !RegExp(r'^\d{6,}$').hasMatch(p))) {

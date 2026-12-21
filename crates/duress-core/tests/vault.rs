@@ -910,14 +910,173 @@ fn v2_rotation_preserves_admin_panic_settings_and_blob_keys() {
     assert!(v.open_admin(b"new").is_ok());
     let mut panic = v.unlock(PANIC).unwrap();
     assert_eq!(panic.secret(), b"decoy");
-    assert!(panic.change_pin(b"another").is_err());
+    // A panic session is the decoy's session: it rotates the decoy PIN like the decoy does (R7).
+    panic.change_pin(b"another").unwrap();
     assert!(v.unlock(b"new").is_err());
-    assert_eq!(secret(&v, b"8642").unwrap(), "decoy");
+    assert!(v.unlock(b"8642").is_err());
+    assert_eq!(secret(&v, b"another").unwrap(), "decoy");
+    assert_eq!(secret(&v, PANIC).unwrap(), "decoy");
+    assert!(v.open_admin(b"new").is_err());
+}
+
+/// What an observer can learn from a session's calls: the same on a v2 decoy and on the panic session that opens it,
+/// including how often storage is read and written. (Only PINs of slots the panic wiped differ, and testing those
+/// takes already knowing them.)
+#[test]
+fn v2_panic_session_matches_decoy_session() {
+    let (v, st, _) = setup();
+    let count = || (st.loads.load(Ordering::SeqCst), st.stores.load(Ordering::SeqCst));
+    let outcomes = |session: &mut Session, fresh: &[u8]| {
+        let mut out = Vec::new();
+        let mut step = |r: Result<()>| {
+            let _ = &r;
+            out.push(format!("{:?}", r.map_err(|e| e.to_string())));
+        };
+        let mut deltas = Vec::new();
+        macro_rules! call {
+            ($e:expr) => {{
+                let (l, s) = count();
+                step($e);
+                let (l2, s2) = count();
+                deltas.push((l2 - l, s2 - s));
+            }};
+        }
+        call!(session.upgrade_to_v2());
+        call!(session.change_pin(PANIC));
+        call!(session.change_pin(b""));
+        call!(session.save(p("same")));
+        call!(session.set_settings(b"s"));
+        call!(session.change_pin(fresh));
+        (out, deltas)
+    };
+    v.open_admin(PRIMARY).unwrap().session_mut().upgrade_to_v2().unwrap();
+    let mut decoy = v.unlock(DECOY).unwrap();
+    let from_decoy = outcomes(&mut decoy, b"2468");
+    let mut panic = v.unlock(PANIC).unwrap();
+    assert!(matches!(v.unlock(PRIMARY), Err(Error::InvalidPin)), "the primary is wiped");
+    assert_eq!(outcomes(&mut panic, b"8642"), from_decoy);
+    assert_eq!(secret(&v, b"8642").unwrap(), "same");
+}
+
+fn timed_opts(min: Duration) -> VaultOptions {
+    VaultOptions { min_unlock_duration: min, ..opts() }
+}
+
+/// A collision is metered like a failed unlock: it counts, it can auto-wipe, and a success leaves the counter alone.
+#[test]
+fn v2_change_pin_collision_counts_an_attempt_and_auto_wipes() {
+    let st = Arc::new(MemoryStorage::new());
+    let v = Vault::new(st.clone(), opts());
+    let mut admin = v.create(CreateOptions { max_attempts: 3, ..fast() }, PRIMARY, p("real")).unwrap();
+    let d = admin.add_decoy(DECOY, p("decoy")).unwrap();
+    admin.add_panic(PANIC, d, &[]).unwrap();
+    admin.session_mut().upgrade_to_v2().unwrap();
+    let mut decoy = v.unlock(DECOY).unwrap();
+    // Each collision keeps its count; a success in between restores the counter instead of adding to it.
+    assert!(matches!(decoy.change_pin(PRIMARY), Err(Error::PinInUse)));
+    decoy.change_pin(b"2468").unwrap();
+    assert!(matches!(decoy.change_pin(PRIMARY), Err(Error::PinInUse)));
+    // The third counted attempt reaches max_attempts and wipes every slot, as a third wrong unlock would.
+    assert!(matches!(decoy.change_pin(PANIC), Err(Error::PinInUse)));
+    for pin in [PRIMARY, PANIC, b"2468"] {
+        assert!(matches!(v.unlock(pin), Err(Error::InvalidPin)), "everything is wiped");
+    }
+}
+
+#[test]
+fn v2_change_pin_success_does_not_change_the_counter() {
+    let v = Vault::new(MemoryStorage::new(), opts());
+    let mut admin = v.create(CreateOptions { max_attempts: 2, ..fast() }, PRIMARY, p("real")).unwrap();
+    admin.add_decoy(DECOY, p("decoy")).unwrap();
+    admin.session_mut().upgrade_to_v2().unwrap();
+    let mut decoy = v.unlock(DECOY).unwrap();
+    for pin in [&b"1111"[..], b"2222", b"3333", b"4444"] {
+        decoy.change_pin(pin).unwrap();
+    }
+    // Had a success kept its count, max_attempts = 2 would have wiped by now.
+    assert_eq!(secret(&v, b"4444").unwrap(), "decoy");
+    assert_eq!(secret(&v, PRIMARY).unwrap(), "real");
+}
+
+#[test]
+fn v2_change_pin_is_padded_to_the_minimum_unlock_time() {
+    let st = Arc::new(MemoryStorage::new());
+    let setup_v = Vault::new(st.clone(), opts());
+    let mut admin = setup_v.create(fast(), PRIMARY, p("real")).unwrap();
+    admin.add_decoy(DECOY, p("decoy")).unwrap();
+    admin.session_mut().upgrade_to_v2().unwrap();
+    let v = Vault::new(st, timed_opts(Duration::from_millis(300)));
+    let mut decoy = v.unlock(DECOY).unwrap();
+    for (pin, ok) in [(&b"2468"[..], true), (PRIMARY, false)] {
+        let t = Instant::now();
+        assert_eq!(decoy.change_pin(pin).is_ok(), ok);
+        assert!(t.elapsed() >= Duration::from_millis(300), "{pin:?}");
+    }
+    let t = Instant::now();
+    assert!(decoy.change_pin(b"").is_err());
+    assert!(t.elapsed() < Duration::from_millis(300), "an empty PIN is rejected without padding");
+}
+
+#[test]
+fn upgrade_to_v2_from_each_session_kind() {
+    // v1: decoy and panic are refused like each other and change nothing.
+    let (v, st, _) = setup();
+    let before = st.inner.snapshot();
+    assert!(matches!(v.unlock(DECOY).unwrap().upgrade_to_v2(), Err(Error::InvalidPin)));
+    let mut panic = v.unlock(PANIC).unwrap();
+    assert!(matches!(panic.upgrade_to_v2(), Err(Error::InvalidPin)));
+    assert_eq!(st.inner.snapshot().unwrap().len(), FILE_LEN);
+    assert_ne!(before, st.inner.snapshot());
+    // v2: primary, decoy and panic sessions all return Ok(()) and leave the format alone.
+    let (v, st, _) = setup();
+    v.open_admin(PRIMARY).unwrap().session_mut().upgrade_to_v2().unwrap();
+    v.unlock(PRIMARY).unwrap().upgrade_to_v2().unwrap();
+    v.unlock(DECOY).unwrap().upgrade_to_v2().unwrap();
+    v.unlock(PANIC).unwrap().upgrade_to_v2().unwrap();
+    assert_eq!(st.inner.snapshot().unwrap().len(), V2_FILE_LEN);
+    assert_eq!(secret(&v, DECOY).unwrap(), "decoy");
+}
+
+#[test]
+fn v2_panic_session_saves_like_the_decoy() {
+    let (v, _, _) = setup();
+    v.open_admin(PRIMARY).unwrap().session_mut().upgrade_to_v2().unwrap();
+    let mut panic = v.unlock(PANIC).unwrap();
+    panic.save(p("edited")).unwrap();
+    assert_eq!(secret(&v, DECOY).unwrap(), "edited");
+    // A stale panic session is refused after the decoy PIN rotates, as a stale decoy session is.
+    let mut stale = v.unlock(PANIC).unwrap();
+    v.unlock(DECOY).unwrap().change_pin(b"2468").unwrap();
+    assert!(stale.save(p("late")).is_err());
+    assert_eq!(secret(&v, b"2468").unwrap(), "edited");
+}
+
+#[test]
+fn change_pin_rejects_an_empty_pin_without_touching_storage() {
+    let (v, st, _) = setup();
+    let mut session = v.unlock(DECOY).unwrap();
+    let count = || (st.loads.load(Ordering::SeqCst), st.stores.load(Ordering::SeqCst));
+    let before = count();
+    assert!(matches!(session.change_pin(b""), Err(Error::InvalidArgument("PIN must not be empty"))));
+    assert_eq!(before, count(), "v1");
+    v.open_admin(PRIMARY).unwrap().session_mut().upgrade_to_v2().unwrap();
+    let mut session = v.unlock(DECOY).unwrap();
+    let before = count();
+    assert!(matches!(session.change_pin(b""), Err(Error::InvalidArgument("PIN must not be empty"))));
+    assert_eq!(before, count(), "v2");
+}
+
+#[test]
+fn open_admin_rejects_an_empty_pin_like_unlock() {
+    let (v, st, _) = setup();
+    let (loads, stores) = (st.loads.load(Ordering::SeqCst), st.stores.load(Ordering::SeqCst));
+    assert!(matches!(v.open_admin(b""), Err(Error::InvalidArgument(_))));
+    assert_eq!((loads, stores), (st.loads.load(Ordering::SeqCst), st.stores.load(Ordering::SeqCst)));
 }
 
 /// Two primary sessions: one saves new settings, the other migrates. The migration reads the stored profile, so the
-/// new settings survive; the migrating handle keeps its earlier copy, which is why docs/API.md says to close every
-/// handle and reopen after a migration.
+/// new settings survive; the migrating handle refreshes its copy too, but other open handles keep theirs, which is why
+/// docs/API.md says to close every handle and reopen after a migration.
 #[test]
 fn v2_migration_keeps_settings_saved_by_another_session() {
     let (v, st, _) = setup();
@@ -930,6 +1089,8 @@ fn v2_migration_keeps_settings_saved_by_another_session() {
     assert_eq!(reopened.settings(), b"saved elsewhere");
     assert_eq!(reopened.secret(), b"real");
     assert_eq!(v.open_admin(PRIMARY).unwrap().session().settings(), b"saved elsewhere");
+    // The migrating handle itself now holds the stored profile.
+    assert_eq!(migrator.settings(), b"saved elsewhere");
 }
 
 #[test]
@@ -1013,4 +1174,19 @@ fn failed_v2_writes_leave_the_previous_credentials_usable() {
     assert!(v.unlock(b"next").is_err());
     assert_eq!(secret(&v, DECOY).unwrap(), "other");
     assert_eq!(secret(&v, PRIMARY).unwrap(), "real");
+}
+
+#[test]
+fn upgrade_with_decoys_needs_a_device_secret_but_a_primary_only_vault_does_not() {
+    let strict = || VaultOptions { allow_without_device_secret: false, ..opts() };
+    let st = Arc::new(MemoryStorage::new());
+    let mut admin = Vault::new(st.clone(), opts()).create(fast(), PRIMARY, p("real")).unwrap();
+    admin.add_decoy(DECOY, p("decoy")).unwrap();
+    let v = Vault::new(st.clone(), strict());
+    let mut admin = v.open_admin(PRIMARY).unwrap();
+    assert!(matches!(admin.session_mut().upgrade_to_v2(), Err(Error::InvalidArgument(_))));
+    assert_eq!(st.snapshot().unwrap().len(), FILE_LEN);
+    let solo = Vault::new(MemoryStorage::new(), strict());
+    let mut admin = solo.create(fast(), PRIMARY, p("real")).unwrap();
+    admin.session_mut().upgrade_to_v2().unwrap();
 }

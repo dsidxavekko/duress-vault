@@ -12,6 +12,13 @@ from daytona import CreateSandboxFromImageParams, Daytona, DaytonaConfig, Resour
 
 REPO = "https://github.com/dsidxavekko/duress-vault.git"
 RUST = "1.100.1"
+# rustup-init is fetched as a versioned binary and checked against these SHA-256 values, which are the contents of
+# https://static.rust-lang.org/rustup/archive/<version>/<target>/rustup-init.sha256 as published for 1.29.4.
+RUSTUP = "1.29.4"
+RUSTUP_SHA256 = {
+    "x86_64-unknown-linux-gnu": "dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13",
+    "aarch64-unknown-linux-gnu": "62688ed6e38d7331725d3d7d6029811188350be85d74f07f6edf22929a8a9125",
+}
 
 # name -> (command timeout in seconds, shell commands run in the checked-out repository)
 CHECKS = {
@@ -88,8 +95,15 @@ git remote add origin {REPO}
 git fetch -q --depth=1 origin {sha}
 git checkout -q --detach FETCH_HEAD
 test "$(git rev-parse HEAD)" = {sha}
-curl -fsSLo /tmp/rustup-init.sh https://sh.rustup.rs
-sh /tmp/rustup-init.sh -y --profile minimal --default-toolchain {RUST}
+case "$(uname -m)" in
+  x86_64) rustup_target=x86_64-unknown-linux-gnu; rustup_sha={RUSTUP_SHA256["x86_64-unknown-linux-gnu"]} ;;
+  aarch64|arm64) rustup_target=aarch64-unknown-linux-gnu; rustup_sha={RUSTUP_SHA256["aarch64-unknown-linux-gnu"]} ;;
+  *) echo "unsupported sandbox architecture: $(uname -m)" >&2; exit 1 ;;
+esac
+curl -fsSLo /tmp/rustup-init "https://static.rust-lang.org/rustup/archive/{RUSTUP}/$rustup_target/rustup-init"
+echo "$rustup_sha  /tmp/rustup-init" | sha256sum -c -
+chmod +x /tmp/rustup-init
+/tmp/rustup-init -y --profile minimal --default-toolchain {RUST}
 export PATH="$HOME/.cargo/bin:$PATH"
 export CARGO_BUILD_JOBS=4 RUST_TEST_THREADS=4 RUSTFLAGS='-D warnings'
 {check_commands}

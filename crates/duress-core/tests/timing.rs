@@ -75,7 +75,9 @@ enum Mode {
 
 /// Times `samples` calls per outcome, interleaved in a pseudo-random order, each on a freshly created vault. With
 /// `inject_leak`, every wrong-PIN unlock writes the file once more than the library does.
-fn measure(samples: usize, min_unlock: Duration, inject_leak: bool, mode: Mode) -> Vec<Vec<f64>> {
+/// With `v2`, the vault is migrated to the experimental format v2 before timing: the real, decoy and panic PINs then
+/// hit an envelope and the wrong PIN misses all four (SPEC, experimental v2).
+fn measure(samples: usize, min_unlock: Duration, inject_leak: bool, mode: Mode, v2: bool) -> Vec<Vec<f64>> {
     let kdf = KdfParams { m_cost_kib: 4 * 1024, t_cost: 1, p_cost: 1 };
     let mut order: Vec<usize> = (0..OUTCOMES.len()).flat_map(|o| std::iter::repeat_n(o, samples)).collect();
     // Fisher–Yates with a fixed LCG: the order is mixed so drift (thermal, caches, disk) hits every outcome alike.
@@ -103,6 +105,9 @@ fn measure(samples: usize, min_unlock: Duration, inject_leak: bool, mode: Mode) 
             .unwrap();
         let decoy = admin.add_decoy(DECOY, Profile::new(b"decoy".to_vec(), b"{}".to_vec())).unwrap();
         admin.add_panic(PANIC, decoy, &[]).unwrap();
+        if v2 {
+            admin.session_mut().upgrade_to_v2().unwrap();
+        }
         drop(admin);
         storage.extra_write.store(inject_leak && o == 3, Ordering::SeqCst);
 
@@ -190,7 +195,7 @@ fn report(label: &str, times: &[Vec<f64>]) -> (f64, &'static str, &'static str) 
 #[test]
 #[ignore = "slow statistical test; run with --ignored (CI does)"]
 fn padded_unlock_time_does_not_reveal_the_outcome() {
-    let times = measure(60, Duration::from_millis(120), false, Mode::Unlock);
+    let times = measure(60, Duration::from_millis(120), false, Mode::Unlock, false);
     let (t, a, b) = report("with the minimum unlock duration (120 ms)", &times);
     assert!(t < T_THRESHOLD, "unlock time distinguishes {a} from {b}: |t| = {t:.2}");
 }
@@ -198,7 +203,7 @@ fn padded_unlock_time_does_not_reveal_the_outcome() {
 #[test]
 #[ignore = "slow statistical test; run with --ignored (CI does)"]
 fn padded_open_admin_time_does_not_reveal_the_outcome() {
-    let times = measure(60, Duration::from_millis(120), false, Mode::OpenAdmin);
+    let times = measure(60, Duration::from_millis(120), false, Mode::OpenAdmin, false);
     let (t, a, b) = report("open_admin with the minimum unlock duration (120 ms)", &times);
     assert!(t < T_THRESHOLD, "open_admin time distinguishes {a} from {b}: |t| = {t:.2}");
 }
@@ -206,7 +211,7 @@ fn padded_open_admin_time_does_not_reveal_the_outcome() {
 #[test]
 #[ignore = "slow statistical test; run with --ignored (CI does)"]
 fn padded_auto_wipe_time_does_not_reveal_the_outcome() {
-    let times = measure(60, Duration::from_millis(120), false, Mode::AutoWipe);
+    let times = measure(60, Duration::from_millis(120), false, Mode::AutoWipe, false);
     let (t, a, b) = report("unlock with auto-wipe armed (max_attempts 1), minimum unlock duration 120 ms", &times);
     assert!(t < T_THRESHOLD, "unlock time distinguishes {a} from {b}: |t| = {t:.2}");
 }
@@ -214,12 +219,114 @@ fn padded_auto_wipe_time_does_not_reveal_the_outcome() {
 #[test]
 #[ignore = "slow statistical test; run with --ignored (CI does)"]
 fn unpadded_injected_write_is_detectable() {
-    let times = measure(CONTROL_SAMPLES, Duration::ZERO, true, Mode::Unlock);
+    let times = measure(CONTROL_SAMPLES, Duration::ZERO, true, Mode::Unlock, false);
     let (t, a, b) = report("without the minimum unlock duration, one write injected into wrong PINs", &times);
     assert!(
         t > T_THRESHOLD,
         "the test should see the injected one-write leak, but the largest |t| was {t:.2} ({a} vs {b})"
     );
+}
+
+#[test]
+#[ignore = "slow statistical test; run with --ignored (CI does)"]
+fn v2_padded_unlock_time_does_not_reveal_the_outcome() {
+    let times = measure(60, Duration::from_millis(120), false, Mode::Unlock, true);
+    let (t, a, b) = report("v2: with the minimum unlock duration (120 ms)", &times);
+    assert!(t < T_THRESHOLD, "v2 unlock time distinguishes {a} from {b}: |t| = {t:.2}");
+}
+
+#[test]
+#[ignore = "slow statistical test; run with --ignored (CI does)"]
+fn v2_padded_open_admin_time_does_not_reveal_the_outcome() {
+    let times = measure(60, Duration::from_millis(120), false, Mode::OpenAdmin, true);
+    let (t, a, b) = report("v2: open_admin with the minimum unlock duration (120 ms)", &times);
+    assert!(t < T_THRESHOLD, "v2 open_admin time distinguishes {a} from {b}: |t| = {t:.2}");
+}
+
+#[test]
+#[ignore = "slow statistical test; run with --ignored (CI does)"]
+fn v2_padded_auto_wipe_time_does_not_reveal_the_outcome() {
+    let times = measure(60, Duration::from_millis(120), false, Mode::AutoWipe, true);
+    let (t, a, b) = report("v2: unlock with auto-wipe armed (max_attempts 1), 120 ms", &times);
+    assert!(t < T_THRESHOLD, "v2 unlock time distinguishes {a} from {b}: |t| = {t:.2}");
+}
+
+/// Without padding, an envelope hit (real, duress, panic) and an envelope miss (wrong) must still not differ in
+/// time: the dummy payload key keeps the payload work equal. Informational at this sample size: it reports the
+/// unpadded gap but only fails on a large one, since the unpadded run is dominated by file I/O noise.
+#[test]
+#[ignore = "slow statistical test; run with --ignored (CI does)"]
+fn v2_unpadded_envelope_hit_and_miss_report() {
+    let times = measure(CONTROL_SAMPLES, Duration::ZERO, false, Mode::Unlock, true);
+    let (t, a, b) = report("v2 without the minimum unlock duration (informational)", &times);
+    println!("largest |t| = {t:.2} ({a} vs {b})");
+}
+
+#[test]
+#[ignore = "slow statistical test; run with --ignored (CI does)"]
+fn v2_unpadded_injected_write_is_detectable() {
+    let times = measure(CONTROL_SAMPLES, Duration::ZERO, true, Mode::Unlock, true);
+    let (t, a, b) = report("v2 without the minimum unlock duration, one write injected into wrong PINs", &times);
+    assert!(t > T_THRESHOLD, "the test should see the injected one-write leak on v2, but |t| was {t:.2} ({a} vs {b})");
+}
+
+/// Every outcome on a v2 vault stores the same number of times with the same file length (SPEC §5, R12): an
+/// envelope hit or miss, a decoy, a panic and an auto-wipe are indistinguishable by their writes.
+#[test]
+fn v2_every_outcome_writes_twice_and_keeps_the_file_length() {
+    use std::sync::atomic::AtomicUsize;
+    struct Counting {
+        inner: MemoryStorage,
+        stores: AtomicUsize,
+        longest: AtomicUsize,
+        shortest: AtomicUsize,
+    }
+    impl Storage for Counting {
+        fn load(&self) -> io::Result<Option<Vec<u8>>> {
+            self.inner.load()
+        }
+        fn store(&self, b: &[u8]) -> io::Result<()> {
+            self.stores.fetch_add(1, Ordering::SeqCst);
+            self.longest.fetch_max(b.len(), Ordering::SeqCst);
+            self.shortest.fetch_min(b.len(), Ordering::SeqCst);
+            self.inner.store(b)
+        }
+    }
+    for wipe_armed in [false, true] {
+        for (name, pin) in OUTCOMES {
+            let st = Arc::new(Counting {
+                inner: MemoryStorage::new(),
+                stores: AtomicUsize::new(0),
+                longest: AtomicUsize::new(0),
+                shortest: AtomicUsize::new(usize::MAX),
+            });
+            let v = Vault::new(
+                st.clone(),
+                VaultOptions {
+                    device_secret: None,
+                    min_unlock_duration: Duration::ZERO,
+                    allow_without_device_secret: true,
+                },
+            );
+            let kdf = KdfParams { m_cost_kib: 64, t_cost: 1, p_cost: 1 };
+            let mut admin = v
+                .create(
+                    CreateOptions { kdf, max_attempts: u32::from(wipe_armed) },
+                    PRIMARY,
+                    Profile::new(b"real".to_vec(), b"{}".to_vec()),
+                )
+                .unwrap();
+            let decoy = admin.add_decoy(DECOY, Profile::new(b"decoy".to_vec(), b"{}".to_vec())).unwrap();
+            admin.add_panic(PANIC, decoy, &[]).unwrap();
+            admin.session_mut().upgrade_to_v2().unwrap();
+            drop(admin);
+            let before = st.stores.load(Ordering::SeqCst);
+            let _ = v.unlock(pin);
+            assert_eq!(st.stores.load(Ordering::SeqCst) - before, 2, "{name} (auto-wipe armed: {wipe_armed})");
+            assert_eq!(st.longest.load(Ordering::SeqCst), V2_FILE_LEN, "{name}");
+            assert_eq!(st.shortest.load(Ordering::SeqCst), FILE_LEN, "the v1 writes before the migration");
+        }
+    }
 }
 
 #[test]

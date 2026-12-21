@@ -1,4 +1,4 @@
-"""Independent reference of the duress vault format v1, written from docs/SPEC.md only.
+"""Independent reference of the duress vault format v1 and the experimental v2, written from docs/SPEC.md only.
 
 Purpose: check that the specification text is enough to interoperate with the Rust implementation.
 Test use only (pure Python: slow and not constant-time).
@@ -10,6 +10,7 @@ import struct
 from primitives import argon2id, hkdf_sha256, xchacha_open, xchacha_seal
 
 VERSION = 0x01
+VERSION_V2 = 0x02
 SLOT_COUNT = 4
 SLOT_PLAINTEXT_LEN = 4096
 NONCE_LEN = 24
@@ -18,6 +19,9 @@ SLOT_LEN = NONCE_LEN + SLOT_PLAINTEXT_LEN + TAG_LEN
 HEADER_LEN = 52
 INNER_LEN = HEADER_LEN + SLOT_COUNT * SLOT_LEN
 FILE_LEN = 1 + NONCE_LEN + INNER_LEN + TAG_LEN
+# Experimental v2: one PIN envelope per slot (nonce + encrypted 32-byte data key + tag), inside the outer seal.
+WRAP_LEN = NONCE_LEN + 32 + TAG_LEN
+V2_FILE_LEN = FILE_LEN + SLOT_COUNT * WRAP_LEN
 
 PRIMARY, DECOY, PANIC = 1, 2, 3
 MAX_PROFILE_DATA_LEN = SLOT_PLAINTEXT_LEN - 5 - 40 - (1 + (SLOT_COUNT - 1) * 34)
@@ -114,9 +118,10 @@ class Vault:
 
     def _load(self):
         f = self.file
-        if len(f) != FILE_LEN or f[0] != VERSION:
+        version = f[0] if f else None
+        if (version, len(f)) not in ((VERSION, FILE_LEN), (VERSION_V2, V2_FILE_LEN)):
             raise Corrupt("bad length or version")
-        inner = xchacha_open(self.outer_key, bytes([VERSION]), f[1:])
+        inner = xchacha_open(self.outer_key, bytes([version]), f[1:])
         if inner is None:
             raise Corrupt("outer seal")
         m, t, p, max_attempts, failed = struct.unpack("<5I", inner[:20])
@@ -124,17 +129,27 @@ class Vault:
         if not (1 <= t <= 8 and 1 <= p <= 4 and 8 * p <= m <= 262144):
             raise Corrupt("kdf params")
         slots = [inner[HEADER_LEN + i * SLOT_LEN:HEADER_LEN + (i + 1) * SLOT_LEN] for i in range(SLOT_COUNT)]
-        return {"m": m, "t": t, "p": p, "max": max_attempts, "failed": failed, "salt": salt, "slots": slots}
+        wraps = None
+        if version == VERSION_V2:
+            tail = inner[INNER_LEN:]
+            wraps = [tail[i * WRAP_LEN:(i + 1) * WRAP_LEN] for i in range(SLOT_COUNT)]
+        return {"m": m, "t": t, "p": p, "max": max_attempts, "failed": failed, "salt": salt, "slots": slots,
+                "wraps": wraps}
 
     def _store(self, st):
         inner = struct.pack("<5I", st["m"], st["t"], st["p"], st["max"], st["failed"]) + st["salt"]
         inner += b"".join(st["slots"])
         assert len(inner) == INNER_LEN
-        self.file = bytes([VERSION]) + xchacha_seal(self.outer_key, os.urandom(NONCE_LEN), bytes([VERSION]), inner)
+        version = VERSION
+        if st["wraps"] is not None:
+            version = VERSION_V2
+            inner += b"".join(st["wraps"])
+        self.file = bytes([version]) + xchacha_seal(self.outer_key, os.urandom(NONCE_LEN), bytes([version]), inner)
 
     @staticmethod
     def _aad(st, i):
-        return b"duress/v1/slot" + bytes([i]) + struct.pack("<3I", st["m"], st["t"], st["p"]) + st["salt"]
+        label = b"duress/v1/slot" if st["wraps"] is None else b"duress/v2/slot"
+        return label + bytes([i]) + struct.pack("<3I", st["m"], st["t"], st["p"]) + st["salt"]
 
     # -- §4 KDF
 
@@ -144,6 +159,12 @@ class Vault:
             k = argon2id(pin, st["salt"], st["t"], st["m"], st["p"], 32, secret=self.kdf_secret)
             self._kdf_cache[ck] = hkdf_sha256(k, None, b"duress/v1/slot-key")
         return self._kdf_cache[ck]
+
+    def _wipe(self, st, i):
+        """Replaces a slot (and in v2 its envelope) with random bytes."""
+        st["slots"][i] = os.urandom(SLOT_LEN)
+        if st["wraps"] is not None:
+            st["wraps"][i] = os.urandom(WRAP_LEN)
 
     # -- §5 unlock
 
@@ -159,22 +180,39 @@ class Vault:
 
     def _decide(self, st, pin, before):
         key = self._slot_key(st, pin)
-        opened = [xchacha_open(key, self._aad(st, i), st["slots"][i]) for i in range(SLOT_COUNT)]
-        match = next(((i, pt) for i, pt in enumerate(opened) if pt is not None), None)
+        v2 = st["wraps"] is not None
+        # v2: the PIN key opens a per-slot envelope holding the payload key; on an envelope miss a dummy payload key
+        # (HKDF-SHA-256 of the candidate slot key, no salt, fixed info) keeps the same payload work.
+        dummy = hkdf_sha256(key, None, b"duress/v2/missed-envelope") if v2 else None
+        match, damaged = None, False
+        for i in range(SLOT_COUNT):
+            data = key
+            if v2:
+                data = xchacha_open(key, self._aad(st, i) + b"/pin-wrap", st["wraps"][i])
+            pt = xchacha_open(data if data is not None else dummy, self._aad(st, i), st["slots"][i])
+            if v2 and data is not None and pt is None:
+                damaged = True  # an envelope matches but its payload does not authenticate: corruption
+            if match is None and data is not None and pt is not None:
+                match = (i, data, pt)
+        if damaged:
+            raise Corrupt("matching envelope with invalid payload")
 
         if match is None:
             if st["max"] > 0 and st["failed"] >= st["max"]:
-                st["slots"] = [os.urandom(SLOT_LEN) for _ in range(SLOT_COUNT)]
+                for j in range(SLOT_COUNT):
+                    self._wipe(st, j)
             raise InvalidPin()
 
-        i, pt = match
+        i, key, pt = match
         try:
             kind, fields = decode_slot(pt)
             if kind == PANIC and fields["decoy_index"] == i:
                 raise Corrupt("panic slot names itself as its decoy")
         except Corrupt:
             if pt[0] == PANIC:  # step 6: a malformed panic slot still wipes every other slot (fail safe)
-                st["slots"] = [s if j == i else os.urandom(SLOT_LEN) for j, s in enumerate(st["slots"])]
+                for j in range(SLOT_COUNT):
+                    if j != i:
+                        self._wipe(st, j)
             raise
         if kind == PRIMARY:
             st["failed"] = 0
@@ -189,7 +227,7 @@ class Vault:
             d, dkey = fields["decoy_index"], fields["decoy_key"]
             for w in fields["wipe"]:
                 if w not in (i, d):
-                    st["slots"][w] = os.urandom(SLOT_LEN)
+                    self._wipe(st, w)
             dpt = xchacha_open(dkey, self._aad(st, d), st["slots"][d])
             try:
                 dkind, dfields = decode_slot(dpt) if dpt is not None else (None, None)

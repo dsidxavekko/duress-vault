@@ -297,6 +297,8 @@ CALL_SCAN_LIMIT = 20000
 # Data-flow work allowed per file (names followed for file names and log messages): one unit per name, and one more
 # per 1000 characters scanned to find where a name comes from. Keeps a file with thousands of calls linear.
 FLOW_FILE_WORK = 40000
+# How far from a lifecycle hook (in characters, each way) a cover or blur counts as built for it.
+COVER_NEAR = 1500
 
 
 class Source:
@@ -2149,6 +2151,27 @@ class Scanner:
             return False
         return not any(covers(e) for e in section.findall("exclude"))
 
+    def _excludes_file_only(self, section: ET.Element, path: tuple[str, ...]) -> bool:
+        """Whether the section excludes exactly the file at `path` and no directory above it, so siblings stay in."""
+        if len(path) < 2:
+            return False
+        found = False
+        siblings = {path[:-1] + (path[-1] + ".tmp",), path[:-1] + (path[-1] + ".lock",)}
+        excluded = set()
+        for el in section.findall("exclude"):
+            domain = self.BACKUP_DOMAINS.get(el.get("domain", ""))
+            if domain is None:
+                continue
+            t = domain + tuple(s for s in el.get("path", "").split("/") if s not in ("", "."))
+            if t == path:
+                found = True
+            elif t in siblings:
+                excluded.add(t)
+            elif len(t) < len(path) and path[:len(t)] == t:
+                return False
+        # Both siblings excluded by name as well: nothing is left in the backup.
+        return found and excluded != siblings
+
     def scan_android(self) -> None:
         A = self.ANDROID
         vaults = self.android_vault_paths() if self.app_manifests() else []
@@ -2182,6 +2205,18 @@ class Scanner:
                 if path is None or path in reported:
                     continue
                 leaks = [label for label, el in sections if el is not None and self._backs_up(el, path)]
+                sibling_gaps = [label for label, el in sections if el is not None and label not in leaks
+                                and self._excludes_file_only(el, path)]
+                if sibling_gaps and kind == "vault":
+                    reported.add(path)
+                    # `<name>.tmp` (a full vault copy after an interrupted write) and `<name>.lock` sit next to the
+                    # vault file (storage.rs sibling(".tmp")/".lock") and are not covered by an exclusion of the file.
+                    self.add("android-backup", mf, line,
+                             f"The backup rules exclude only the vault file {'/'.join(path)} itself (Vault.withFile in "
+                             f"{src.rel}:{src.line_of(pos)}): its siblings {path[-1]}.tmp (can hold a full vault copy "
+                             f"after an interrupted write) and {path[-1]}.lock are still backed up in: "
+                             f"{', '.join(sibling_gaps)}; exclude the directory {'/'.join(path[:-1])} instead",
+                             snip, severity="warning")
                 if leaks:
                     reported.add(path)
                     where = "Vault.withFile" if kind == "vault" else "opened"
@@ -2221,31 +2256,138 @@ class Scanner:
                                        "secure_content", "react-native-prevent-screenshot")):
                 mf = self.app_manifests()[0]
                 self.add("android-recents", mf, None, "No FLAG_SECURE or recents-screenshot protection found")
+            else:
+                self._judge_activities_recents(evidence)
         # native PIN fields in layouts
-        flag_in_code = any("IME_FLAG_NO_PERSONALIZED_LEARNING" in s.code for s in self.sources)
+        flag_sources = [s for s in self.sources if "IME_FLAG_NO_PERSONALIZED_LEARNING" in s.code]
         for lp in self.layouts:
-            if flag_in_code:
-                break
             try:
                 root = ET.parse(lp).getroot()
             except ET.ParseError:
                 continue
             with open(lp, encoding="utf-8", errors="replace") as fh:
                 text = fh.read()
+            def is_pin(el):
+                return el.tag.split(".")[-1].endswith("EditText") and "Password" in el.get(A + "inputType", "")
+            only_field = sum(is_pin(e) for e in root.iter()) == 1
             for el in root.iter():
                 tag = el.tag.split(".")[-1]
-                if not tag.endswith("EditText"):
+                if not is_pin(el):
                     continue
                 itype = el.get(A + "inputType", "")
-                if "Password" not in itype and "numberPassword" not in itype:
-                    continue
                 if "flagNoPersonalizedLearning" in el.get(A + "imeOptions", ""):
                     continue
                 ident = el.get(A + "id", "")
+                if self._flag_applies(flag_sources, lp, ident, only_field):
+                    continue
                 pos = text.find(ident) if ident else -1
                 line = text[:pos].count("\n") + 1 if pos >= 0 else None
                 self.add("pin-keyboard", lp, line,
-                         f"{tag} {ident} ({itype}) without imeOptions flagNoPersonalizedLearning".replace("  ", " "))
+                         f"{tag} {ident} ({itype}) without imeOptions flagNoPersonalizedLearning (code that sets "
+                         f"IME_FLAG_NO_PERSONALIZED_LEARNING counts only where the same file refers to this field)"
+                         .replace("  ", " "))
+
+    @staticmethod
+    def _flag_applies(flag_sources, layout_path: str, ident: str, only_field: bool) -> bool:
+        """Whether code that sets IME_FLAG_NO_PERSONALIZED_LEARNING plausibly applies it to this EditText: the same
+        source refers to the view's id (`R.id.x`, or a property of a view-binding object) or, when the layout has no
+        other password field, inflates the layout (`R.layout.x`)."""
+        name = ident.rsplit("/", 1)[-1]
+        layout = os.path.splitext(os.path.basename(layout_path))[0]
+        camel = re.sub(r"_([a-z0-9])", lambda m: m.group(1).upper(), name)
+        patterns = []
+        if only_field:
+            patterns.append(r"\bR\.layout\." + re.escape(layout) + r"\b")
+        if name:
+            patterns += [r"\bR\.id\." + re.escape(name) + r"\b",
+                         r"\b\w*[Bb]inding\w*\s*\.\s*" + re.escape(camel) + r"\b"]
+        return any(re.search(p, s.code) for s in flag_sources for p in patterns)
+
+    def _kotlin_java_classes(self, evidence) -> dict[str, tuple[bool, list[str]]]:
+        """Every class in the Kotlin and Java sources: qualified name -> (sets the recents protection in its body,
+        simple names of its supertypes)."""
+        classes: dict[str, tuple[bool, list[str]]] = {}
+        for s in self.sources:
+            if s.lang not in ("kt", "java"):
+                continue
+            pk = re.search(r"^\s*package\s+([\w.]+)", s.skel, re.M)
+            pkg = pk.group(1) + "." if pk else ""
+            for m in re.finditer(r"\bclass\s+(\w+)", s.skel):
+                k, depth, brace = m.end(), 0, None
+                while k < len(s.skel):
+                    c = s.skel[k]
+                    if c in "(<":
+                        depth += 1
+                    elif c in ")>" and not s.skel.startswith("->", k - 1):
+                        depth -= 1
+                    elif depth <= 0 and c == "{":
+                        brace = k
+                        break
+                    elif depth <= 0 and c in "\n;=":
+                        rest = s.skel[k:].lstrip()
+                        if not rest.startswith((":", ",", "{", "extends", "implements", "where")):
+                            break
+                    k += 1
+                header = s.skel[m.end():k]
+                while True:  # drop constructor parameters and type parameters, innermost first
+                    stripped = re.sub(r"\([^()]*\)|<[^<>]*>", "", header)
+                    if stripped == header:
+                        break
+                    header = stripped
+                parents = []
+                for part in re.split(r"\bimplements\b|\bextends\b|:", header)[1:]:
+                    for t in part.split(","):
+                        n = re.match(r"\s*([\w.]+)", t)
+                        if n:
+                            parents.append(n.group(1).rsplit(".", 1)[-1])
+                body = s.code[brace:_skip_group(s.skel, brace, "{", "}")] if brace is not None else ""
+                classes[pkg + m.group(1)] = (bool(evidence.search(body)), parents)
+        return classes
+
+    def _judge_activities_recents(self, evidence) -> None:
+        """Several Activities, and only some of them (or their superclasses) turn on the recents protection: the
+        others still show their content in the app switcher. Only Activities declared in the manifest and found in
+        the sources are judged (library Activities and aliases are not)."""
+        if any(re.search(r"registerActivityLifecycleCallbacks", s.code) and evidence.search(s.code)
+               for s in self.sources):
+            return
+        classes = self._kotlin_java_classes(evidence)
+        by_simple: dict[str, list[str]] = {}
+        for q in classes:
+            by_simple.setdefault(q.rsplit(".", 1)[-1], []).append(q)
+
+        def find(name: str, pkg: str, same_pkg: str = ""):
+            q = pkg + name if name.startswith(".") else (pkg + "." + name if "." not in name and pkg else name)
+            if q in classes:
+                return q
+            cands = by_simple.get(name.rsplit(".", 1)[-1], [])
+            if same_pkg and same_pkg + name in classes:
+                return same_pkg + name
+            return cands[0] if len(cands) == 1 else None
+
+        def covered(q: str, seen=()) -> bool:
+            has, parents = classes[q]
+            pkg = q.rsplit(".", 1)[0] + "." if "." in q else ""
+            return has or any(r is not None and r not in seen and covered(r, seen + (q,))
+                              for r in (find(p, "", pkg) for p in parents))
+
+        for mf in self.app_manifests():
+            try:
+                root = ET.parse(mf).getroot()
+            except ET.ParseError:
+                continue
+            app = root.find("application")
+            if app is None:
+                continue
+            pkg = root.get("package", "")
+            found = [find(a.get(self.ANDROID + "name", ""), pkg) for a in app.findall("activity")]
+            found = [q for q in dict.fromkeys(found) if q is not None]
+            bare = [q.rsplit(".", 1)[-1] for q in found if not covered(q)] \
+                if len(found) > 1 and any(covered(q) for q in found) else []
+            if bare:
+                self.add("android-recents", mf, None,
+                         f"FLAG_SECURE or setRecentsScreenshotEnabled(false) is set for some Activities only; not "
+                         f"found in: {', '.join(sorted(bare))}", severity="warning")
 
     # ---- iOS
     def ios_apps(self) -> list[str]:
@@ -2279,8 +2421,20 @@ class Scanner:
         else:
             self._judge_ios_exclusions()
         snap = re.compile(r"UIVisualEffectView|UIBlurEffect|ignoreSnapshotOnNextApplicationLaunch|"
-                          r"AppLifecycleState\.inactive|\.privacySensitive\(|AppState\.addEventListener")
-        if not any(snap.search(s.code) for s in self.sources) and not self._dep(
+                          r"\.privacySensitive\(")
+        # A lifecycle hook alone changes nothing on screen: a drawing construct must sit next to it. Names such as
+        # onBlur, "Privacy Policy", placeholder or Overlay.of are everywhere and prove nothing.
+        hook = re.compile(r"AppLifecycleState\.inactive|AppState\.addEventListener")
+        cover = re.compile(r"BackdropFilter|ImageFilter\.blur|ImageFiltered|UIBlurEffect|UIVisualEffectView|"
+                           r"\bblurRadius\b|\bBlurView\b|\w*(?:PrivacyScreen|PrivacyCover|PrivacyShield|CoverScreen|"
+                           r"CoverWidget|CoverView)\w*")
+
+        def covered_hook(code: str) -> bool:
+            return any(cover.search(code[max(0, h.start() - COVER_NEAR):h.end() + COVER_NEAR])
+                       for h in hook.finditer(code))
+
+        if not any(snap.search(s.code) or covered_hook(s.code) for s in self.sources) \
+                and not self._dep(
             ("screen_protector", "secure_application", "privacy_screen", "flutter_privacy_screen",
              "react-native-privacy-snapshot")
         ):
@@ -2450,6 +2604,9 @@ def _scenario_part(r: dict, where: str) -> Part:
     no_state = not any(n in names for n in SCENARIO_STATE_CHECKS)
     if no_state:
         warnings.append(NO_STATE)
+    else:
+        # A report that ran some state checks must have run all of them.
+        failures += [f"{n}: missing from the report" for n in SCENARIO_STATE_CHECKS if n not in names]
     failed = sum(not s["passed"] for s in steps)
     summary = (f"{failed} of {len(steps)} checks failed" if failed else f"all {len(steps)} checks passed")
     if r["result"] == "pass" and failures:
