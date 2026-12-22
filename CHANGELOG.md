@@ -58,6 +58,9 @@ otherwise one slot at a time as each PIN is used ([SPEC §10.3](docs/SPEC.md#103
 
 - `Admin.changePrimaryPin` on a handle that is out of date (the main PIN was changed through another handle) no longer
   compares the new PIN with the other PINs first. It fails the same way whether or not that PIN is in use.
+- The Argon2id working memory, which holds state derived from the PIN, is now wiped by the core itself. Before, it was
+  wiped only by the zeroing allocator of the bindings, so Rust users of `duress-core` and builds made with
+  `--no-default-features` left it in freed memory.
 - `duress-check` no longer passes over what it cannot check: a source file over 2 MiB, broken layout or backup-rule
   XML, a dangling symlink, an unreadable or non-text file, an unreadable directory and a symlinked directory that leads
   outside the scanned root are reported under the new `not-scanned` warning, so `--strict` fails. A dangling symlink
