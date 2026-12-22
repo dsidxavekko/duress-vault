@@ -65,6 +65,10 @@ primary session; ordinary unlocks never change the format ([SPEC §10.3](docs/SP
   XML, a dangling symlink, an unreadable or non-text file, an unreadable directory and a symlinked directory that leads
   outside the scanned root are reported under the new `not-scanned` warning, so `--strict` fails. A dangling symlink
   no longer stops the scan with a traceback.
+- `duress-check` no longer lets one match hide unrelated gaps: the keyboard flag set in code covers only the PIN field
+  that file refers to, recents protection is judged per Activity, and an iOS lifecycle hook counts only with a cover
+  drawn next to it. A `pin-scenario` report with only one of the two state checks fails, and backup rules that exclude
+  the vault file but not its `.tmp` and `.lock` files give a warning.
 
 ### Experimental
 
