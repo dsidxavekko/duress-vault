@@ -54,6 +54,19 @@ otherwise one slot at a time as each PIN is used ([SPEC §10.3](docs/SPEC.md#103
   Swift) is an error. A secret taken from a helper declared in the same file with a nullable return type, or from
   `?.`, `as?` or `try?`, with no null check, is a warning.
 
+### Fixed
+
+- `Admin.changePrimaryPin` on a handle that is out of date (the main PIN was changed through another handle) no longer
+  compares the new PIN with the other PINs first. It fails the same way whether or not that PIN is in use.
+- `duress-check` no longer passes over what it cannot check: a source file over 2 MiB, broken layout or backup-rule
+  XML, a dangling symlink, an unreadable or non-text file, an unreadable directory and a symlinked directory that leads
+  outside the scanned root are reported under the new `not-scanned` warning, so `--strict` fails. A dangling symlink
+  no longer stops the scan with a traceback.
+- `duress-check` no longer lets one match hide unrelated gaps: the keyboard flag set in code covers only the PIN field
+  that file refers to, recents protection is judged per Activity, and an iOS lifecycle hook counts only with a cover
+  drawn next to it. A `pin-scenario` report with only one of the two state checks fails, and backup rules that exclude
+  the vault file but not its `.tmp` and `.lock` files give a warning.
+
 ### Project
 
 - The Android demo leaves `FLAG_SECURE` off in a debuggable build started with `--ez allow_screenshots true`, so

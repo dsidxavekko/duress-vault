@@ -54,6 +54,21 @@ fn secret(v: &Vault, pin: &[u8]) -> Result<String> {
     v.unlock(pin).map(|s| String::from_utf8(s.secret().to_vec()).unwrap())
 }
 
+/// An admin handle whose own PIN was changed through another handle says the same for a PIN in use and an unused one,
+/// and writes nothing.
+#[test]
+fn a_stale_admin_handle_is_not_a_pin_oracle() {
+    let (v, st, _) = setup();
+    let mut stale = v.open_admin(PRIMARY).unwrap();
+    v.open_admin(PRIMARY).unwrap().change_pin(PinTarget::Primary, b"555555").unwrap();
+    let before = st.inner.snapshot();
+    for pin in [b"555555".as_slice(), DECOY, PANIC, b"999999"] {
+        let r = stale.change_pin(PinTarget::Primary, pin);
+        assert!(matches!(r, Err(Error::Corrupt)), "{r:?}");
+    }
+    assert_eq!(st.inner.snapshot(), before);
+}
+
 #[test]
 fn primary_decoy_and_wrong_pin() {
     let (v, _, _) = setup();
