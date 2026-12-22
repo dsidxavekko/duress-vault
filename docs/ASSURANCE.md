@@ -89,7 +89,7 @@ build and release path. Every input that crosses a boundary into the library is 
 | Memory safety (CWE-119, -416, -787) | Rust; `#![forbid(unsafe_code)]` in the core; the only hand-written `unsafe` is the zeroing allocator (unit-tested) | Compiler; fuzzing with sanitizers on nightly |
 | Untrusted input (CWE-20, -400, -1284) | Exact-length parsing, bounded KDF parameters, profile ids checked to one byte, sizes checked before writing | Property tests, fuzz targets, FFI tests |
 | Timing side channels (CWE-208) | Fixed work per attempt, constant padding, AEAD tag checks are constant-time | Statistical timing tests in CI |
-| Sensitive data left in memory (CWE-226, -244) | `Zeroize` on keys, secrets and the Argon2id memory blocks; zeroing allocator for FFI copies; Dart scratch buffers zeroed | Allocator and binding tests; code review for the Argon2id blocks |
+| Sensitive data left in memory (CWE-226, -244) | `Zeroize` on keys, secrets and the Argon2id memory blocks; zeroing allocator for FFI copies; Dart scratch buffers zeroed | Allocator and binding tests; `tests/argon2_memory.rs` for the Argon2id blocks |
 | Race conditions on the file (CWE-362, -367) | Exclusive cross-process lock; atomic replace (temp file, fsync, rename, fsync directory) | `tests/locking.rs` |
 | Weak cryptography (CWE-327, -330) | Modern AEAD and KDF; OS randomness (`getrandom`); 192-bit random nonces | Code review; RFC vectors |
 | Vulnerable dependencies (CWE-1395) | Locked and pinned dependencies, Dependabot, weekly OSV scan, Gradle dependency verification | CI workflows |
