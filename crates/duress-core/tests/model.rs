@@ -89,6 +89,8 @@ struct Model {
     primary_alive: bool,
     primary_secret: Vec<u8>,
     profiles: BTreeMap<ProfileId, Entry>,
+    /// Session PIN changes since the last unlock of the primary profile.
+    rotations: u32,
 }
 
 enum Expect {
@@ -121,6 +123,7 @@ impl Model {
     /// Applies an unlock to the model and returns what the vault must answer.
     fn unlock(&mut self, pin: &str) -> Expect {
         if self.primary_alive && pin == self.primary_pin {
+            self.rotations = 0;
             return Expect::Opens(self.primary_secret.clone());
         }
         let Some((id, e)) = self.profiles.iter().find(|(_, e)| Self::pin_of(e) == pin).map(|(i, e)| (*i, e.clone()))
@@ -173,6 +176,7 @@ fn run_with(ops: Vec<Op>, v2_at_start: bool) -> std::result::Result<(), TestCase
         primary_alive: true,
         primary_secret: b"REAL".to_vec(),
         profiles: BTreeMap::new(),
+        rotations: 0,
     };
 
     for op in ops {
@@ -199,6 +203,7 @@ fn run_with(ops: Vec<Op>, v2_at_start: bool) -> std::result::Result<(), TestCase
                 let mut s = v.unlock(p.as_bytes()).unwrap();
                 s.save(Profile::new(vec![secret], vec![])).unwrap();
                 if m.primary_alive && p == m.primary_pin {
+                    m.rotations = 0;
                     m.primary_secret = vec![secret];
                 } else if let Some(Entry::Decoy { secret: old, .. }) =
                     m.profiles.values_mut().find(|e| Model::pin_of(e) == p)
@@ -219,6 +224,14 @@ fn run_with(ops: Vec<Op>, v2_at_start: bool) -> std::result::Result<(), TestCase
                     prop_assert!(matches!(got, Err(Error::InvalidArgument(_))), "v1 has no PIN envelopes");
                     continue;
                 }
+                if opens_real {
+                    m.rotations = 0;
+                }
+                if m.rotations >= MAX_SESSION_ROTATIONS {
+                    prop_assert!(matches!(got, Err(Error::PinChangeLimit)));
+                    continue;
+                }
+                m.rotations += 1;
                 if m.pin_in_use(&new) {
                     prop_assert!(matches!(got, Err(Error::PinInUse)));
                     continue;
@@ -229,6 +242,7 @@ fn run_with(ops: Vec<Op>, v2_at_start: bool) -> std::result::Result<(), TestCase
                     m.primary_pin = new.clone();
                     // The session rewrote the primary envelope: the old admin handle is stale, so reopen it.
                     admin = v.open_admin(new.as_bytes()).unwrap();
+                    m.rotations = 0;
                 } else if let Some(Entry::Decoy { pin, .. }) = m.profiles.values_mut().find(|e| Model::pin_of(e) == p) {
                     *pin = new;
                 }
@@ -354,7 +368,8 @@ fn run_with(ops: Vec<Op>, v2_at_start: bool) -> std::result::Result<(), TestCase
 }
 
 /// A v2 vault with auto-wipe armed. Model: a wrong PIN counts, the real PIN resets the count, a decoy PIN leaves it
-/// alone, and reaching the limit wipes everything (real, decoys and every envelope) so no PIN works any more.
+/// alone, and reaching the limit wipes everything (real, decoys and every envelope) so no PIN works any more. Session
+/// PIN changes share one count that only the real PIN resets; they never count as wrong PINs.
 fn run_auto_wipe(steps: Vec<(u8, u8)>, max_attempts: u32) -> std::result::Result<(), TestCaseError> {
     let v = Vault::new(
         MemoryStorage::new(),
@@ -371,7 +386,7 @@ fn run_auto_wipe(steps: Vec<(u8, u8)>, max_attempts: u32) -> std::result::Result
     drop(admin);
 
     let (mut primary, mut decoy) = ("primary".to_string(), "decoy".to_string());
-    let (mut failed, mut wiped) = (0u32, false);
+    let (mut failed, mut wiped, mut rotations) = (0u32, false, 0u32);
     let mut counter = 0u32;
     for (kind, arg) in steps {
         // kind: 0 real PIN, 1 decoy PIN, 2 wrong PIN, 3 real session rotates its PIN, 4 decoy session rotates.
@@ -390,6 +405,7 @@ fn run_auto_wipe(steps: Vec<(u8, u8)>, max_attempts: u32) -> std::result::Result
                     prop_assert_eq!(got.unwrap().secret().to_vec(), secret.to_vec());
                     if real {
                         failed = 0;
+                        rotations = 0;
                     }
                 }
             }
@@ -411,12 +427,20 @@ fn run_auto_wipe(steps: Vec<(u8, u8)>, max_attempts: u32) -> std::result::Result
                     }
                     Ok(mut s) => {
                         prop_assert!(!wiped);
-                        s.change_pin(new.as_bytes()).unwrap();
                         if real {
                             failed = 0;
-                            primary = new;
+                            rotations = 0;
+                        }
+                        if rotations >= MAX_SESSION_ROTATIONS {
+                            prop_assert!(matches!(s.change_pin(new.as_bytes()), Err(Error::PinChangeLimit)));
                         } else {
-                            decoy = new;
+                            s.change_pin(new.as_bytes()).unwrap();
+                            rotations += 1;
+                            if real {
+                                primary = new;
+                            } else {
+                                decoy = new;
+                            }
                         }
                     }
                 }

@@ -117,7 +117,8 @@ bindings also zero the scratch copies they make of arguments on the way to Rust,
 `String` argument (the `String` itself is immutable and stays in the Dart heap, so pass PINs and secrets as
 `Uint8List`, never as `String`). The BIP-85 helper wipes the BIP-32 master and child keys it derives before it
 returns; key schedules inside the `bitcoin` crate and stack temporaries cannot be reached, and the seed you pass in is
-yours to wipe. The arrays your code receives or
+yours to wipe. The Argon2id working memory, which
+holds state derived from the PIN, is wiped by the core itself, also without the zeroing allocator. The arrays your code receives or
 passes in are copies the platform owns, and only the app can clear them. Hold them as briefly as possible and
 overwrite them when done:
 
@@ -206,6 +207,12 @@ profile is open (A5, out of scope).
   The library does not enforce this (it accepts any non-empty PIN): check the length in the app before `create`,
   `addDecoy`, `addPanic` and every PIN change. Likewise keep `KdfConfig` and `minUnlockMs` at their defaults unless
   you measured (`docs/API.md`, "What the library leaves to the app").
+- **"Change PIN" in every profile (v2 preview).** If any profile offers it through `Session.changePin`, every profile
+  must offer it, with the same screens. Show one message for every refusal (`PinInUse` and `PinChangeLimit`), in
+  every profile, for example "This PIN cannot be used now". Never say that a limit was reached or why, never show a
+  remaining count, and do not tell the user to unlock with another PIN. The limit is 5 changes between two primary
+  unlocks, shared by all profiles, so do not call it on your own (for example to test a PIN). See
+  [API.md](API.md#pin-changes-from-a-session).
 - **Manual PIN confirmation** (an "OK" button), no automatic check on the N-th digit — otherwise PIN length reveals
   the profile.
 - **The same unlock time.** The library already equalises timing (`min_unlock_duration`); do not add
@@ -241,6 +248,8 @@ After migration, restart the app and check profile settings and access to existi
 Rotate a test decoy PIN and verify the new PIN after another restart. Use a separate fixture for
 panic and auto-wipe checks. Record recovery results for interruptions before and after replacement.
 Close stale handles on `InvalidPin` during rotation and reopen before deciding what persisted.
+Check that the sixth PIN change since the last primary unlock shows the same message in the real and the decoy
+profile, and that a test vault made by an earlier preview build is recreated (its 16,925-byte file is `Corrupt`).
 
 ## 4. OS backups
 

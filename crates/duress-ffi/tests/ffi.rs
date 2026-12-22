@@ -389,7 +389,7 @@ fn stored_len(st: &MemStorage) -> u64 {
 /// changes its own PIN and keeps its settings, blob key and blob names, and core errors map as for v1.
 #[test]
 fn v2_migration_and_session_pin_change() {
-    assert_eq!((vault_file_len(), vault_v2_file_len()), (16_637, 16_925));
+    assert_eq!((vault_file_len(), vault_v2_file_len()), (16_637, 16_929));
     let (st, v, _, _) = setup();
     assert_eq!(stored_len(&st), vault_file_len());
 
@@ -423,6 +423,41 @@ fn v2_migration_and_session_pin_change() {
     assert_eq!(v.open_admin(b"135790".to_vec()).unwrap().profile().unwrap().secret, b"real");
     assert_eq!(secret(&v, b"0000").unwrap(), b"decoy"); // the panic PIN still opens the decoy and wipes the primary
     assert!(matches!(secret(&v, b"135790"), Err(DuressError::InvalidPin)));
+}
+
+#[test]
+fn v2_session_pin_changes_are_limited_until_a_primary_unlock() {
+    let st = Arc::new(MemStorage::default());
+    let v = Vault::with_storage(st.clone(), cfg()).unwrap();
+    let create = CreateConfig { max_attempts: 3, ..FAST() };
+    let admin = v.create(create, b"482915".to_vec(), prof("real")).unwrap();
+    admin.add_decoy(b"1379".to_vec(), prof("decoy")).unwrap();
+    v.unlock(b"482915".to_vec()).unwrap().upgrade_to_v2().unwrap();
+    let limit = max_session_rotations();
+    assert_eq!(limit, 5);
+
+    // The session's own PIN is "in use": it uses up the limit but never counts toward auto-wipe.
+    let decoy = v.unlock(b"1379".to_vec()).unwrap();
+    for _ in 0..limit {
+        assert!(matches!(decoy.change_pin(b"1379".to_vec()), Err(DuressError::PinInUse)));
+    }
+    let before = st.data.lock().unwrap().clone();
+    assert!(matches!(decoy.change_pin(b"2000".to_vec()), Err(DuressError::PinChangeLimit)));
+    assert_eq!(*st.data.lock().unwrap(), before);
+    // A decoy unlock does not reset the limit.
+    let relocked = v.unlock(b"1379".to_vec()).unwrap();
+    assert!(matches!(relocked.change_pin(b"2000".to_vec()), Err(DuressError::PinChangeLimit)));
+
+    // Nothing was wiped; the primary unlock resets the limit.
+    assert_eq!(secret(&v, b"482915").unwrap(), b"real");
+    let decoy = v.unlock(b"1379".to_vec()).unwrap();
+    for i in 0..limit {
+        decoy.change_pin(format!("200{i}").into_bytes()).unwrap();
+    }
+    assert!(matches!(decoy.change_pin(b"3000".to_vec()), Err(DuressError::PinChangeLimit)));
+    v.unlock(b"482915".to_vec()).unwrap();
+    decoy.change_pin(b"3000".to_vec()).unwrap();
+    assert_eq!(secret(&v, b"3000").unwrap(), b"decoy");
 }
 
 /// A failed write maps to `Io` and leaves the previous file and PIN in place; a retry after the fault succeeds.

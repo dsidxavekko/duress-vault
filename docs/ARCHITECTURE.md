@@ -9,9 +9,10 @@
 ## Components
 
 The diagrams describe **v1**. In the [v2 preview](SPEC.md#experimental-v2-profile-pin-rotation)
-four 72-byte key envelopes increase the file size to 16,925 bytes. The PIN-derived key unwraps
-a slot’s data key. A primary or decoy session can change its PIN by replacing its envelope
-without changing the data key held by the directory or panic slots.
+four 72-byte key envelopes and a 4-byte count of session PIN changes increase the file size to 16,929 bytes. The
+PIN-derived key unwraps a slot’s data key. A session can change its PIN, at most 5 times between two primary unlocks.
+A primary PIN change also replaces the data key; a decoy session only replaces its envelope, so the data key held by
+the directory and panic slots stays valid.
 
 ```mermaid
 flowchart TB

@@ -14,8 +14,11 @@ pub enum Error {
     Corrupt,
     #[error("profile data exceeds {max} bytes")]
     ProfileTooLarge { max: usize },
-    #[error("PIN is already used by another profile")]
+    #[error("PIN is already in use")]
     PinInUse,
+    /// Sessions tried to change a PIN too many times since the last primary unlock (v2, SPEC "Experimental v2").
+    #[error("too many PIN changes")]
+    PinChangeLimit,
     #[error("no free slot left in the vault")]
     NoFreeSlot,
     #[error("unknown profile")]

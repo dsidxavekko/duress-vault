@@ -14,8 +14,8 @@ use std::time::Duration;
 
 use arbitrary::Arbitrary;
 use duress_core::{
-    fuzzing, testing, KdfParams, MemoryStorage, PinTarget, Profile, ProfileId, Vault, VaultOptions, FILE_LEN,
-    SLOT_COUNT,
+    fuzzing, testing, Error, KdfParams, MemoryStorage, PinTarget, Profile, ProfileId, Vault, VaultOptions, FILE_LEN,
+    MAX_SESSION_ROTATIONS, SLOT_COUNT, V2_FILE_LEN,
 };
 use libfuzzer_sys::fuzz_target;
 
@@ -56,14 +56,25 @@ enum Op {
     OpenAdmin(u8),
     Save(Vec<u8>),
     AddDecoy(u8),
-    AddPanic { pin: u8, opens: u8, wipe: Vec<u8> },
+    AddPanic {
+        pin: u8,
+        opens: u8,
+        wipe: Vec<u8>,
+    },
     Remove(u8),
     ChangePrimaryPin(u8),
-    ChangePin { id: u8, pin: u8 },
+    ChangePin {
+        id: u8,
+        pin: u8,
+    },
     UpdateDecoy(u8),
     ReadDecoy(u8),
     Profiles,
     SetMaxAttempts(u8),
+    /// Migrate to format v2 from the admin's session.
+    Upgrade,
+    /// The session changes its own PIN (v2 only).
+    SessionChangePin(u8),
 }
 
 fn pin(i: u8) -> &'static [u8] {
@@ -153,15 +164,26 @@ fn run(input: &Input) {
     let mut session = None;
     let mut admin = None;
     let mut known: Vec<ProfileId> = Vec::new();
+    let mut len = FILE_LEN;
+    // Counted session PIN changes since the last attempt that may have opened the primary profile.
+    let mut changes = 0;
     for op in input.ops.iter().take(24) {
         match op {
             Op::Unlock(p) => {
-                if let Ok(s) = vault.unlock(pin(*p)) {
+                let r = vault.unlock(pin(*p));
+                if !matches!(r, Err(Error::InvalidPin)) {
+                    changes = 0;
+                }
+                if let Ok(s) = r {
                     session = Some(s);
                 }
             }
             Op::OpenAdmin(p) => {
-                if let Ok(a) = vault.open_admin(pin(*p)) {
+                let r = vault.open_admin(pin(*p));
+                if !matches!(r, Err(Error::InvalidPin)) {
+                    changes = 0;
+                }
+                if let Ok(a) = r {
                     admin = Some(a);
                 }
             }
@@ -228,8 +250,24 @@ fn run(input: &Input) {
                     let _ = a.set_max_attempts(u32::from(*n % 8));
                 }
             }
+            Op::Upgrade => {
+                if let Some(a) = admin.as_mut() {
+                    if a.session_mut().upgrade_to_v2().is_ok() {
+                        len = V2_FILE_LEN;
+                    }
+                }
+            }
+            Op::SessionChangePin(p) => {
+                if let Some(s) = session.as_mut() {
+                    if matches!(s.change_pin(pin(*p)), Ok(()) | Err(Error::PinInUse)) {
+                        changes += 1;
+                        assert!(changes <= MAX_SESSION_ROTATIONS, "more session PIN changes than the limit");
+                    }
+                }
+            }
         }
         let bytes = storage.snapshot().expect("the vault file never disappears");
-        assert_eq!(bytes.len(), FILE_LEN);
+        // A migrated vault never goes back to v1.
+        assert_eq!(bytes.len(), len);
     }
 }

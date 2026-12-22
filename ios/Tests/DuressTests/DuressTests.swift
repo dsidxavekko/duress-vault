@@ -82,6 +82,50 @@ final class DuressTests: XCTestCase {
         XCTAssertEqual(try secretOf("0000"), "decoy") // the panic PIN still opens the decoy
     }
 
+    func testSessionPinChangesAreLimitedUntilAPrimaryUnlock() throws {
+        let st = MemStorage()
+        let vault = try Vault.withStorage(storage: st, config: noDelay)
+        let config = CreateConfig(kdf: fast.kdf, maxAttempts: 3)
+        let admin = try vault.create(config: config, primaryPin: b("482915"), profile: prof("real"))
+        _ = try admin.addDecoy(pin: b("1379"), profile: prof("decoy"))
+        try vault.unlock(pin: b("482915")).upgradeToV2()
+        let limit = Int(maxSessionRotations())
+        XCTAssertEqual(limit, 5)
+
+        func assertLimit(_ block: () throws -> Void, line: UInt = #line) {
+            XCTAssertThrowsError(try block(), line: line) { error in
+                guard case DuressError.PinChangeLimit = error else {
+                    return XCTFail("expected PinChangeLimit, got \(error)", line: line)
+                }
+            }
+        }
+
+        // The session's own PIN is "in use": it uses up the limit but never counts toward auto-wipe.
+        var decoySession = try vault.unlock(pin: b("1379"))
+        for _ in 0..<limit {
+            XCTAssertThrowsError(try decoySession.changePin(newPin: b("1379"))) { error in
+                guard case DuressError.PinInUse = error else { return XCTFail("expected PinInUse, got \(error)") }
+            }
+        }
+        let before = st.data
+        assertLimit { try decoySession.changePin(newPin: b("2000")) }
+        XCTAssertEqual(st.data, before)
+        // A decoy unlock does not reset the limit.
+        assertLimit { try vault.unlock(pin: b("1379")).changePin(newPin: b("2000")) }
+
+        // Nothing was wiped; the primary unlock resets the limit.
+        let primary = try vault.unlock(pin: b("482915")).profile()
+        XCTAssertEqual(primary.secret, b("real"))
+        decoySession = try vault.unlock(pin: b("1379"))
+        for i in 0..<limit {
+            try decoySession.changePin(newPin: b("200\(i)"))
+        }
+        assertLimit { try decoySession.changePin(newPin: b("3000")) }
+        _ = try vault.unlock(pin: b("482915"))
+        try decoySession.changePin(newPin: b("3000"))
+        XCTAssertEqual(try vault.unlock(pin: b("3000")).profile().secret, b("decoy"))
+    }
+
     func testWipeClearsTheHandle() throws {
         let session = try vault.unlock(pin: b("1379"))
         session.wipe()

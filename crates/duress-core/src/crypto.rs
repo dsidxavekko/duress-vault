@@ -1,6 +1,6 @@
 //! Thin wrappers over the standard primitives: Argon2id, HKDF-SHA256, HMAC-SHA256, XChaCha20-Poly1305.
 
-use argon2::{Algorithm, Argon2, Params, Version};
+use argon2::{Algorithm, Argon2, Block, Params, Version};
 use chacha20poly1305::aead::{Aead, Payload};
 use chacha20poly1305::{KeyInit, XChaCha20Poly1305, XNonce};
 use hkdf::Hkdf;
@@ -68,15 +68,17 @@ pub fn hmac_sha256(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
     mac.finalize().into_bytes().into()
 }
 
-/// One Argon2id evaluation: PIN → 32-byte PIN key.
+/// One Argon2id evaluation: PIN → 32-byte PIN key. The working memory is wiped before it is freed.
 pub fn argon2id(pin: &[u8], salt: &[u8], kdf: &KdfParams, secret: Option<&[u8]>) -> Result<Key> {
     let params = Params::new(kdf.m_cost_kib, kdf.t_cost, kdf.p_cost, Some(32)).map_err(|_| Error::Kdf)?;
+    let block_count = params.block_count();
     let argon = match secret {
         Some(s) => Argon2::new_with_secret(s, Algorithm::Argon2id, Version::V0x13, params).map_err(|_| Error::Kdf)?,
         None => Argon2::new(Algorithm::Argon2id, Version::V0x13, params),
     };
     let mut out = Zeroizing::new([0u8; 32]);
-    argon.hash_password_into(pin, salt, out.as_mut()).map_err(|_| Error::Kdf)?;
+    let mut blocks = Zeroizing::new(vec![Block::default(); block_count]);
+    argon.hash_password_into_with_memory(pin, salt, out.as_mut(), blocks.as_mut_slice()).map_err(|_| Error::Kdf)?;
     Ok(out)
 }
 

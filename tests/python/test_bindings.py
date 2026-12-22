@@ -99,6 +99,38 @@ class Bindings(unittest.TestCase):
         self.assertEqual(reopened.blob_name("wallet.db"), name)
         self.assertEqual(self.secret(b"0000"), "decoy")  # the panic PIN still opens the decoy
 
+    def test_session_pin_change_limit(self):
+        st = MemStorage()
+        v = d.Vault.with_storage(st, CFG)
+        config = d.CreateConfig(kdf=FAST.kdf, max_attempts=3)
+        v.create(config, b"482915", prof("real")).add_decoy(b"1379", prof("decoy"))
+        v.unlock(b"482915").upgrade_to_v2()
+        limit = d.max_session_rotations()
+        self.assertEqual(limit, 5)
+
+        # The session's own PIN is "in use": it uses up the limit but never counts toward auto-wipe.
+        decoy = v.unlock(b"1379")
+        for _ in range(limit):
+            with self.assertRaises(d.DuressError.PinInUse):
+                decoy.change_pin(b"1379")
+        before = st.data
+        with self.assertRaises(d.DuressError.PinChangeLimit):
+            decoy.change_pin(b"2000")
+        self.assertEqual(st.data, before)
+        # A decoy unlock does not reset the limit.
+        with self.assertRaises(d.DuressError.PinChangeLimit):
+            v.unlock(b"1379").change_pin(b"2000")
+
+        self.assertEqual(bytes(v.unlock(b"482915").profile().secret), b"real")  # nothing was wiped; resets the limit
+        decoy = v.unlock(b"1379")
+        for i in range(limit):
+            decoy.change_pin(f"200{i}".encode())
+        with self.assertRaises(d.DuressError.PinChangeLimit):
+            decoy.change_pin(b"3000")
+        v.unlock(b"482915")
+        decoy.change_pin(b"3000")
+        self.assertEqual(bytes(v.unlock(b"3000").profile().secret), b"decoy")
+
     def test_device_secret_and_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "c7")

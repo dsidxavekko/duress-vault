@@ -11,6 +11,7 @@ import textwrap
 import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from unittest import mock
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
 sys.path.insert(0, os.path.join(ROOT, "tools", "duress-check"))
@@ -2306,6 +2307,228 @@ class DeviceReports(unittest.TestCase):
             with redirect_stdout(out):
                 dc.main([d, "--json"])
         self.assertNotIn("parts", json.loads(out.getvalue()))
+
+
+class NotScanned(unittest.TestCase):
+    """Whatever cannot be checked is a `not-scanned` warning, so --strict fails; what is skipped on purpose is not."""
+
+    LEAK = 'fun f(pin: String) { Log.d("w", "pin=$pin") }\n'
+    LAYOUT = ('<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android">\n'
+              '  <EditText android:id="@+id/pin" android:inputType="numberPassword"/>\n')  # not closed
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = os.path.join(self.tmp.name, "app")
+        write(self.root, good_app())
+
+    def path(self, rel):
+        return os.path.join(self.root, rel)
+
+    def put(self, rel, data):
+        os.makedirs(os.path.dirname(self.path(rel)), exist_ok=True)
+        with open(self.path(rel), "wb") as fh:
+            fh.write(data)
+
+    def link(self, target, rel, **kw):
+        os.makedirs(os.path.dirname(self.path(rel)), exist_ok=True)
+        try:
+            os.symlink(target, self.path(rel), **kw)
+        except (OSError, NotImplementedError):
+            self.skipTest("cannot create symlinks here")
+
+    def run_main(self, *args):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = dc.main([self.root, "--json", *args])
+        return code, json.loads(out.getvalue())
+
+    def assert_not_scanned(self, rel, text):
+        """Exactly one finding: a warning for `rel`; it fails --strict only."""
+        code, out = self.run_main()
+        self.assertEqual([(f["rule"], f["severity"], f["path"]) for f in out["findings"]],
+                         [("not-scanned", "warning", os.path.normpath(rel))])
+        self.assertIn(text, out["findings"][0]["message"])
+        self.assertEqual(code, 0)
+        self.assertEqual(self.run_main("--strict")[0], 1)
+        self.assertEqual(self.run_main("--strict", "--ignore", "not-scanned")[0], 0)
+        return out
+
+    def assert_clean(self, *args):
+        code, out = self.run_main("--strict", *args)
+        self.assertEqual((code, out["findings"]), (0, []))
+        return out
+
+    def test_clean_project_stays_clean(self):
+        self.assert_clean()
+
+    def test_oversized_source(self):
+        self.put("lib/big.kt", self.LEAK.encode() + b"//" + b"x" * dc.MAX_FILE)
+        out = self.assert_not_scanned("lib/big.kt", "Larger than 2 MiB")
+        self.assertEqual(out["files_scanned"], self.clean_count())
+
+    def test_source_at_the_limit_is_scanned(self):
+        self.put("lib/big.kt", self.LEAK.encode() + b"/" * (dc.MAX_FILE - len(self.LEAK)))
+        self.assertEqual([f["rule"] for f in self.run_main()[1]["findings"]], ["log-leak"])
+
+    def clean_count(self):
+        with tempfile.TemporaryDirectory() as d:
+            write(d, good_app())
+            sc = dc.Scanner(d)
+            sc.run()
+            return sc.files_scanned
+
+    def test_skipped_places_stay_silent(self):
+        big = b"x" * (dc.MAX_FILE + 1)
+        for rel in ("build/a.kt", "node_modules/a.js", "test/a.kt", "lib/a_test.dart", "lib/a.g.dart", "old/a.kt"):
+            self.put(rel, big)
+        for rel in ("build/Gone.kt", "test/Gone.kt", "lib/b_test.dart", "lib/b.g.dart", "old/Gone.kt"):
+            self.link("nowhere", rel)
+        outside = os.path.join(self.tmp.name, "outside")
+        os.makedirs(outside)
+        for rel in ("node_modules/dep", "ios/.symlinks/plugin", "build/dep", "tests/dep", "old/dep"):
+            self.link(outside, rel, target_is_directory=True)
+        self.assert_clean("--exclude", "old")
+
+    def test_broken_layout(self):
+        rel = "android/app/src/main/res/layout/pin.xml"
+        self.put(rel, self.LAYOUT.encode())
+        out = self.assert_not_scanned(rel, "Could not parse the XML")
+        self.assertEqual(out["files_scanned"], self.clean_count())
+
+    def test_layout_with_unknown_encoding(self):
+        rel = "android/app/src/main/res/layout/pin.xml"
+        self.put(rel, b'<?xml version="1.0" encoding="no-such"?><a/>')
+        self.assert_not_scanned(rel, "Could not parse the XML")
+
+    def test_broken_backup_rules(self):
+        rel = "android/app/src/main/res/xml/extraction.xml"
+        self.put(rel, b"<data-extraction-rules>\n<cloud-backup>\n")
+        findings = self.run_main()[1]["findings"]
+        self.assertEqual([f["path"] for f in findings if f["rule"] == "not-scanned"], [os.path.normpath(rel)])
+
+    def test_backup_rules_shared_by_two_manifests_reported_once(self):
+        self.put("android/app/src/free/AndroidManifest.xml", GOOD_MANIFEST.encode())
+        self.put("android/app/src/free/res/xml/extraction.xml", b"<broken")
+        self.put("android/app/src/main/res/xml/extraction.xml", b"<broken")
+        paths = [f["path"] for f in self.run_main()[1]["findings"] if f["rule"] == "not-scanned"]
+        self.assertEqual(len(paths), 2)
+        self.assertEqual(len(set(paths)), 2)
+
+    def test_broken_manifest_reported_once(self):
+        rel = "android/app/src/main/AndroidManifest.xml"
+        self.put(rel, GOOD_MANIFEST.replace("</manifest>", "").encode())
+        findings = self.run_main()[1]["findings"]
+        self.assertEqual([(f["rule"], f["severity"]) for f in findings], [("android-backup", "warning")])
+        self.assertEqual(self.run_main("--strict")[0], 1)
+
+    def test_dangling_symlinks(self):
+        for rel in ("lib/Gone.kt", "android/app/src/main/res/layout/gone.xml", "pkg/pubspec.yaml",
+                    "ios/Other.xcodeproj/project.pbxproj", "android/app/src/other/AndroidManifest.xml"):
+            with self.subTest(rel=rel):
+                self.link("nowhere", rel)
+                self.assert_not_scanned(rel, "symlink without a target")
+                os.remove(self.path(rel))
+
+    def test_dangling_directory_symlink(self):
+        self.link("nowhere", "shared")
+        self.assert_not_scanned("shared", "Symlink without a target")
+        os.remove(self.path("shared"))
+        for rel in ("build", "test", ".cache", "logo.png"):  # skipped names and files that are never read
+            self.link("nowhere", rel)
+        self.assertEqual([f for f in self.run_main()[1]["findings"] if f["rule"] == "not-scanned"], [])
+
+    def test_editor_and_metadata_files_are_silent(self):
+        self.put("lib/._a.dart", b"\0\5\x16\7" + b"\0" * 200)
+        self.link("user@host.1", "lib/.#a.kt")
+        self.assertEqual([f for f in self.run_main()[1]["findings"] if f["rule"] == "not-scanned"], [])
+
+    def test_dangling_backup_rules(self):
+        rel = "android/app/src/main/res/xml/extraction.xml"
+        os.remove(self.path(rel))
+        self.link("nowhere", rel)
+        findings = self.run_main()[1]["findings"]
+        self.assertEqual([f["path"] for f in findings if f["rule"] == "not-scanned"], [os.path.normpath(rel)])
+
+    def test_unreadable_file_and_directory(self):
+        if os.name == "nt" or os.geteuid() == 0:
+            self.skipTest("permissions are not enforced")
+        for rel, target in (("lib/locked.kt", "lib/locked.kt"), ("locked", "locked/a.kt")):
+            with self.subTest(rel=rel):
+                self.put(target, self.LEAK.encode())
+                os.chmod(self.path(rel), 0)
+                try:
+                    self.assert_not_scanned(rel, "Could not read")
+                finally:
+                    os.chmod(self.path(rel), 0o700)
+                    os.remove(self.path(target))
+
+    def test_file_vanishing_mid_scan(self):
+        self.put("lib/gone.kt", b"fun f() {}\n")
+        walk = os.walk
+
+        def vanishing(*args, **kw):
+            for entry in walk(*args, **kw):
+                if "gone.kt" in entry[2]:
+                    os.remove(os.path.join(entry[0], "gone.kt"))
+                yield entry
+
+        with mock.patch.object(os, "walk", vanishing):
+            findings = dc.Scanner(self.root).run()
+        self.assertEqual(rules(findings), [("not-scanned", "gone.kt", None)])
+
+    def test_file_vanishing_before_suppression_keeps_the_finding(self):
+        self.put("lib/leak.kt", self.LEAK.encode())
+        sc = dc.Scanner(self.root)
+        scan_ios = sc.scan_ios
+
+        def then_remove():
+            scan_ios()
+            os.remove(self.path("lib/leak.kt"))
+
+        sc.scan_ios = then_remove
+        self.assertEqual(rules(sc.run()), [("log-leak", "leak.kt", 1)])
+
+    def test_not_a_regular_file(self):
+        if not hasattr(os, "mkfifo"):
+            self.skipTest("no FIFOs here")
+        os.mkfifo(self.path("lib/pipe.kt"))
+        self.assert_not_scanned("lib/pipe.kt", "Not a regular file")
+
+    def test_symlinked_directory_outside_the_root(self):
+        outside = os.path.join(self.tmp.name, "outside")
+        write(outside, {"a.kt": self.LEAK})
+        self.link(outside, "shared", target_is_directory=True)
+        self.assert_not_scanned("shared", "outside the scanned root")
+
+    def test_symlinked_directory_inside_the_root_is_silent(self):
+        self.link(self.path("lib"), "alias", target_is_directory=True)
+        self.assert_clean()
+
+    def test_utf16_with_a_bom_is_scanned(self):
+        self.put("lib/wide.kt", self.LEAK.encode("utf-16"))
+        self.assertEqual([(f["rule"], f["line"]) for f in self.run_main()[1]["findings"]], [("log-leak", 1)])
+
+    def test_undecodable_source(self):
+        self.put("lib/wide.kt", self.LEAK.encode("utf-16-le"))
+        self.assert_not_scanned("lib/wide.kt", "Not UTF-8 text")
+
+    def test_stray_bytes_are_scanned_without_noise(self):
+        self.put("lib/latin.kt", b"// caf\xe9\n" + self.LEAK.encode())
+        self.assertEqual([(f["rule"], f["line"]) for f in self.run_main()[1]["findings"]], [("log-leak", 2)])
+
+    def test_device_report_encodings(self):
+        log = os.path.join(self.tmp.name, "device.log")
+        with open(log, "wb") as fh:
+            fh.write((scenario_line() + "\n").encode("utf-16"))
+        self.assertEqual([p.check for p in dc.read_device_reports([log])], ["pin-scenario"])
+        with open(log, "wb") as fh:
+            fh.write(scenario_line().encode("utf-16-le"))
+        with self.assertRaisesRegex(dc.ReportError, "not a text file"):
+            dc.read_device_reports([log])
+        stdin = io.TextIOWrapper(io.BytesIO(b"\xff\xfe\x00"), encoding="utf-8")
+        with mock.patch.object(sys, "stdin", stdin), self.assertRaisesRegex(dc.ReportError, "not UTF-8 text"):
+            dc.read_device_reports(["-"])
 
 
 if __name__ == "__main__":

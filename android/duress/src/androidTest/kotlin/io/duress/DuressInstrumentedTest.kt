@@ -31,6 +31,7 @@ import uniffi.duress_ffi.checkStorage
 import uniffi.duress_ffi.bip85MnemonicFromSeed
 import uniffi.duress_ffi.coldcardDecoyIndex
 import uniffi.duress_ffi.heapWipingEnabled
+import uniffi.duress_ffi.maxSessionRotations
 import uniffi.duress_ffi.vaultFileLen
 import uniffi.duress_ffi.vaultV2FileLen
 
@@ -103,6 +104,34 @@ class DuressInstrumentedTest {
         assertTrue(reopened.blobKey().contentEquals(key))
         assertEquals(name, reopened.blobName("wallet.db"))
         assertEquals("decoy", secretOf("0000")) // the panic PIN still opens the decoy
+    }
+
+    @Test
+    fun sessionPinChangesAreLimitedUntilAPrimaryUnlock() {
+        val st = MemStorage()
+        val vault = Vault.withStorage(st, noDelay)
+        vault.create(CreateConfig(fast.kdf, 3u), b("482915"), prof("real")).addDecoy(b("1379"), prof("decoy"))
+        vault.unlock(b("482915")).upgradeToV2()
+        val limit = maxSessionRotations().toInt()
+        assertEquals(5, limit)
+
+        // The session's own PIN is "in use": it uses up the limit but never counts toward auto-wipe.
+        var decoySession = vault.unlock(b("1379"))
+        repeat(limit) { assertThrows<DuressException.PinInUse> { decoySession.changePin(b("1379")) } }
+        val before = st.data!!.copyOf()
+        assertThrows<DuressException.PinChangeLimit> { decoySession.changePin(b("2000")) }
+        assertTrue(st.data!!.contentEquals(before))
+        // A decoy unlock does not reset the limit.
+        assertThrows<DuressException.PinChangeLimit> { vault.unlock(b("1379")).changePin(b("2000")) }
+
+        // Nothing was wiped; the primary unlock resets the limit.
+        assertEquals("real", String(vault.unlock(b("482915")).profile().secret))
+        decoySession = vault.unlock(b("1379"))
+        for (i in 0 until limit) decoySession.changePin(b("200$i"))
+        assertThrows<DuressException.PinChangeLimit> { decoySession.changePin(b("3000")) }
+        vault.unlock(b("482915"))
+        decoySession.changePin(b("3000"))
+        assertEquals("decoy", String(vault.unlock(b("3000")).profile().secret))
     }
 
     @Test

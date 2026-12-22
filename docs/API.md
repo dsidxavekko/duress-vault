@@ -98,8 +98,8 @@ opaque.
 | `readDecoy(id)` | `Profile` | `Corrupt` for a damaged decoy (see `profiles()`). |
 | `updateDecoy(id, profile)` | — | Keeps the decoy's `storageKey`, so its SDK files stay valid. |
 | `remove(id)` | — | Removes a decoy or panic PIN and wipes its slot. `InUse` while a panic PIN still opens that decoy. |
-| `changePrimaryPin(newPin)` | — | |
-| `changeProfilePin(id, newPin)` | — | `id` may be a decoy or a panic PIN. For a decoy: panic PINs that open it keep working. For a panic PIN: only its PIN changes; it still opens the same decoy and wipes the same profiles. `PinInUse` if `newPin` is already in use; in v1, `InUse` for a decoy while a damaged panic PIN exists (it cannot be re-pointed). |
+| `changePrimaryPin(newPin)` | — | On v2 the real profile also gets a new data key. |
+| `changeProfilePin(id, newPin)` | — | `id` may be a decoy or a panic PIN. For a decoy: panic PINs that open it keep working. For a panic PIN: only its PIN changes; it still opens the same decoy and wipes the same profiles. `PinInUse` if `newPin` is already in use; in v1, `InUse` for a decoy while a damaged panic PIN exists (it cannot be re-pointed). On v2 the profile also gets a new data key; while a damaged panic PIN exists the change still works but keeps the old key. |
 | `setMaxAttempts(n)` | — | `0` disables auto-wipe. `1` wipes the vault on the first wrong PIN; offer at least 3, and only after the seed backup is confirmed. |
 | `wipe()` | — | As on `Session`: wipes the real profile, its key and the vault directory on the Rust side now. Call it as soon as management is done. |
 
@@ -112,13 +112,34 @@ alpha.10 support v1 only. Use disposable test data. See the [format description]
 | --- | --- |
 | `Admin.upgradeToV2()` | Migrates the whole vault in one atomic replacement. An up-to-date v2 handle needs no further write. |
 | `Session.upgradeToV2()` | Same migration after a primary unlock. A v1 decoy gets `InvalidPin`. |
-| `Session.changePin(newPin)` | Changes the current primary or decoy PIN on v2. Requires an unused PIN, including when replacing your own (`PinInUse`). A v1 file returns `InvalidArgument`. An empty new PIN is `InvalidArgument` before any storage access. The call is metered like an unlock: padded to `minUnlockMs`, it counts one failed attempt that a success restores; a `PinInUse` collision keeps the count and wipes every slot at `maxAttempts` (still `PinInUse`), because otherwise it would test whether other profiles use a PIN. `Admin.changePin(Primary)` is not metered. A v2 panic session is the decoy's session and rotates the decoy PIN exactly like a decoy session (the panic PIN keeps opening the decoy): refusing only panic sessions would tell an observer which PIN was entered (R7). |
-| `vaultV2FileLen()` | Returns 16,925 bytes. Custom storage must accept both lengths during rollout. |
+| `Session.changePin(newPin)` | Changes the PIN of the session's profile on v2. See [below](#pin-changes-from-a-session). |
+| `vaultV2FileLen()` | Returns 16,929 bytes. Custom storage must accept both lengths during rollout. |
+| `maxSessionRotations()` | Returns 5: how many `Session.changePin` calls a v2 vault accepts between two primary unlocks. |
 
 Upgrade every reader first and verify recovery backups. With the primary PIN, open an admin handle,
 call `upgradeToV2()`, close existing handles and unlock again. A normal unlock never migrates a file.
 After rotation, discard old handles. A changed envelope can cause `InvalidPin` on a stale handle.
 On a storage error, reopen and check the persisted state before retrying. Never reset on that error.
+A v2 file written by an earlier build of this preview (16,925 bytes) is `Corrupt`; start from a new test vault.
+
+### PIN changes from a session
+
+- The new PIN must be unused. A PIN that is in use, the session's own included, gets `PinInUse`.
+- A v1 file gets `InvalidArgument`, a stale handle `InvalidPin`. An empty new PIN is `InvalidArgument` before any
+  storage access.
+- All sessions of a vault, primary, decoy and panic alike, share `maxSessionRotations()` = 5 attempts. Each one is
+  stored before the PIN is compared, so a `PinInUse` refusal counts as much as a success. After the fifth, every
+  session gets `PinChangeLimit` and nothing is written.
+- Only a successful `unlock` or `openAdmin` with the primary PIN resets the count. Decoy, panic and wrong PINs do not.
+  After a panic there is no primary left, so once the attempts are used the decoy PIN can no longer change; it keeps
+  unlocking.
+- The call takes at least `minUnlockMs`. It does not change the failed-attempt counter and never wipes anything.
+- `Admin` PIN changes are neither counted nor limited.
+- A primary session's change also replaces the profile's data key. A decoy or panic session's change keeps it: see
+  [the limits](SPEC.md#experimental-v2-profile-pin-rotation).
+- A panic PIN's session is the decoy's session and changes the decoy PIN. The panic PIN keeps opening the decoy.
+
+For the screen your app shows, see [INTEGRATION.md §3](INTEGRATION.md#3-ui-behaviour-r14).
 
 ## Free functions
 
@@ -176,7 +197,8 @@ there a `Storage` whose `lock` takes nothing gets a `warning` from `lock_exclude
 | `AlreadyInitialized` | `create` on an existing vault. | Open it instead. |
 | `Corrupt` | The file is damaged, or was sealed with another device secret (app reinstalled, key lost, file copied from another phone). A panic PIN whose own slot is damaged also returns `Corrupt`, after wiping every other profile. From `Session.save`, `Session.setSettings` or an `Admin` call it can also mean **this handle is stale**: its slot changed through another handle (a PIN change, a removal, a panic). | From `unlock`/`openAdmin`: treat the vault as lost on this device and offer restore from the seed backup; do not delete the file automatically. From a session or admin call: drop the handle and unlock again; only if that fresh `unlock` also returns `Corrupt` is the vault unreadable. Never offer a reset on a stale handle's error. |
 | `ProfileTooLarge` | `secret` + `settings` above the limit. | Move bulky data into SDK files (`blobName`/`blobKey`). |
-| `PinInUse` | An occupied slot already uses the proposed PIN. | Ask for a different PIN. This applies to admin calls and v2 session rotation; from a session it counts as a failed attempt (see `Session.changePin`). |
+| `PinInUse` | An occupied slot already uses the proposed PIN. | Ask for a different PIN. This applies to admin calls and v2 session PIN changes; from a session the refusal uses up one of the [limited changes](#pin-changes-from-a-session). |
+| `PinChangeLimit` | v2 `Session.changePin` after 5 attempts since the last primary unlock. | Show the same message for every profile and do not give the reason. See [PIN changes from a session](#pin-changes-from-a-session). |
 | `NoFreeSlot` | Four slots already used. | Remove a decoy or panic PIN first. |
 | `UnknownProfile` | An id not in `profiles()`. | Refresh the list. |
 | `InUse` | Removing a decoy that a panic PIN still opens, or (v1 only) changing a decoy's PIN while a damaged panic PIN (listed without `opens`) exists. | Remove or re-point that panic PIN first; remove a damaged one. |

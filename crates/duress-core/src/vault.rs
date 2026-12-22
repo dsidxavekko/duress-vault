@@ -8,8 +8,8 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::crypto::{self, Key};
 use crate::error::{Error, Result};
 use crate::format::{
-    check_profile_size, DirEntry, KdfParams, SlotContent, SlotKind, StoredProfile, VaultFile, FILE_LEN, SLOT_COUNT,
-    V2_FILE_LEN, VERSION,
+    check_profile_size, DirEntry, KdfParams, SlotContent, SlotKind, StoredProfile, VaultFile, FILE_LEN,
+    MAX_SESSION_ROTATIONS, SLOT_COUNT, V2_FILE_LEN, VERSION,
 };
 use crate::storage::{Storage, StorageLock};
 
@@ -251,6 +251,8 @@ impl Shared {
         let opened = match content {
             SlotContent::Primary { profile, dir } => {
                 file.header.failed_attempts = 0;
+                // The only place the session PIN change count goes back to zero (SPEC §5).
+                file.session_rotations = 0;
                 file.write_plaintext(index, &key, &pt);
                 Opened { binding: file.binding(index), index: index as u8, key, profile, dir: Some(dir) }
             }
@@ -344,6 +346,7 @@ impl Vault {
         crypto::random_bytes(&mut salt);
         let mut file = VaultFile {
             wraps: None,
+            session_rotations: 0,
             header: crate::format::Header {
                 kdf: options.kdf,
                 max_attempts: options.max_attempts,
@@ -479,14 +482,23 @@ impl Session {
         Ok(())
     }
 
-    /// Rewrap only this session's data key (v2 only). A panic session is the decoy's session and rotates the decoy
-    /// PIN exactly as a decoy session does (SPEC §5, R7).
+    /// Changes the PIN that opens this session's profile (v2 only). A panic session is the decoy's session and changes
+    /// the decoy PIN exactly as a decoy session does (SPEC §5, R7).
     ///
-    /// Because a PIN that opens another slot is refused with [`Error::PinInUse`], this call would be an oracle for
-    /// other profiles' PINs, so it is metered like an unlock: it takes at least `min_unlock_duration`, it counts as a
-    /// failed attempt in the header (durably, before the PIN is compared), a collision keeps the count and applies
-    /// the auto-wipe threshold like a failed unlock, and a success restores the earlier count. An empty new PIN is
-    /// rejected before any storage access.
+    /// A PIN that already opens a slot, this session's own included, is refused with [`Error::PinInUse`], so this
+    /// call tells whether a PIN is in use. To bound that, the vault allows [`MAX_SESSION_ROTATIONS`] calls between
+    /// two unlocks of the primary profile, counted together for every session; after that the call returns
+    /// [`Error::PinChangeLimit`], the same for every kind of session, and writes nothing. A call is counted durably
+    /// before the PIN is compared and is never given back. This call neither changes the failed-attempt counter nor
+    /// wipes anything. It takes at least `min_unlock_duration`. An empty new PIN is rejected before any storage access.
+    ///
+    /// On the primary profile the data key is replaced too, so an older envelope cannot open data written from now
+    /// on. A decoy or panic session only rewraps its data key, because the primary's directory and panic slots hold
+    /// that key: the old PIN together with an old copy of the file still opens a newer file's decoy, until the PIN is
+    /// changed through [`Admin::change_pin`].
+    ///
+    /// Limit of the deniability: an observer who knows this design, holds a decoy PIN and uses up the changes can see
+    /// that locking and unlocking with that PIN does not restore them, which suggests it is not the primary PIN.
     pub fn change_pin(&mut self, new_pin: &[u8]) -> Result<()> {
         if new_pin.is_empty() {
             return Err(Error::InvalidArgument("PIN must not be empty"));
@@ -499,8 +511,9 @@ impl Session {
         r
     }
 
-    /// Argon2id for the new PIN runs outside the storage lock; the file is then reloaded and every check repeated
-    /// under the lock, so a concurrent change is never overwritten. `counted` is `false` only for the admin path.
+    /// Argon2id for the new PIN runs outside the storage lock, whether or not the limit is reached; the file is then
+    /// reloaded and every check repeated under the lock, so a concurrent change is never overwritten. `counted` is
+    /// `false` only for the admin path, which is neither counted nor limited.
     fn rotate_pin(&mut self, new_pin: &[u8], counted: bool) -> Result<()> {
         if new_pin.is_empty() {
             return Err(Error::InvalidArgument("PIN must not be empty"));
@@ -527,28 +540,33 @@ impl Session {
             return Err(Error::Corrupt);
         }
         let i = self.index as usize;
-        file.read_slot(i, &self.key)?;
-        let before = file.header.failed_attempts;
+        let content = file.read_slot(i, &self.key)?;
         if counted {
-            // Count the attempt durably before comparing, as `Shared::attempt` does.
-            file.header.failed_attempts = before.saturating_add(1);
+            if file.session_rotations >= MAX_SESSION_ROTATIONS {
+                return Err(Error::PinChangeLimit);
+            }
+            // Count the change durably before comparing.
+            file.session_rotations += 1;
             self.shared.store(&file)?;
         }
         if file.any_opens(&pin) {
             if counted {
-                let h = &file.header;
-                if h.max_attempts > 0 && h.failed_attempts >= h.max_attempts {
-                    for s in 0..SLOT_COUNT {
-                        file.randomize_slot(s);
-                    }
-                }
+                // The same number of writes as a successful change.
                 self.shared.store(&file)?;
             }
             return Err(Error::PinInUse);
         }
-        file.header.failed_attempts = before;
-        file.bind_pin(i, &pin, &self.key);
+        let key = if content.kind() == SlotKind::Primary {
+            // Nothing else holds the primary's data key: replace it, so that an old envelope opens nothing newer.
+            let key = file.provision(i, pin);
+            file.write_slot(i, &key, &content)?;
+            key
+        } else {
+            file.bind_pin(i, &pin, &self.key);
+            self.key.clone()
+        };
         self.shared.store(&file)?;
+        self.key = key;
         self.binding = file.binding(i);
         Ok(())
     }
@@ -797,6 +815,14 @@ impl Admin {
         })
     }
 
+    /// Replaces a PIN; `PinInUse` if the new one already opens a slot. Not counted against the session limit
+    /// ([`Session::change_pin`]).
+    ///
+    /// On v2 the profile also gets a new data key, so that an old copy of the file and the old PIN do not open what is
+    /// written to that profile's own slot from now on; sessions of that profile then fail with [`Error::InvalidPin`],
+    /// except this one. While a damaged panic PIN is present, a decoy PIN change keeps the old data key instead,
+    /// because that panic PIN may hold it. Other keys an old copy holds are not replaced: the decoys' keys (in the
+    /// primary's directory and in panic slots) and the profile's `storage_key` ([`Session::blob_key`]).
     pub fn change_pin(&mut self, target: PinTarget, new_pin: &[u8]) -> Result<()> {
         if matches!(target, PinTarget::Primary) && self.session.binding.is_some() {
             // The real PIN already proved who is asking, so this path does not count an attempt or pad.
@@ -808,12 +834,15 @@ impl Admin {
                 let shared = self.session.shared.clone();
                 let _g = shared.guard()?;
                 let mut file = shared.load()?;
-                ensure_pin_free(&file, &key)?;
+                // The handle must still open its own slot before the new PIN is compared with the others: otherwise a
+                // stale handle could tell PINs in use from unused ones.
+                self.session.check_binding(&file)?;
                 let i = self.session.index as usize;
                 let content = file.read_slot(i, &self.session.key)?;
                 if content.kind() != SlotKind::Primary {
                     return Err(Error::Corrupt);
                 }
+                ensure_pin_free(&file, &key)?;
                 file.write_slot(i, &key, &content)?;
                 shared.store(&file)?;
                 self.session.key = key;
@@ -822,30 +851,39 @@ impl Admin {
             PinTarget::Profile(id) => self.mutate(|file, dir, _| {
                 ensure_pin_free(file, &key)?;
                 let pos = dir.iter().position(|e| e.index == id.0).ok_or(Error::UnknownProfile)?;
-                let old_key = dir[pos].key.clone();
-                let content = file.read_slot(id.0 as usize, &old_key)?;
-                if file.wraps.is_some() {
-                    file.bind_pin(id.0 as usize, &key, &old_key);
-                    return Ok(());
-                }
+                let i = id.0 as usize;
+                let content = file.read_slot(i, &dir[pos].key)?;
+                // Panic PINs carry the decoy's key, so those that open this decoy are re-pointed.
+                let mut repoint = Vec::new();
                 if content.kind() == SlotKind::Decoy {
-                    // Panic PINs carry the decoy's key; re-point them. A damaged panic slot cannot be re-pointed, and
-                    // whether it opens this decoy is unknown: changing the PIN anyway could leave a panic PIN that
-                    // wipes and then fails instead of opening the decoy. Refuse until it is removed; `mutate` writes
-                    // nothing when this returns an error.
                     for e in dir.iter().filter(|e| e.kind == SlotKind::Panic) {
-                        let i = e.index as usize;
-                        let Ok(SlotContent::Panic { decoy_index, wipe, .. }) = file.read_slot(i, &e.key) else {
-                            return Err(Error::InUse);
-                        };
-                        if decoy_index == id.0 {
-                            let c = SlotContent::Panic { decoy_index, decoy_key: key.clone(), wipe };
-                            file.write_slot(i, &e.key, &c)?;
+                        match file.read_slot(e.index as usize, &e.key) {
+                            Ok(SlotContent::Panic { decoy_index, wipe, .. }) => {
+                                if decoy_index == id.0 {
+                                    repoint.push((e.index as usize, e.key.clone(), wipe));
+                                }
+                            }
+                            // A damaged panic slot cannot be re-pointed, and whether it opens this decoy is unknown.
+                            // v2 then keeps the data key and only rewraps it.
+                            _ if file.wraps.is_some() => {
+                                file.bind_pin(i, &key, &dir[pos].key);
+                                return Ok(());
+                            }
+                            // v1's key is the PIN's: changing it could leave a panic PIN that wipes and then fails
+                            // instead of opening the decoy. Refuse until it is removed; `mutate` writes nothing
+                            // when this returns an error.
+                            _ => return Err(Error::InUse),
                         }
                     }
                 }
-                file.write_slot(id.0 as usize, &key, &content)?;
-                dir[pos].key = key;
+                // v2: a fresh random data key under the new PIN's envelope. v1: the PIN key itself.
+                let data = file.provision(i, key);
+                for (p, panic_key, wipe) in repoint {
+                    let c = SlotContent::Panic { decoy_index: id.0, decoy_key: data.clone(), wipe };
+                    file.write_slot(p, &panic_key, &c)?;
+                }
+                file.write_slot(i, &data, &content)?;
+                dir[pos].key = data;
                 Ok(())
             }),
         }
@@ -952,6 +990,7 @@ pub(crate) fn slot_key_for(device_secret: Option<[u8; 32]>, kdf: KdfParams, salt
     );
     let file = VaultFile {
         wraps: None,
+        session_rotations: 0,
         header: crate::format::Header { kdf, max_attempts: 0, failed_attempts: 0, salt: *salt },
         slots: Vec::new(),
     };
@@ -974,6 +1013,7 @@ pub(crate) fn seal_file_for(
     );
     let mut file = VaultFile {
         wraps: None,
+        session_rotations: 0,
         header: crate::format::Header { kdf, max_attempts, failed_attempts, salt },
         slots: vec![vec![0u8; crate::format::SLOT_LEN]; SLOT_COUNT],
     };
@@ -998,7 +1038,10 @@ pub(crate) fn tamper_slot_for(file: &[u8], device_secret: Option<[u8; 32]>, pin:
     );
     let mut f = vault.shared.load().expect("a valid vault file");
     let key = vault.shared.slot_key(pin, &f).expect("valid PIN and KDF parameters");
-    let index = (0..SLOT_COUNT).find(|&i| f.try_open(i, &key).is_some()).expect("the PIN opens a slot");
+    // On v2 the PIN key opens the envelope; on v1 `resolve` returns the PIN key itself.
+    let (index, key) = (0..SLOT_COUNT)
+        .find_map(|i| f.resolve(i, &key).filter(|k| f.try_open(i, k).is_some()).map(|k| (i, k)))
+        .expect("the PIN opens a slot");
     let mut pt = Zeroizing::new(vec![0u8; crate::format::SLOT_PLAINTEXT_LEN]);
     pt[..prefix.len()].copy_from_slice(prefix);
     f.write_plaintext(index, &key, &pt);
@@ -1033,6 +1076,7 @@ mod tests {
         for kdf in heavy {
             let mut file = VaultFile {
                 wraps: None,
+                session_rotations: 0,
                 header: crate::format::Header { kdf, max_attempts: 0, failed_attempts: 0, salt: [7; 32] },
                 slots: vec![vec![0u8; crate::format::SLOT_LEN]; SLOT_COUNT],
             };

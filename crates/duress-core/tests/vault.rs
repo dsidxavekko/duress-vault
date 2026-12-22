@@ -962,42 +962,6 @@ fn timed_opts(min: Duration) -> VaultOptions {
     VaultOptions { min_unlock_duration: min, ..opts() }
 }
 
-/// A collision is metered like a failed unlock: it counts, it can auto-wipe, and a success leaves the counter alone.
-#[test]
-fn v2_change_pin_collision_counts_an_attempt_and_auto_wipes() {
-    let st = Arc::new(MemoryStorage::new());
-    let v = Vault::new(st.clone(), opts());
-    let mut admin = v.create(CreateOptions { max_attempts: 3, ..fast() }, PRIMARY, p("real")).unwrap();
-    let d = admin.add_decoy(DECOY, p("decoy")).unwrap();
-    admin.add_panic(PANIC, d, &[]).unwrap();
-    admin.session_mut().upgrade_to_v2().unwrap();
-    let mut decoy = v.unlock(DECOY).unwrap();
-    // Each collision keeps its count; a success in between restores the counter instead of adding to it.
-    assert!(matches!(decoy.change_pin(PRIMARY), Err(Error::PinInUse)));
-    decoy.change_pin(b"2468").unwrap();
-    assert!(matches!(decoy.change_pin(PRIMARY), Err(Error::PinInUse)));
-    // The third counted attempt reaches max_attempts and wipes every slot, as a third wrong unlock would.
-    assert!(matches!(decoy.change_pin(PANIC), Err(Error::PinInUse)));
-    for pin in [PRIMARY, PANIC, b"2468"] {
-        assert!(matches!(v.unlock(pin), Err(Error::InvalidPin)), "everything is wiped");
-    }
-}
-
-#[test]
-fn v2_change_pin_success_does_not_change_the_counter() {
-    let v = Vault::new(MemoryStorage::new(), opts());
-    let mut admin = v.create(CreateOptions { max_attempts: 2, ..fast() }, PRIMARY, p("real")).unwrap();
-    admin.add_decoy(DECOY, p("decoy")).unwrap();
-    admin.session_mut().upgrade_to_v2().unwrap();
-    let mut decoy = v.unlock(DECOY).unwrap();
-    for pin in [&b"1111"[..], b"2222", b"3333", b"4444"] {
-        decoy.change_pin(pin).unwrap();
-    }
-    // Had a success kept its count, max_attempts = 2 would have wiped by now.
-    assert_eq!(secret(&v, b"4444").unwrap(), "decoy");
-    assert_eq!(secret(&v, PRIMARY).unwrap(), "real");
-}
-
 #[test]
 fn v2_change_pin_is_padded_to_the_minimum_unlock_time() {
     let st = Arc::new(MemoryStorage::new());

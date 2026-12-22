@@ -26,7 +26,7 @@ fn vectors_in(version: &str) -> Vec<(PathBuf, Value)> {
         })
         .collect();
     out.sort_by(|a, b| a.0.cmp(&b.0));
-    assert!(out.len() >= if version == "v1" { 4 } else { 5 }, "test vectors missing in {}", dir.display());
+    assert!(out.len() >= if version == "v1" { 4 } else { 6 }, "test vectors missing in {}", dir.display());
     out
 }
 
@@ -49,7 +49,7 @@ fn stored_files_unlock_as_recorded() {
 #[test]
 fn v2_stored_files_unlock_as_recorded() {
     check_unlocks("v2", V2_FILE_LEN, 2);
-    assert_eq!(V2_FILE_LEN, 16_925);
+    assert_eq!(V2_FILE_LEN, 16_929);
 }
 
 /// The envelope-miss dummy payload key is a pure function of the candidate slot key (SPEC, experimental v2).

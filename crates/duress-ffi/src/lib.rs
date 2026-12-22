@@ -37,8 +37,10 @@ pub enum DuressError {
     Corrupt,
     #[error("profile data exceeds {max} bytes")]
     ProfileTooLarge { max: u64 },
-    #[error("PIN is already used by another profile")]
+    #[error("PIN is already in use")]
     PinInUse,
+    #[error("too many PIN changes")]
+    PinChangeLimit,
     #[error("no free slot left in the vault")]
     NoFreeSlot,
     #[error("unknown profile")]
@@ -65,6 +67,7 @@ impl From<core::Error> for DuressError {
             E::Corrupt => Self::Corrupt,
             E::ProfileTooLarge { max } => Self::ProfileTooLarge { max: max as u64 },
             E::PinInUse => Self::PinInUse,
+            E::PinChangeLimit => Self::PinChangeLimit,
             E::NoFreeSlot => Self::NoFreeSlot,
             E::UnknownProfile => Self::UnknownProfile,
             E::InUse => Self::InUse,
@@ -306,6 +309,10 @@ impl Session {
         open(&self.inner, |s| Ok(s.upgrade_to_v2()?))
     }
 
+    /// Changes the PIN that opens this session's profile (v2 only). At most `max_session_rotations()` calls, counted
+    /// across all sessions of the vault, are accepted between two primary unlocks; later ones fail with
+    /// `PinChangeLimit`. A PIN already in use, this session's own included, fails with `PinInUse` and still counts.
+    /// The call never counts toward auto-wipe.
     pub fn change_pin(&self, new_pin: Vec<u8>) -> Result<()> {
         let pin = zeroize::Zeroizing::new(new_pin);
         open(&self.inner, |s| Ok(s.change_pin(&pin)?))
@@ -493,6 +500,12 @@ pub fn heap_wiping_enabled() -> bool {
 #[uniffi::export]
 pub fn vault_v2_file_len() -> u64 {
     core::V2_FILE_LEN as u64
+}
+
+/// How many `Session.change_pin` calls a v2 vault accepts between two primary unlocks.
+#[uniffi::export]
+pub fn max_session_rotations() -> u32 {
+    core::MAX_SESSION_ROTATIONS
 }
 
 /// Default v1 file size before explicit upgrade.

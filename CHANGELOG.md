@@ -54,16 +54,40 @@ primary session; ordinary unlocks never change the format ([SPEC §10.3](docs/SP
   Swift) is an error. A secret taken from a helper declared in the same file with a nullable return type, or from
   `?.`, `as?` or `try?`, with no null check, is a warning.
 
+### Fixed
+
+- `Admin.changePrimaryPin` on a handle that is out of date (the main PIN was changed through another handle) no longer
+  compares the new PIN with the other PINs first. It fails the same way whether or not that PIN is in use.
+- The Argon2id working memory, which holds state derived from the PIN, is now wiped by the core itself. Before, it was
+  wiped only by the zeroing allocator of the bindings, so Rust users of `duress-core` and builds made with
+  `--no-default-features` left it in freed memory.
+- `duress-check` no longer passes over what it cannot check: a source file over 2 MiB, broken layout or backup-rule
+  XML, a dangling symlink, an unreadable or non-text file, an unreadable directory and a symlinked directory that leads
+  outside the scanned root are reported under the new `not-scanned` warning, so `--strict` fails. A dangling symlink
+  no longer stops the scan with a traceback.
+
 ### Experimental
 
 - Added explicit one-way migration from v1 to v2 and PIN changes through a primary or decoy session.
-  Creation still writes v1. Before testing migration, update every reader and allow 16,925 bytes in
+  Creation still writes v1. Before testing migration, update every reader and allow 16,929 bytes in
   custom storage. Released packages through alpha.10 cannot reopen v2. See the [API notes](docs/API.md#experimental-v2).
-- v2: a panic session is now the session of the decoy it opens. It rotates the decoy PIN, returns the decoy's
-  result from `upgrade_to_v2` and checks its envelope on saves, so no call tells the two apart (except PINs of slots the panic wiped, which only someone who knows them can test). A session's `change_pin` is now metered like an unlock (padding, a counted attempt that collisions keep and successes restore, auto-wipe at `max_attempts`), because `PinInUse` was an unlimited PIN oracle. `upgrade_to_v2` of a vault with decoys requires a device secret. `change_pin` rejects
-  an empty PIN before touching storage and runs Argon2id outside the storage lock; `upgrade_to_v2` refreshes the
-  migrating session's profile. `open_admin` rejects an empty PIN like `unlock`. `FileStorage` refuses a path without
-  a file name and a non-regular file at the vault path (a FIFO no longer blocks the read).
+- v2: a panic session is now the session of the decoy it opens. It rotates the decoy PIN, returns the decoy's result
+  from `upgrade_to_v2` and checks its envelope on saves, so no call tells the two apart (except PINs of slots the
+  panic wiped, which only someone who knows them can test). `upgrade_to_v2` of a vault with decoys requires a device
+  secret. `change_pin` rejects an empty PIN before touching storage and runs Argon2id outside the storage lock;
+  `upgrade_to_v2` refreshes the migrating session's profile. `open_admin` rejects an empty PIN like `unlock`.
+  `FileStorage` refuses a path without a file name and a non-regular file at the vault path (a FIFO no longer blocks
+  the read).
+- v2: a session's `change_pin` is limited to 5 attempts between two primary unlocks, shared by all sessions, because
+  its `PinInUse` answer shows whether a guessed PIN is in use. Each attempt is stored before the PIN is compared and is
+  not given back; after the fifth the call returns the new error `PinChangeLimit`. Only a successful primary `unlock`
+  or `open_admin` resets the count. The call no longer counts a failed attempt and never wipes the vault, so retyping
+  your own PIN cannot destroy it. `Admin` PIN changes are not limited. Apps can read the limit with
+  `maxSessionRotations()`.
+- v2: a primary PIN change, and an admin change of a decoy or panic PIN, now replaces the slot's data key. A decoy or
+  panic session's change keeps it, as does an admin change while a damaged panic slot exists.
+- v2: the file now holds the count of session changes and is 16,929 bytes. Files written by earlier builds of this
+  preview (16,925 bytes) no longer open (`Corrupt`); create a new test vault.
 
 ### Project
 

@@ -147,6 +147,51 @@ void main() {
     expect(secretOf('0000'), 'decoy'); // the panic PIN still opens the decoy
   });
 
+  test('session PIN changes are limited until a primary unlock', () {
+    final st = MemStorage();
+    final v = Vault.withStorage(storage: st, config: noDelay);
+    v
+        .create(
+          config: CreateConfig(kdf: fast.kdf, maxAttempts: 3),
+          primaryPin: b('482915'),
+          profile: prof('real'),
+        )
+        .addDecoy(pin: b('1379'), profile: prof('decoy'));
+    v.unlock(pin: b('482915')).upgradeToV2();
+    final limit = maxSessionRotations();
+    expect(limit, 5);
+    final atLimit = throwsA(isA<PinChangeLimitDuressException>());
+
+    // The session's own PIN is "in use": it uses up the limit but never
+    // counts toward auto-wipe.
+    var decoySession = v.unlock(pin: b('1379'));
+    for (var i = 0; i < limit; i++) {
+      expect(
+        () => decoySession.changePin(newPin: b('1379')),
+        throwsA(isA<PinInUseDuressException>()),
+      );
+    }
+    final before = Uint8List.fromList(st.data!);
+    expect(() => decoySession.changePin(newPin: b('2000')), atLimit);
+    expect(st.data, before);
+    // A decoy unlock does not reset the limit.
+    expect(
+      () => v.unlock(pin: b('1379')).changePin(newPin: b('2000')),
+      atLimit,
+    );
+
+    // Nothing was wiped; the primary unlock resets the limit.
+    expect(s(v.unlock(pin: b('482915')).profile().secret), 'real');
+    decoySession = v.unlock(pin: b('1379'));
+    for (var i = 0; i < limit; i++) {
+      decoySession.changePin(newPin: b('200$i'));
+    }
+    expect(() => decoySession.changePin(newPin: b('3000')), atLimit);
+    v.unlock(pin: b('482915'));
+    decoySession.changePin(newPin: b('3000'));
+    expect(s(v.unlock(pin: b('3000')).profile().secret), 'decoy');
+  });
+
   test('device secret binds the file; bad input is rejected', () {
     final dir = Directory.systemTemp.createTempSync('duress');
     addTearDown(() => dir.deleteSync(recursive: true));

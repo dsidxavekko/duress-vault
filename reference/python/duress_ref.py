@@ -19,9 +19,10 @@ SLOT_LEN = NONCE_LEN + SLOT_PLAINTEXT_LEN + TAG_LEN
 HEADER_LEN = 52
 INNER_LEN = HEADER_LEN + SLOT_COUNT * SLOT_LEN
 FILE_LEN = 1 + NONCE_LEN + INNER_LEN + TAG_LEN
-# Experimental v2: one PIN envelope per slot (nonce + encrypted 32-byte data key + tag), inside the outer seal.
+# Experimental v2: one PIN envelope per slot (nonce + encrypted 32-byte data key + tag), then session_rotations
+# (u32 LE: PIN changes made from a session since the last successful primary attempt), all inside the outer seal.
 WRAP_LEN = NONCE_LEN + 32 + TAG_LEN
-V2_FILE_LEN = FILE_LEN + SLOT_COUNT * WRAP_LEN
+V2_FILE_LEN = FILE_LEN + SLOT_COUNT * WRAP_LEN + 4
 
 PRIMARY, DECOY, PANIC = 1, 2, 3
 MAX_PROFILE_DATA_LEN = SLOT_PLAINTEXT_LEN - 5 - 40 - (1 + (SLOT_COUNT - 1) * 34)
@@ -129,12 +130,14 @@ class Vault:
         if not (1 <= t <= 8 and 1 <= p <= 4 and 8 * p <= m <= 262144):
             raise Corrupt("kdf params")
         slots = [inner[HEADER_LEN + i * SLOT_LEN:HEADER_LEN + (i + 1) * SLOT_LEN] for i in range(SLOT_COUNT)]
-        wraps = None
+        wraps, rotations = None, None
         if version == VERSION_V2:
             tail = inner[INNER_LEN:]
             wraps = [tail[i * WRAP_LEN:(i + 1) * WRAP_LEN] for i in range(SLOT_COUNT)]
+            # Every u32 is valid here; the limit on PIN changes is a rule for writers, not for the parser.
+            rotations = struct.unpack("<I", tail[SLOT_COUNT * WRAP_LEN:])[0]
         return {"m": m, "t": t, "p": p, "max": max_attempts, "failed": failed, "salt": salt, "slots": slots,
-                "wraps": wraps}
+                "wraps": wraps, "rotations": rotations}
 
     def _store(self, st):
         inner = struct.pack("<5I", st["m"], st["t"], st["p"], st["max"], st["failed"]) + st["salt"]
@@ -143,7 +146,7 @@ class Vault:
         version = VERSION
         if st["wraps"] is not None:
             version = VERSION_V2
-            inner += b"".join(st["wraps"])
+            inner += b"".join(st["wraps"]) + struct.pack("<I", st["rotations"])
         self.file = bytes([version]) + xchacha_seal(self.outer_key, os.urandom(NONCE_LEN), bytes([version]), inner)
 
     @staticmethod
@@ -216,6 +219,8 @@ class Vault:
             raise
         if kind == PRIMARY:
             st["failed"] = 0
+            if st["wraps"] is not None:
+                st["rotations"] = 0  # only a successful primary attempt resets the count; all else keeps it
             st["slots"][i] = xchacha_seal(key, os.urandom(NONCE_LEN), self._aad(st, i), pt)
             profile = fields["profile"]
         elif kind == DECOY:

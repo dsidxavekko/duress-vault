@@ -4,6 +4,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use chacha20poly1305::aead::{Aead, Payload};
+use chacha20poly1305::{KeyInit, XChaCha20Poly1305, XNonce};
 use duress_core::*;
 use serde_json::{json, Value};
 
@@ -208,8 +210,8 @@ pub fn scenarios_v2() -> Vec<Scenario> {
         },
         Scenario {
             name: "04-admin-rotated-pins",
-            description: "Migrated to v2, then the admin view changes the primary PIN and a decoy PIN. The panic \
-                          PIN keeps opening the decoy.",
+            description: "Migrated to v2, then the admin view changes the primary PIN and a decoy PIN, each with a \
+                          new data key. The panic PIN keeps opening the decoy.",
             seed: [10; 32],
             device_secret: None,
             kdf: KDF,
@@ -239,7 +241,40 @@ pub fn scenarios_v2() -> Vec<Scenario> {
             ],
             unlocks: vec!["1", "2", "1379", "3", "482915", "1379"],
         },
+        Scenario {
+            name: "06-rotation-limit",
+            description: "Migrated to v2, then the decoy changes its own PIN five times, the limit between two \
+                          unlocks of the real profile. A wrong PIN and a decoy unlock leave the count; the real PIN \
+                          resets it.",
+            seed: [12; 32],
+            device_secret: Some([0x1c; 32]),
+            kdf: KDF,
+            max_attempts: 0,
+            setup: vec![
+                Op::Create { pin: "482915", secret: b"real", settings: b"" },
+                Op::AddDecoy { pin: "1379", secret: b"decoy", settings: b"" },
+                Op::UpgradeV2,
+                Op::ChangePin { pin: "1379", new_pin: "2001" },
+                Op::ChangePin { pin: "2001", new_pin: "2002" },
+                Op::ChangePin { pin: "2002", new_pin: "2003" },
+                Op::ChangePin { pin: "2003", new_pin: "2004" },
+                Op::ChangePin { pin: "2004", new_pin: "2005" },
+            ],
+            unlocks: vec!["9999", "1379", "2005", "482915", "2005"],
+        },
     ]
+}
+
+/// The rotation count of a v2 file: the last four bytes of the inner file, under the outer seal (SPEC, format v2).
+fn session_rotations(file: &[u8], device_secret: Option<[u8; 32]>) -> u32 {
+    let mut key = [0u8; 32];
+    hkdf::Hkdf::<sha2::Sha256>::new(Some(b"duress/v1/outer"), &device_secret.unwrap_or_default())
+        .expand(b"outer-key", &mut key)
+        .unwrap();
+    let inner = XChaCha20Poly1305::new((&key).into())
+        .decrypt(XNonce::from_slice(&file[1..25]), Payload { msg: &file[25..], aad: &file[..1] })
+        .unwrap();
+    u32::from_le_bytes(inner[inner.len() - 4..].try_into().unwrap())
 }
 
 /// A valid `Decoy` plaintext (storage key 0x11…, secret "decoy", no settings) followed by one padding byte 0x01.
@@ -320,7 +355,18 @@ pub fn run(s: &Scenario) -> Value {
         }
         drop(admin);
         let file = st.snapshot().unwrap();
-        let unlocks: Vec<Value> = s.unlocks.iter().map(|pin| unlock_json(&v, pin)).collect();
+        let mut counts = Vec::new();
+        let unlocks: Vec<Value> = s
+            .unlocks
+            .iter()
+            .map(|pin| {
+                let result = unlock_json(&v, pin);
+                if file[0] == 2 {
+                    counts.push(session_rotations(&st.snapshot().unwrap(), s.device_secret));
+                }
+                result
+            })
+            .collect();
         let mut out = json!({
             "name": s.name,
             "description": s.description,
@@ -334,6 +380,9 @@ pub fn run(s: &Scenario) -> Value {
             "unlocks": unlocks,
         });
         if file[0] == 2 {
+            // The count stored in `file`, and the count stored after each entry of `unlocks`.
+            out["session_rotations"] = json!(session_rotations(&file, s.device_secret));
+            out["session_rotations_after_unlocks"] = json!(counts);
             // Known answer for the envelope-miss dummy payload key (SPEC, experimental v2): HKDF-SHA-256 from
             // the candidate slot key, no salt, fixed info, 32 bytes.
             let slot_key = [s.seed[0]; 32];

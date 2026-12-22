@@ -101,9 +101,11 @@ every attempt. Low values are for tests only.
 
 The PIN is not stored in any reversible form; the only "verifier" is that a slot decrypts under `SK` (R3). Management
 calls that take a new PIN (§5, `open_admin`) refuse one that already opens any slot, so whoever holds the real PIN
-can test whether a given PIN is in use. This needs the real PIN and reveals nothing to anyone else. (In v2 a
-decoy or panic session can also rotate its own PIN, which refuses a PIN that opens another slot. That call is
-metered like an unlock, see the v2 section, so it is not a free oracle.)
+can test whether a given PIN is in use. This needs the real PIN and reveals nothing to anyone else. In v2 every
+session, a decoy's or a panic PIN's included, can also change its own PIN, which refuses a PIN that is in use.
+Someone who knows only a decoy PIN can therefore learn whether a PIN they guess is in use. That call is limited to
+5 attempts between two primary unlocks (see the [v2 preview](#experimental-v2-profile-pin-rotation)): a bounded
+oracle, not a closed one.
 
 ## 5. Unlocking
 
@@ -123,7 +125,7 @@ opened from several processes must serialise across them itself.
 5. None matched → if `max_attempts > 0` and `failed_attempts ≥ max_attempts`, overwrite every slot with random
    bytes. Write the file (step 7) and return `InvalidPin`.
 6. Slot `i` matched:
-   - `Primary` → `failed_attempts = 0`.
+   - `Primary` → `failed_attempts = 0` (on v2 also `session_rotations = 0`, see the [v2 preview](#experimental-v2-profile-pin-rotation)).
    - `Decoy` → `failed_attempts` returns to its value before step 2 (only its own attempt is returned, R4; a
      saturated counter stays saturated).
    - `Panic` → `failed_attempts` returns to its value before step 2, as for `Decoy`; overwrite every slot in `wipe` except the panic slot `i` itself and
@@ -236,6 +238,9 @@ the same number of files for every profile and a random write order (R12).
   vault" holds only **with `D`**, where the file cannot be re-sealed without it. Wallets should supply `D`
   (`docs/INTEGRATION.md` §1); the library refuses to add a decoy or panic PIN without `D` unless the application
   explicitly allows it (`allow_without_device_secret`).
+- **v2 session PIN changes are a bounded oracle.** A refused PIN shows that another slot uses it, so a decoy PIN
+  holder gets at most 5 guesses between two primary unlocks, and using them up can suggest that their PIN is not the
+  primary ([v2 preview](#experimental-v2-profile-pin-rotation)).
 - PIN length is not hidden by the library — the UI must require manual confirmation (R14).
 - `SLOT_COUNT = 4` limits a vault to 1 real profile + up to 3 decoys/panic PINs.
 
@@ -373,39 +378,84 @@ migration the migrating session holds the profile read during the migration; oth
 earlier copy and should be closed and reopened.
 
 The outer version and its associated data are 0x02. Keep the v1 header, KDF and outer key derivations,
-slot offsets and plaintext layouts. Replace the slot AAD label with `duress/v2/slot`. Append four
-72-byte envelopes in slot order inside the outer seal (16,925 bytes total on disk). Each uses the
-existing XChaCha20-Poly1305 encoding (24-byte nonce, 32-byte encrypted random data key, 16-byte tag),
+slot offsets and plaintext layouts. Replace the slot AAD label with `duress/v2/slot`. Inside the outer seal the
+v2 layout is
+
+```
+inner = v1 inner || envelope[0] || envelope[1] || envelope[2] || envelope[3] || session_rotations(u32, little-endian)
+```
+
+with four 72-byte envelopes in slot order, so a v2 file is 16,929 bytes on disk (v1 is unchanged). Each envelope uses
+the existing XChaCha20-Poly1305 encoding (24-byte nonce, 32-byte encrypted random data key, 16-byte tag),
 the v1 PIN-derived slot key and the v2 slot AAD followed by ASCII `/pin-wrap`. Every occupied slot
 uses an independent random data key for its payload. Empty envelopes are random. Wiping randomizes
-both regions. The directory and panic references now contain data keys.
+the slot and its envelope. The directory and panic references now contain data keys.
+`session_rotations` counts PIN change attempts made from sessions (below). `MAX_SESSION_ROTATIONS` is 5: any u32
+value parses, and a value of 5 or more means that the limit is reached. A file of 16,925 bytes, written by an earlier
+build of this preview, is `Corrupt`; there is no compatibility code for it.
 
-Migration validates and decodes referenced slots, replaces all keys and panic references, and stores
-once under the storage lock. Profile storage keys, settings, IDs, counters and KDF parameters survive.
-Unlock scans all envelopes and payloads, using a dummy payload key for envelope misses.
+Migration validates and decodes referenced slots, replaces all keys and panic references, sets `session_rotations`
+to 0 and stores once under the storage lock. Profile storage keys, settings, IDs, counters and KDF parameters
+survive. Unlock scans all envelopes and payloads, using a dummy payload key for envelope misses.
 Derive it with HKDF-SHA-256 from the candidate slot key, no salt, ASCII info
 `duress/v2/missed-envelope`, output length 32 bytes. A matching
-envelope with an invalid payload is corruption. Session PIN rotation checks the current envelope,
-rejects occupied PINs and replaces just that envelope under a fresh nonce and the new PIN-derived key.
+envelope with an invalid payload is corruption.
+
+**Session PIN change** (`change_pin` on a session):
+
+1. An empty new PIN is an argument error before any storage access. On a v1 file the call is an argument error
+   ("upgrade required"). A stale handle gets `InvalidPin`.
+2. Argon2id for the new PIN runs outside the storage lock, also when the limit is reached. The call then reloads the
+   file under the lock and repeats every check.
+3. If `session_rotations >= 5`, the result is `PinChangeLimit` and nothing is written. Primary, decoy and panic
+   sessions get the same result.
+4. Otherwise `session_rotations` is increased by one and **stored durably before the new PIN is compared** with the
+   slots. A PIN that opens any slot, the session's own included, gets `PinInUse`, after a second store. On success a
+   second store writes the new envelope. The increment is never given back.
+5. The call never touches `failed_attempts` and never wipes anything. It takes at least `min_unlock_duration`.
+6. Only a successful **primary** attempt (`unlock` or `open_admin`) resets `session_rotations` to 0, in its final
+   write. A decoy or panic PIN, a wrong PIN and an auto-wipe leave the value as it is. PIN changes through the admin
+   view already require the primary PIN and are neither counted nor limited.
+
 A panic session is the session of the decoy it opens (R7): it carries the decoy's envelope as stored after the
 wipe, so a PIN change rotates the decoy PIN (the panic PIN keeps opening the decoy, the wiped primary stays
 wiped), `upgrade_to_v2` on a v2 file returns the same result as for the decoy, and saves check the envelope like a
 decoy's do, except for PINs of slots the panic wiped, which only someone who already knows them can test.
-Refusing only the panic session would show an observer which PIN was entered. Because a refused PIN
-(`PinInUse`) tells the caller that another slot uses it, a session's rotation is metered like an unlock: it takes at
-least `min_unlock_duration`; it durably adds one to `failed_attempts` before comparing; a collision keeps the
-count and, at `max_attempts`, randomizes every slot as a failed unlock does (the call still returns `PinInUse`);
-a success restores the earlier counter, never lowering it. The admin path (`Admin::change_pin(Primary)`) already
-required the primary PIN and is not counted or padded. Rotation computes
-Argon2id for the new PIN outside the storage lock, then reloads the file and repeats every check under the lock;
-an empty new PIN is rejected before any storage access. Close old handles after changes. On I/O errors reopen and verify
-which state persisted. PIN changes cannot revoke copies of previously unlocked data or prevent rollback
+Refusing only the panic session would show an observer which PIN was entered.
+
+**What the limit does not hide.** An observer who knows this design, holds the decoy PIN and uses up the 5 changes
+can see that locking the app and unlocking with that PIN again does not restore them, which suggests that it is not
+the primary PIN. That is the price of closing an unlimited oracle. At most 5 guesses are possible between two primary
+unlocks. After a panic there is no primary left to reset the count: once the 5 changes are used, the decoy PIN can no
+longer change, and it keeps unlocking. Someone who can write the file (§9) can also restore an older copy, and without a device secret can set the
+counter directly.
+
+**Data keys on a PIN change.**
+
+- A primary PIN change, from a session or the admin view, draws a new data key, re-encrypts the slot, rebuilds the
+  envelope and updates the session's key.
+- An admin change of a decoy or panic PIN draws a new data key and updates the directory. For a decoy, the panic
+  slots that open it are re-pointed in the same write. If a damaged panic slot exists, which cannot be re-pointed, the
+  old data key is only re-wrapped under the new PIN, so the change still works.
+- A decoy or panic **session** change only re-wraps the existing data key, because the directory and the panic slots
+  hold it and the session cannot update them. **Limit:** someone who learned that data key earlier (the old PIN, the
+  device secret and a copy of the file) can still decrypt later versions of the decoy's slot. An admin change of the
+  decoy's PIN replaces the key, unless a damaged panic slot exists.
+- **What a new data key does not cover.** It protects later versions of that profile's own slot only. With the device
+  secret, an old copy of the file and an old PIN: the old primary PIN still gives the decoys' data keys (from the old
+  directory), the old panic PIN gives the data key of the decoy it opens, and an old primary or decoy PIN gives the
+  profile's `storage_key`, which does not change, so SDK files encrypted under `blob_key` (§8) stay readable.
+
+Close old handles after changes. On I/O errors reopen and verify which state persisted; an attempt may already have
+been counted in `session_rotations`. PIN changes cannot revoke copies of previously unlocked data or prevent rollback
 of file snapshots. The version and migration event are observable. The v1 timing results and reference
 reader do not establish v2 properties.
 
-Test vectors for v2 are in `test-vectors/v2/` (the v1 JSON shape, with `format_version` 2 and a 16,925-byte
+Test vectors for v2 are in `test-vectors/v2/` (the v1 JSON shape, with `format_version` 2 and a 16,929-byte
 `file`). They cover vaults migrated from v1 with primary, decoy and panic PINs, unlocking by each PIN, PINs rotated
-from sessions and from the admin view, and auto-wipe, which also randomizes the envelopes. Each vector carries a
+from sessions and from the admin view, the session change limit, and auto-wipe, which also randomizes the envelopes.
+`session_rotations` is the count stored in `file`; `session_rotations_after_unlocks` lists the stored count after each
+entry of `unlocks`. Each vector carries a
 `missed_envelope` known answer for the dummy payload key derived as above. The independent Python reference
 (`reference/python`) reads and unlocks v1 and v2 files and checks every vector
 (`python3 -I reference/python/check_vectors.py`). Passing the vectors shows format interoperability only; it does

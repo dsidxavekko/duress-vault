@@ -44,6 +44,11 @@ activity, not `debug`/`profile`), their backup-rule XML and layouts, `pubspec.ya
 and Xcode projects for iOS. Build output, `Pods`, `node_modules`, generated UniFFI bindings (`duress_ffi.*`) and
 `*.g.dart` files are skipped.
 
+What is skipped on purpose (those directories and files, tests, `--exclude`) is silent. Anything else that cannot be
+checked is a `not-scanned` warning; silence it with `--exclude` or `--ignore not-scanned`. Source files may be UTF-8, or
+UTF-16/32 with a byte order mark. A symlinked directory inside the root is not followed: its target is scanned where it
+is.
+
 ## Choose the report format
 
 The output option controls presentation. `--strict`, `--all` and `--run-id` control the verdict.
@@ -165,6 +170,7 @@ identifiers (`package:duress`, `…DuressException`, the `duress/v1/device-secre
 | `file-name` | error | File, directory or database names that name a profile (`File(…)`, `getDatabasePath(…)`, `appendingPathComponent(…)`, `"decoy.db"`, …), also when a helper returns the name, a parameter carries it or a field holds it |
 | `per-profile-name` | error | File names, settings keys or Keystore/Keychain names built from a profile id (reveals how many profiles exist); use `session.blobName(…)` |
 | `keystore-alias` | error | Android Keystore aliases or Keychain service/account/label/tag that name a profile (Swift and Objective-C dictionary literals, `CFDictionarySetValue`, `setObject:forKey:`) |
+| `not-scanned` | warning | Something that should have been checked was not: a source file over 2 MiB, broken layout or backup-rule XML, a dangling symlink, an unreadable, non-regular or non-text file, an unreadable directory, or a symlinked directory that leads outside the scanned root. Reported once per path, so `--strict` fails |
 
 For `storage-key`, `file-name` and `keystore-alias` the name is judged by what lands on disk: string literals and
 the values of string constants defined in the scanned sources (`const val DIR = "decoy"`). A word that only an

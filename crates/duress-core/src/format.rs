@@ -16,7 +16,13 @@ pub const INNER_LEN: usize = HEADER_LEN + SLOT_COUNT * SLOT_LEN;
 pub const FILE_LEN: usize = 1 + NONCE_LEN + INNER_LEN + TAG_LEN;
 
 const WRAP_LEN: usize = NONCE_LEN + 32 + TAG_LEN;
-pub const V2_FILE_LEN: usize = FILE_LEN + SLOT_COUNT * WRAP_LEN;
+const ROTATIONS_LEN: usize = 4;
+/// What v2 appends to the v1 inner file: the PIN envelopes and the rotation count.
+const V2_TRAILER_LEN: usize = SLOT_COUNT * WRAP_LEN + ROTATIONS_LEN;
+pub const V2_FILE_LEN: usize = FILE_LEN + V2_TRAILER_LEN;
+/// PIN changes that [`crate::Session::change_pin`] allows between two unlocks of the primary profile. One count for
+/// the whole vault, the same for every kind of session (SPEC §5).
+pub const MAX_SESSION_ROTATIONS: u32 = 5;
 const KEY_LEN: usize = 32;
 const SLOT_HEADER_LEN: usize = 1 + 4;
 const DIR_ENTRY_LEN: usize = 1 + 1 + KEY_LEN;
@@ -75,13 +81,15 @@ pub struct Header {
 #[derive(Clone)]
 pub struct VaultFile {
     pub wraps: Option<Vec<Vec<u8>>>,
+    /// Session PIN changes since the last primary unlock. Stored in v2 only; `0` in v1.
+    pub session_rotations: u32,
     pub header: Header,
     pub slots: Vec<Vec<u8>>,
 }
 
 impl VaultFile {
     pub fn parse(inner: &[u8]) -> Result<Self> {
-        if ![INNER_LEN, INNER_LEN + WRAP_LEN * SLOT_COUNT].contains(&inner.len()) {
+        if ![INNER_LEN, INNER_LEN + V2_TRAILER_LEN].contains(&inner.len()) {
             return Err(Error::Corrupt);
         }
         let mut r = Reader::new(&inner[..HEADER_LEN]);
@@ -91,14 +99,18 @@ impl VaultFile {
         let salt = r.array32()?;
         kdf.validate().map_err(|_| Error::Corrupt)?;
         let slots = inner[HEADER_LEN..INNER_LEN].as_chunks::<SLOT_LEN>().0.iter().map(|s| s.to_vec()).collect();
-        let wraps = (inner.len() > INNER_LEN)
-            .then(|| inner[INNER_LEN..].as_chunks::<WRAP_LEN>().0.iter().map(|w| w.to_vec()).collect());
-        Ok(Self { wraps, header: Header { kdf, max_attempts, failed_attempts, salt }, slots })
+        let mut wraps = None;
+        let mut session_rotations = 0;
+        if inner.len() > INNER_LEN {
+            let (envelopes, count) = inner[INNER_LEN..].split_at(SLOT_COUNT * WRAP_LEN);
+            wraps = Some(envelopes.as_chunks::<WRAP_LEN>().0.iter().map(|w| w.to_vec()).collect());
+            session_rotations = Reader::new(count).u32()?;
+        }
+        Ok(Self { wraps, session_rotations, header: Header { kdf, max_attempts, failed_attempts, salt }, slots })
     }
 
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut out =
-            Vec::with_capacity(if self.wraps.is_some() { INNER_LEN + WRAP_LEN * SLOT_COUNT } else { INNER_LEN });
+        let mut out = Vec::with_capacity(if self.wraps.is_some() { INNER_LEN + V2_TRAILER_LEN } else { INNER_LEN });
         let h = &self.header;
         for v in [h.kdf.m_cost_kib, h.kdf.t_cost, h.kdf.p_cost, h.max_attempts, h.failed_attempts] {
             out.extend_from_slice(&v.to_le_bytes());
@@ -113,6 +125,7 @@ impl VaultFile {
             for wrap in wraps {
                 out.extend_from_slice(wrap);
             }
+            out.extend_from_slice(&self.session_rotations.to_le_bytes());
         }
         out
     }
@@ -143,6 +156,7 @@ impl VaultFile {
             crypto::random_bytes(w);
         }
         self.wraps = Some(wraps);
+        self.session_rotations = 0;
     }
 
     fn wrap_aad(&self, index: usize) -> Vec<u8> {
