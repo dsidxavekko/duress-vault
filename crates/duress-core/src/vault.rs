@@ -632,12 +632,14 @@ impl Admin {
                 let shared = self.session.shared.clone();
                 let _g = shared.guard()?;
                 let mut file = shared.load()?;
-                ensure_pin_free(&file, &key)?;
+                // The handle must still open its own slot before the new PIN is compared with the others: otherwise a
+                // stale handle could tell PINs in use from unused ones.
                 let i = self.session.index as usize;
                 let content = file.read_slot(i, &self.session.key)?;
                 if content.kind() != SlotKind::Primary {
                     return Err(Error::Corrupt);
                 }
+                ensure_pin_free(&file, &key)?;
                 file.write_slot(i, &key, &content)?;
                 shared.store(&file)?;
                 self.session.key = key;

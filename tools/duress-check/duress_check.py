@@ -23,12 +23,14 @@ from __future__ import annotations
 
 import argparse
 import bisect
+import codecs
 from collections import Counter
 import fnmatch
 import json
 import math
 import os
 import re
+import stat
 import sys
 import xml.etree.ElementTree as ET
 from dataclasses import asdict, dataclass
@@ -158,6 +160,13 @@ RULES = {
         "snapshot of the real profile.",
         "§3",
     ),
+    "not-scanned": (
+        "warning",
+        "Part of the app was not checked",
+        "Make the file or directory readable UTF-8 text or well-formed XML (split a source file over 2 MiB), or leave "
+        "it out on purpose with --exclude.",
+        "§7",
+    ),
 }
 
 # Library defaults (docs/API.md): below them a setting weakens R11 (timing) or makes PINs cheaper to guess.
@@ -189,6 +198,24 @@ SKIP_DIRS = {
 TEST_DIRS = {"test", "tests", "integration_test", "androidTest", "testDebug", "testRelease", "__tests__", "e2e"}
 SKIP_FILES = ["duress_ffi.*", "*.g.dart", "*.freezed.dart", "*.min.js", "GeneratedPluginRegistrant.*"]
 MAX_FILE = 2 * 1024 * 1024
+
+
+def decode_text(data: bytes) -> str | None:
+    """A file's text with universal newlines: UTF-8, or UTF-16/32 marked by a BOM. None when it is not text (NUL bytes
+    in bulk, as in UTF-16 without a BOM), which no rule would match."""
+    if data.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):
+        encoding = "utf-32"
+    elif data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        encoding = "utf-16"
+    elif data.count(0) > len(data) // 10:
+        return None
+    else:
+        encoding = "utf-8"
+    return data.decode(encoding, errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+
+
+# What ET.fromstring raises on a broken document: ValueError and LookupError are for unsupported or unknown encodings.
+XML_ERRORS = (ET.ParseError, ValueError, LookupError)
 
 
 @dataclass
@@ -297,6 +324,8 @@ CALL_SCAN_LIMIT = 20000
 # Data-flow work allowed per file (names followed for file names and log messages): one unit per name, and one more
 # per 1000 characters scanned to find where a name comes from. Keeps a file with thousands of calls linear.
 FLOW_FILE_WORK = 40000
+# How far from a lifecycle hook (in characters, each way) a cover or blur counts as built for it.
+COVER_NEAR = 1500
 
 
 class Source:
@@ -413,6 +442,63 @@ class Scanner:
         self.xcodeprojs: list[str] = []
         self.files_scanned = 0
         self._flow_cache: dict = {}
+        self._contents: dict[str, bytes | None] = {}
+        self._unchecked: set[str] = set()
+
+    # ---- reading: every file is read once, and whatever cannot be checked is reported once
+    def _not_scanned(self, path: str, message: str, line: int | None = None) -> None:
+        if path not in self._unchecked:
+            self._unchecked.add(path)
+            self.add("not-scanned", path, line, message)
+
+    def _read_bytes(self, path: str, limit: int | None = None) -> bytes | None:
+        if path in self._contents:
+            return self._contents[path]
+        data = None
+        try:
+            # Opening a FIFO blocks and reading a device may never end.
+            if not stat.S_ISREG(os.stat(path).st_mode):
+                self._not_scanned(path, "Not a regular file; it was not checked")
+            else:
+                with open(path, "rb") as fh:
+                    data = fh.read() if limit is None else fh.read(limit + 1)
+        except OSError as e:
+            why = "symlink without a target" if os.path.islink(path) and not os.path.exists(path) else e.strerror
+            self._not_scanned(path, f"Could not read the file ({why}); it was not checked")
+        if data is not None and limit is not None and len(data) > limit:
+            self._not_scanned(path, f"Larger than {limit // (1024 * 1024)} MiB; the file was not scanned")
+            data = None
+        self._contents[path] = data
+        return data
+
+    def _read_text(self, path: str, limit: int | None = None) -> str | None:
+        data = self._read_bytes(path, limit)
+        if data is None:
+            return None
+        text = decode_text(data)
+        if text is None:
+            self._not_scanned(path, "Not UTF-8 text (binary, or UTF-16 without a BOM); it was not checked")
+        return text
+
+    def _xml_root(self, path: str) -> ET.Element | None:
+        data = self._read_bytes(path)
+        if data is None:
+            return None
+        try:
+            return ET.fromstring(data)
+        except XML_ERRORS as e:
+            position = getattr(e, "position", None)
+            self._not_scanned(path, f"Could not parse the XML ({e}); it was not checked",
+                              position[0] if position else None)
+            return None
+
+    def _walk_error(self, e: OSError) -> None:
+        self._not_scanned(e.filename or self.root,
+                          f"Could not read the directory ({e.strerror}); its files were not checked")
+
+    def _count_files(self) -> None:
+        listed = self.manifests + self.layouts + self.pubspecs
+        self.files_scanned = len(self.sources) + sum(p not in self._unchecked for p in listed)
 
     # ---- discovery
     def rel(self, path: str) -> str:
@@ -424,7 +510,8 @@ class Scanner:
     def discover(self) -> None:
         if os.path.isfile(self.root):
             raise SystemExit(f"duress-check: {self.root} is a file; pass the app's root directory")
-        for dirpath, dirnames, filenames in os.walk(self.root):
+        real_root = os.path.normcase(os.path.join(os.path.realpath(self.root), ""))
+        for dirpath, dirnames, filenames in os.walk(self.root, onerror=self._walk_error):
             keep = []
             for d in sorted(dirnames):
                 rel = self.rel(os.path.join(dirpath, d))
@@ -439,6 +526,13 @@ class Scanner:
                     continue
                 if self._excluded(rel):
                     continue
+                # os.walk does not follow links. A target inside the root is scanned (or skipped) where it is.
+                full = os.path.join(dirpath, d)
+                if os.path.islink(full) and not os.path.normcase(os.path.join(os.path.realpath(full), "")).startswith(
+                        real_root):
+                    self._not_scanned(full, "Symlinked directory that leads outside the scanned root; its files were "
+                                            "not checked (scan the target too)")
+                    continue
                 keep.append(d)
             dirnames[:] = keep
             for f in sorted(filenames):
@@ -446,19 +540,29 @@ class Scanner:
                 rel = self.rel(path)
                 if self._excluded(rel) or any(fnmatch.fnmatch(f, g) for g in SKIP_FILES):
                     continue
+                if f.startswith(("._", ".#")):  # macOS metadata and Emacs locks: never source code
+                    continue
                 ext = os.path.splitext(f)[1]
                 if f == "AndroidManifest.xml":
                     self.manifests.append(path)
                 elif f == "pubspec.yaml":
                     self.pubspecs.append(path)
+                    self._read_text(path)
                 elif ext == ".xml" and os.path.basename(dirpath).startswith("layout"):
                     self.layouts.append(path)
-                elif ext in CODE_EXT and os.path.getsize(path) <= MAX_FILE:
+                elif ext in CODE_EXT:
                     if not self.include_tests and re.search(r"(Test|Tests|_test|\.test|\.spec)$", os.path.splitext(f)[0]):
                         continue
-                    with open(path, encoding="utf-8", errors="replace") as fh:
-                        self.sources.append(Source(path, rel, fh.read(), CODE_EXT[ext]))
-        self.files_scanned = len(self.sources) + len(self.manifests) + len(self.layouts) + len(self.pubspecs)
+                    text = self._read_text(path, MAX_FILE)
+                    if text is not None:
+                        self.sources.append(Source(path, rel, text, CODE_EXT[ext]))
+                elif (not ext and not f.startswith(".") and f not in SKIP_DIRS
+                      and (self.include_tests or (f not in TEST_DIRS and not f.endswith("Tests")))
+                      and os.path.islink(path) and not os.path.exists(path)):
+                    # `os.walk` lists a link to a missing directory as a file.
+                    self._not_scanned(path, "Symlink without a target; if it names a directory, its files were not "
+                                            "checked")
+        self._count_files()
 
     # ---- reporting
     def add(self, rule: str, path: str, line: int | None, message: str, snippet: str = "", severity: str | None = None):
@@ -1538,8 +1642,7 @@ class Scanner:
             parts = p.replace("\\", "/").split("/")
             if any(x in ("debug", "profile", "androidTest", "test") for x in parts):
                 continue
-            with open(p, encoding="utf-8", errors="replace") as fh:
-                t = fh.read()
+            t = self._read_text(p) or ""
             if "android.intent.category.LAUNCHER" in t and "<application" in t:
                 out.append(p)
         return out
@@ -1548,12 +1651,9 @@ class Scanner:
         if not ref or not ref.startswith("@xml/"):
             return None, None
         path = os.path.join(os.path.dirname(manifest), "res", "xml", ref[5:] + ".xml")
-        if not os.path.isfile(path):
+        if not os.path.lexists(path):
             return path, None
-        try:
-            return path, ET.parse(path).getroot()
-        except ET.ParseError:
-            return path, None
+        return path, self._xml_root(path)
 
     @staticmethod
     def _limits(el: ET.Element | None) -> bool:
@@ -2149,21 +2249,44 @@ class Scanner:
             return False
         return not any(covers(e) for e in section.findall("exclude"))
 
+    def _excludes_file_only(self, section: ET.Element, path: tuple[str, ...]) -> bool:
+        """Whether the section excludes exactly the file at `path` and no directory above it, so siblings stay in."""
+        if len(path) < 2:
+            return False
+        found = False
+        siblings = {path[:-1] + (path[-1] + ".tmp",), path[:-1] + (path[-1] + ".lock",)}
+        excluded = set()
+        for el in section.findall("exclude"):
+            domain = self.BACKUP_DOMAINS.get(el.get("domain", ""))
+            if domain is None:
+                continue
+            t = domain + tuple(s for s in el.get("path", "").split("/") if s not in ("", "."))
+            if t == path:
+                found = True
+            elif t in siblings:
+                excluded.add(t)
+            elif len(t) < len(path) and path[:len(t)] == t:
+                return False
+        # Both siblings excluded by name as well: nothing is left in the backup.
+        return found and excluded != siblings
+
     def scan_android(self) -> None:
         A = self.ANDROID
         vaults = self.android_vault_paths() if self.app_manifests() else []
         sdk = self.sdk_paths(("kt", "java", "dart"), self.ANDROID_DIRS) if self.app_manifests() else []
         for mf in self.app_manifests():
+            data = self._read_bytes(mf)
+            if data is None:
+                continue
             try:
-                root = ET.parse(mf).getroot()
-            except ET.ParseError as e:
+                root = ET.fromstring(data)
+            except XML_ERRORS as e:
                 self.add("android-backup", mf, None, f"Could not parse the manifest: {e}", severity="warning")
                 continue
             app = root.find("application")
             if app is None:
                 continue
-            with open(mf, encoding="utf-8", errors="replace") as fh:
-                text = fh.read()
+            text = self._read_text(mf) or ""
             line = text[: text.find("<application")].count("\n") + 1
             snip = "<application …>"
             allow = app.get(A + "allowBackup", "true")
@@ -2182,6 +2305,18 @@ class Scanner:
                 if path is None or path in reported:
                     continue
                 leaks = [label for label, el in sections if el is not None and self._backs_up(el, path)]
+                sibling_gaps = [label for label, el in sections if el is not None and label not in leaks
+                                and self._excludes_file_only(el, path)]
+                if sibling_gaps and kind == "vault":
+                    reported.add(path)
+                    # `<name>.tmp` (a full vault copy after an interrupted write) and `<name>.lock` sit next to the
+                    # vault file (storage.rs sibling(".tmp")/".lock") and are not covered by an exclusion of the file.
+                    self.add("android-backup", mf, line,
+                             f"The backup rules exclude only the vault file {'/'.join(path)} itself (Vault.withFile in "
+                             f"{src.rel}:{src.line_of(pos)}): its siblings {path[-1]}.tmp (can hold a full vault copy "
+                             f"after an interrupted write) and {path[-1]}.lock are still backed up in: "
+                             f"{', '.join(sibling_gaps)}; exclude the directory {'/'.join(path[:-1])} instead",
+                             snip, severity="warning")
                 if leaks:
                     reported.add(path)
                     where = "Vault.withFile" if kind == "vault" else "opened"
@@ -2221,41 +2356,144 @@ class Scanner:
                                        "secure_content", "react-native-prevent-screenshot")):
                 mf = self.app_manifests()[0]
                 self.add("android-recents", mf, None, "No FLAG_SECURE or recents-screenshot protection found")
+            else:
+                self._judge_activities_recents(evidence)
         # native PIN fields in layouts
-        flag_in_code = any("IME_FLAG_NO_PERSONALIZED_LEARNING" in s.code for s in self.sources)
+        flag_sources = [s for s in self.sources if "IME_FLAG_NO_PERSONALIZED_LEARNING" in s.code]
         for lp in self.layouts:
-            if flag_in_code:
-                break
-            try:
-                root = ET.parse(lp).getroot()
-            except ET.ParseError:
+            root = self._xml_root(lp)
+            if root is None:
                 continue
-            with open(lp, encoding="utf-8", errors="replace") as fh:
-                text = fh.read()
+            text = decode_text(self._read_bytes(lp) or b"") or ""
+            def is_pin(el):
+                return el.tag.split(".")[-1].endswith("EditText") and "Password" in el.get(A + "inputType", "")
+            only_field = sum(is_pin(e) for e in root.iter()) == 1
             for el in root.iter():
                 tag = el.tag.split(".")[-1]
-                if not tag.endswith("EditText"):
+                if not is_pin(el):
                     continue
                 itype = el.get(A + "inputType", "")
-                if "Password" not in itype and "numberPassword" not in itype:
-                    continue
                 if "flagNoPersonalizedLearning" in el.get(A + "imeOptions", ""):
                     continue
                 ident = el.get(A + "id", "")
+                if self._flag_applies(flag_sources, lp, ident, only_field):
+                    continue
                 pos = text.find(ident) if ident else -1
                 line = text[:pos].count("\n") + 1 if pos >= 0 else None
                 self.add("pin-keyboard", lp, line,
-                         f"{tag} {ident} ({itype}) without imeOptions flagNoPersonalizedLearning".replace("  ", " "))
+                         f"{tag} {ident} ({itype}) without imeOptions flagNoPersonalizedLearning (code that sets "
+                         f"IME_FLAG_NO_PERSONALIZED_LEARNING counts only where the same file refers to this field)"
+                         .replace("  ", " "))
+
+    @staticmethod
+    def _flag_applies(flag_sources, layout_path: str, ident: str, only_field: bool) -> bool:
+        """Whether code that sets IME_FLAG_NO_PERSONALIZED_LEARNING plausibly applies it to this EditText: the same
+        source refers to the view's id (`R.id.x`, or a property of a view-binding object) or, when the layout has no
+        other password field, inflates the layout (`R.layout.x`)."""
+        name = ident.rsplit("/", 1)[-1]
+        layout = os.path.splitext(os.path.basename(layout_path))[0]
+        camel = re.sub(r"_([a-z0-9])", lambda m: m.group(1).upper(), name)
+        patterns = []
+        if only_field:
+            patterns.append(r"\bR\.layout\." + re.escape(layout) + r"\b")
+        if name:
+            patterns += [r"\bR\.id\." + re.escape(name) + r"\b",
+                         r"\b\w*[Bb]inding\w*\s*\.\s*" + re.escape(camel) + r"\b"]
+        return any(re.search(p, s.code) for s in flag_sources for p in patterns)
+
+    def _kotlin_java_classes(self, evidence) -> dict[str, tuple[bool, list[str]]]:
+        """Every class in the Kotlin and Java sources: qualified name -> (sets the recents protection in its body,
+        simple names of its supertypes)."""
+        classes: dict[str, tuple[bool, list[str]]] = {}
+        for s in self.sources:
+            if s.lang not in ("kt", "java"):
+                continue
+            pk = re.search(r"^\s*package\s+([\w.]+)", s.skel, re.M)
+            pkg = pk.group(1) + "." if pk else ""
+            for m in re.finditer(r"\bclass\s+(\w+)", s.skel):
+                k, depth, brace = m.end(), 0, None
+                while k < len(s.skel):
+                    c = s.skel[k]
+                    if c in "(<":
+                        depth += 1
+                    elif c in ")>" and not s.skel.startswith("->", k - 1):
+                        depth -= 1
+                    elif depth <= 0 and c == "{":
+                        brace = k
+                        break
+                    elif depth <= 0 and c in "\n;=":
+                        rest = s.skel[k:].lstrip()
+                        if not rest.startswith((":", ",", "{", "extends", "implements", "where")):
+                            break
+                    k += 1
+                header = s.skel[m.end():k]
+                while True:  # drop constructor parameters and type parameters, innermost first
+                    stripped = re.sub(r"\([^()]*\)|<[^<>]*>", "", header)
+                    if stripped == header:
+                        break
+                    header = stripped
+                parents = []
+                for part in re.split(r"\bimplements\b|\bextends\b|:", header)[1:]:
+                    for t in part.split(","):
+                        n = re.match(r"\s*([\w.]+)", t)
+                        if n:
+                            parents.append(n.group(1).rsplit(".", 1)[-1])
+                body = s.code[brace:_skip_group(s.skel, brace, "{", "}")] if brace is not None else ""
+                classes[pkg + m.group(1)] = (bool(evidence.search(body)), parents)
+        return classes
+
+    def _judge_activities_recents(self, evidence) -> None:
+        """Several Activities, and only some of them (or their superclasses) turn on the recents protection: the
+        others still show their content in the app switcher. Only Activities declared in the manifest and found in
+        the sources are judged (library Activities and aliases are not)."""
+        if any(re.search(r"registerActivityLifecycleCallbacks", s.code) and evidence.search(s.code)
+               for s in self.sources):
+            return
+        classes = self._kotlin_java_classes(evidence)
+        by_simple: dict[str, list[str]] = {}
+        for q in classes:
+            by_simple.setdefault(q.rsplit(".", 1)[-1], []).append(q)
+
+        def find(name: str, pkg: str, same_pkg: str = ""):
+            q = pkg + name if name.startswith(".") else (pkg + "." + name if "." not in name and pkg else name)
+            if q in classes:
+                return q
+            cands = by_simple.get(name.rsplit(".", 1)[-1], [])
+            if same_pkg and same_pkg + name in classes:
+                return same_pkg + name
+            return cands[0] if len(cands) == 1 else None
+
+        def covered(q: str, seen=()) -> bool:
+            has, parents = classes[q]
+            pkg = q.rsplit(".", 1)[0] + "." if "." in q else ""
+            return has or any(r is not None and r not in seen and covered(r, seen + (q,))
+                              for r in (find(p, "", pkg) for p in parents))
+
+        for mf in self.app_manifests():
+            try:
+                root = ET.fromstring(self._read_bytes(mf) or b"")
+            except XML_ERRORS:
+                continue  # reported by scan_android
+            app = root.find("application")
+            if app is None:
+                continue
+            pkg = root.get("package", "")
+            found = [find(a.get(self.ANDROID + "name", ""), pkg) for a in app.findall("activity")]
+            found = [q for q in dict.fromkeys(found) if q is not None]
+            bare = [q.rsplit(".", 1)[-1] for q in found if not covered(q)] \
+                if len(found) > 1 and any(covered(q) for q in found) else []
+            if bare:
+                self.add("android-recents", mf, None,
+                         f"FLAG_SECURE or setRecentsScreenshotEnabled(false) is set for some Activities only; not "
+                         f"found in: {', '.join(sorted(bare))}", severity="warning")
 
     # ---- iOS
     def ios_apps(self) -> list[str]:
         out = []
         for p in self.xcodeprojs:
             pbx = os.path.join(p, "project.pbxproj")
-            if os.path.isfile(pbx):
-                with open(pbx, encoding="utf-8", errors="replace") as fh:
-                    if "iphoneos" in fh.read():
-                        out.append(p)
+            if os.path.lexists(pbx) and "iphoneos" in (self._read_text(pbx) or ""):
+                out.append(p)
         return out
 
     def scan_ios(self) -> None:
@@ -2279,8 +2517,20 @@ class Scanner:
         else:
             self._judge_ios_exclusions()
         snap = re.compile(r"UIVisualEffectView|UIBlurEffect|ignoreSnapshotOnNextApplicationLaunch|"
-                          r"AppLifecycleState\.inactive|\.privacySensitive\(|AppState\.addEventListener")
-        if not any(snap.search(s.code) for s in self.sources) and not self._dep(
+                          r"\.privacySensitive\(")
+        # A lifecycle hook alone changes nothing on screen: a drawing construct must sit next to it. Names such as
+        # onBlur, "Privacy Policy", placeholder or Overlay.of are everywhere and prove nothing.
+        hook = re.compile(r"AppLifecycleState\.inactive|AppState\.addEventListener")
+        cover = re.compile(r"BackdropFilter|ImageFilter\.blur|ImageFiltered|UIBlurEffect|UIVisualEffectView|"
+                           r"\bblurRadius\b|\bBlurView\b|\w*(?:PrivacyScreen|PrivacyCover|PrivacyShield|CoverScreen|"
+                           r"CoverWidget|CoverView)\w*")
+
+        def covered_hook(code: str) -> bool:
+            return any(cover.search(code[max(0, h.start() - COVER_NEAR):h.end() + COVER_NEAR])
+                       for h in hook.finditer(code))
+
+        if not any(snap.search(s.code) or covered_hook(s.code) for s in self.sources) \
+                and not self._dep(
             ("screen_protector", "secure_application", "privacy_screen", "flutter_privacy_screen",
              "react-native-privacy-snapshot")
         ):
@@ -2329,15 +2579,13 @@ class Scanner:
     # ---- dependencies
     def _dep(self, names) -> bool:
         for p in self.pubspecs:
-            with open(p, encoding="utf-8", errors="replace") as fh:
-                t = fh.read()
+            t = self._read_text(p) or ""
             if any(re.search(r"^\s+" + re.escape(n) + r"\s*:", t, re.M) for n in names):
                 return True
         for dirpath in {os.path.dirname(s.path) for s in self.sources} | {self.root}:
             pj = os.path.join(dirpath, "package.json")
-            if os.path.isfile(pj):
-                with open(pj, encoding="utf-8", errors="replace") as fh:
-                    t = fh.read()
+            if os.path.lexists(pj):
+                t = self._read_text(pj) or ""
                 if any(f'"{n}"' in t for n in names):
                     return True
         return False
@@ -2352,12 +2600,11 @@ class Scanner:
             if f.line:
                 path = os.path.join(self.root, f.path)
                 if path not in cache:
-                    with open(path, encoding="utf-8", errors="replace") as fh:
-                        cache[path] = fh.read().split("\n")
+                    cache[path] = (decode_text(self._read_bytes(path) or b"") or "").split("\n")
                 lines = cache[path]
                 # A trailing comment covers its own line; a comment on a line of its own covers the next line.
                 near = [lines[f.line - 1]] if f.line <= len(lines) else []
-                if f.line >= 2 and lines[f.line - 2].lstrip().startswith(("//", "/*", "*", "#", "<!--")):
+                if 2 <= f.line <= len(lines) + 1 and lines[f.line - 2].lstrip().startswith(("//", "/*", "*", "#", "<!--")):
                     near.append(lines[f.line - 2])
                 if any(self._ignored(f.rule, s) for s in near):
                     continue
@@ -2375,6 +2622,7 @@ class Scanner:
         self.scan_android()
         self.scan_ios()
         self.suppress(ignore or set())
+        self._count_files()
         order = {"error": 0, "warning": 1}
         self.findings.sort(key=lambda f: (order[f.severity], f.path, f.line or 0, f.rule))
         return self.findings
@@ -2450,6 +2698,9 @@ def _scenario_part(r: dict, where: str) -> Part:
     no_state = not any(n in names for n in SCENARIO_STATE_CHECKS)
     if no_state:
         warnings.append(NO_STATE)
+    else:
+        # A report that ran some state checks must have run all of them.
+        failures += [f"{n}: missing from the report" for n in SCENARIO_STATE_CHECKS if n not in names]
     failed = sum(not s["passed"] for s in steps)
     summary = (f"{failed} of {len(steps)} checks failed" if failed else f"all {len(steps)} checks passed")
     if r["result"] == "pass" and failures:
@@ -2543,15 +2794,20 @@ def read_device_reports(paths: list[str]) -> list[Part]:
     """Every report line in the given files (test output, logs; `-` for stdin), in order."""
     parts = []
     for path in paths:
-        if path == "-":
-            name, lines = "<stdin>", sys.stdin.read().splitlines()
-        else:
-            name = path
-            try:
-                with open(path, encoding="utf-8", errors="replace") as fh:
-                    lines = fh.read().splitlines()
-            except OSError as e:
-                raise ReportError(f"{path}: {e.strerror}") from None
+        name = "<stdin>" if path == "-" else path
+        try:
+            if path == "-":
+                lines = sys.stdin.read().splitlines()
+            else:
+                with open(path, "rb") as fh:
+                    text = decode_text(fh.read())  # a PowerShell redirect writes UTF-16
+                if text is None:
+                    raise ReportError(f"{path}: not a text file")
+                lines = text.splitlines()
+        except OSError as e:
+            raise ReportError(f"{name}: {e.strerror}") from None
+        except UnicodeDecodeError:
+            raise ReportError(f"{name}: not UTF-8 text") from None
         for i, line in enumerate(lines, 1):
             at = line.find(REPORT_PREFIX)
             if at >= 0:
