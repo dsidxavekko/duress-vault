@@ -24,9 +24,7 @@ void main() {
     await pumpUntil(t, find.byKey(const Key('create')));
 
     final setup = demoSetup;
-    for (final e in setup.entries) {
-      await t.enterText(find.byKey(Key(e.key)), e.value);
-    }
+    await fillSetup(t);
     // A 4-digit PIN is rejected (docs/SPEC.md §10.2), then the valid one is accepted.
     await t.enterText(find.byKey(const Key('decoyPin')), '1379');
     await t.ensureVisible(find.byKey(const Key('create')));
@@ -56,7 +54,9 @@ void main() {
       panicPin: setup['panicPin']!,
       unlock: (pin) => unlockAndDescribe(t, pin),
       lock: () => lockWallet(t),
+      restart: () => restartApp(t),
       persistentState: appState,
+      ignoreStateKeys: systemStateKeys,
       log: debugPrint,
     );
     debugPrint(report.format());
@@ -68,22 +68,27 @@ void main() {
     // A changed secret must fail even with the right PIN. The original must still work.
     final path = await vaultPath();
     expect(File(path).lengthSync(), vaultFileLen());
-    final key = await deviceSecret();
+    final key = await deviceSecret(path);
     final other = Uint8List.fromList(key)..[0] ^= 1;
     final pin = _pin(setup['decoyPin']!);
     try {
+      final wrong = Vault.withFile(
+        path: path,
+        config: VaultConfig(deviceSecret: other),
+      );
       expect(
-        () => Vault.withFile(
-          path: path,
-          config: VaultConfig(deviceSecret: other),
-        ).unlock(pin: pin),
+        () => wrong.unlock(pin: pin),
         throwsA(isA<CorruptDuressException>()),
       );
-      final session = Vault.withFile(
+      wrong.dispose();
+      final right = Vault.withFile(
         path: path,
         config: VaultConfig(deviceSecret: key),
-      ).unlock(pin: pin);
+      );
+      final session = right.unlock(pin: pin);
       session.wipe();
+      session.dispose();
+      right.dispose();
     } finally {
       for (final bytes in [key, other, pin]) {
         bytes.fillRange(0, bytes.length, 0);
@@ -105,12 +110,32 @@ void main() {
         isTrue,
       );
     }
-    final secret = await deviceSecret();
+    final secret = await deviceSecret(path);
     expect(secret.length, 32);
     expect(
-      await deviceSecret(),
+      await deviceSecret(path),
       secret,
       reason: 'device secret must be stable',
     );
+
+    // A vault file whose key is gone must not get a new key: the platform reports it, and the file stays.
+    final vault = File(path).readAsBytesSync();
+    await resetDemo();
+    File(path).writeAsBytesSync(vault, flush: true);
+    if (Platform.isAndroid) {
+      await expectLater(
+        deviceSecret(path),
+        throwsA(
+          isA<PlatformException>().having(
+            (e) => e.code,
+            'code',
+            deviceSecretMissing,
+          ),
+        ),
+      );
+    }
+    // After a reset the next key gives another secret: no older copy of the vault opens any more.
+    File(path).deleteSync();
+    expect(await deviceSecret(path), isNot(secret));
   });
 }

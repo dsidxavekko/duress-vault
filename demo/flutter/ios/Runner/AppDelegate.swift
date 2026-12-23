@@ -25,6 +25,13 @@ import UIKit
         } catch {
           result(FlutterError(code: "device_secret", message: "\(error)", details: nil))
         }
+      case "deleteDeviceSecret":
+        do {
+          try DeviceSecret.delete()
+          result(nil)
+        } catch {
+          result(FlutterError(code: "device_secret", message: "\(error)", details: nil))
+        }
       case "excludeFromBackup", "isExcludedFromBackup":
         guard let path = call.arguments as? String else {
           return result(FlutterError(code: "backup", message: "path expected", details: nil))
@@ -86,32 +93,50 @@ enum SnapshotCover {
 }
 
 /// 32-byte device secret for the vault (docs/INTEGRATION.md §1). With a Secure Enclave: ECDH between an enclave
-/// P-256 key and a fixed app public key, then HKDF. The enclave key's handle (`dataRepresentation`) is stored in
-/// the Keychain, is device-bound and is useless elsewhere. Without an enclave: 32 random bytes in the Keychain.
+/// P-256 key and a fixed point, then HKDF. The enclave key's handle (`dataRepresentation`) is stored in the
+/// Keychain and works only in the enclave that made it, but it contains the key's PUBLIC half in clear. ECDH needs
+/// only one of the two private halves, so the private half of the fixed point must not exist (see `appPoint`).
+/// Without an enclave: 32 random bytes in the Keychain, which anyone who can extract the item can use elsewhere.
 /// Both Keychain items are `WhenUnlockedThisDeviceOnly`: not in backups, not on another device.
 enum DeviceSecret {
-  private static let service = "c7"  // neutral: nothing about duress or profiles
+  private static let defaultService = "c7"  // neutral: nothing about duress or profiles
   private static let info = Data("duress/v1/device-secret".utf8)
 
-  /// Fixed app public key. Its private scalar is a public constant on purpose: the secrecy is in the enclave key.
-  private static let appPublicKey = try! P256.KeyAgreement.PrivateKey(
-    rawRepresentation: Data(repeating: 0x2a, count: 32)
-  ).publicKey
+  /// Account of the enclave key's handle. Earlier versions of this recipe used the account "se" with a peer point
+  /// whose private half was known. That item is never read, and only a reset deletes it: a vault made with it reports
+  /// `Corrupt` for every PIN, and the app says so and asks before it deletes anything (docs/INTEGRATION.md §1).
+  private static let enclaveAccount = "se2"
+
+  /// The fixed peer point, uncompressed (X9.63). Nobody knows its private half, because x is a hash:
+  /// x = SHA-256("duress/v1/device-secret/app-point" || i) for the first byte i = 0, 1, 2, ... that gives a point on
+  /// P-256 (it is i = 1), with the even y. Never replace it with the public half of a generated key pair.
+  /// `RunnerTests` derives it again.
+  static let appPoint = Data([
+    0x04,
+    0xf6, 0xcd, 0x38, 0x04, 0x06, 0xdc, 0xa5, 0x62, 0xf2, 0x73, 0xd1, 0x04, 0x8e, 0x6f, 0x1d, 0x28,
+    0x02, 0xba, 0x6b, 0xa5, 0x8c, 0x22, 0xb2, 0x44, 0x2a, 0x38, 0x8f, 0xd4, 0xdd, 0xa5, 0x5d, 0x12,
+    0xda, 0xca, 0x80, 0x1b, 0x4c, 0xb5, 0xf0, 0xc9, 0x4a, 0xc1, 0xe1, 0xfc, 0x7c, 0x6f, 0x81, 0x3d,
+    0x39, 0x1b, 0xc5, 0x67, 0xd0, 0x76, 0x3b, 0xe2, 0x4a, 0x52, 0x78, 0xcb, 0xc3, 0x75, 0x11, 0x7c,
+  ])
 
   /// Serialises first calls in this process: two of them must not both create a key (docs/INTEGRATION.md §1).
   private static let lock = NSLock()
 
-  static func get() throws -> Data {
+  /// `service` is a parameter only for the tests, which must not touch the items of an installed app.
+  static func get(service: String = defaultService) throws -> Data {
     lock.lock()
     defer { lock.unlock() }
     if SecureEnclave.isAvailable {
-      let blob = try loadOrAdd(account: "se") { try SecureEnclave.P256.KeyAgreement.PrivateKey().dataRepresentation }
+      let blob = try loadOrAdd(service, enclaveAccount) {
+        try SecureEnclave.P256.KeyAgreement.PrivateKey().dataRepresentation
+      }
       let key = try SecureEnclave.P256.KeyAgreement.PrivateKey(dataRepresentation: blob)
-      let shared = try key.sharedSecretFromKeyAgreement(with: appPublicKey)
+      let peer = try P256.KeyAgreement.PublicKey(x963Representation: appPoint)
+      let shared = try key.sharedSecretFromKeyAgreement(with: peer)
       return shared.hkdfDerivedSymmetricKey(using: SHA256.self, salt: Data(), sharedInfo: info, outputByteCount: 32)
         .withUnsafeBytes { Data($0) }
     }
-    return try loadOrAdd(account: "kc") {
+    return try loadOrAdd(service, "kc") {
       var bytes = Data(count: 32)
       let status = bytes.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, 32, $0.baseAddress!) }
       guard status == errSecSuccess else { throw KeychainError(status: status) }
@@ -119,24 +144,41 @@ enum DeviceSecret {
     }
   }
 
+  /// Deletes the device key. Only after the last vault file is gone: no copy of it can be opened afterwards. "se" is the
+  /// account of earlier versions of this recipe.
+  static func delete(service: String = defaultService) throws {
+    lock.lock()
+    defer { lock.unlock() }
+    for account in [enclaveAccount, "kc", "se"] {
+      let status = SecItemDelete(query(service, account) as CFDictionary)
+      guard status == errSecSuccess || status == errSecItemNotFound else { throw KeychainError(status: status) }
+    }
+  }
+
   /// The stored item, or a new one from `make` if there is none. If another process stored one first
   /// (`errSecDuplicateItem`), that one is used and the new value is dropped: every caller ends up on the same key.
-  private static func loadOrAdd(account: String, make: () throws -> Data) throws -> Data {
-    if let existing = try load(account: account) { return existing }
+  private static func loadOrAdd(
+    _ service: String, _ account: String, make: () throws -> Data
+  ) throws -> Data {
+    if let existing = try load(service, account) { return existing }
     let fresh = try make()
-    if try add(fresh, account: account) { return fresh }
-    guard let existing = try load(account: account) else { throw KeychainError(status: errSecItemNotFound) }
+    if try add(fresh, service, account) { return fresh }
+    guard let existing = try load(service, account) else { throw KeychainError(status: errSecItemNotFound) }
     return existing
   }
 
   struct KeychainError: Error { let status: OSStatus }
 
-  private static func query(_ account: String) -> [String: Any] {
-    [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account]
+  private static func query(_ service: String, _ account: String) -> [String: Any] {
+    [
+      kSecClass as String: kSecClassGenericPassword,
+      kSecAttrService as String: service,
+      kSecAttrAccount as String: account,
+    ]
   }
 
-  private static func load(account: String) throws -> Data? {
-    var q = query(account)
+  private static func load(_ service: String, _ account: String) throws -> Data? {
+    var q = query(service, account)
     q[kSecReturnData as String] = true
     var out: AnyObject?
     let status = SecItemCopyMatching(q as CFDictionary, &out)
@@ -146,8 +188,8 @@ enum DeviceSecret {
   }
 
   /// Adds the item; `false` if one already exists (never overwrites it).
-  private static func add(_ data: Data, account: String) throws -> Bool {
-    var q = query(account)
+  private static func add(_ data: Data, _ service: String, _ account: String) throws -> Bool {
+    var q = query(service, account)
     q[kSecValueData as String] = data
     q[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
     let status = SecItemAdd(q as CFDictionary, nil)

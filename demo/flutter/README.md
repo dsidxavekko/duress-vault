@@ -12,7 +12,8 @@ One PIN screen, three PINs — the flow a wallet would ship:
 
 The vault is bound to the phone with a device secret from the platform — Android Keystore (StrongBox when
 available) in `MainActivity.kt`, iOS Secure Enclave (Keychain fallback) in `AppDelegate.swift` — passed over the
-`duress/device` method channel. A copied vault file does not open, or brute-force, anywhere else.
+`duress/device` method channel. A copied vault file does not open, or brute-force, anywhere else. On Android a key is
+generated only while no vault file exists; an error that may pass says "try again" and deletes nothing.
 
 | Setup | Lock | Duress PIN | Real PIN | Panic PIN | Real PIN after panic |
 | --- | --- | --- | --- | --- | --- |
@@ -56,8 +57,12 @@ instrumentation — see `android/app/src/androidTest/.../MainActivityTest.java`.
 - Vault work (Argon2id, 64 MiB) runs in a background isolate; the UI never freezes.
 - Unlock never reveals which profile opened: the wallet screen is identical for all profiles.
 - PIN entry needs a manual "Unlock" (PIN length reveals nothing) and keyboard learning/suggestions are off.
-- PINs must have at least 6 digits (`docs/SPEC.md` §10.2).
+- The wallet locks when the app leaves the screen and after two minutes without a touch. The rule is the same for
+  every profile. An unlock that is still running is dropped, and a PIN typed halfway is gone, also for "undo".
+- PINs must have at least 6 digits (`docs/SPEC.md` §10.2). Every new PIN is typed twice, and the panic PIN must be at
+  least three typing errors away from the real and the duress PIN (`lib/pin_rules.dart`).
 - Both encoded profiles must fit before creation. The demo builds all three PINs in a temporary vault in the
   same directory and renames it into place only after setup succeeds. If setup stops early, the demo asks
   before discarding the unfinished file. This assumes a single setup writer and does not repair earlier vaults.
+- "Reset demo" asks first, then deletes the vault and after it the device key, so older copies of the file stay closed.
 - The vault file has a neutral name (`c7`) in the app support directory.

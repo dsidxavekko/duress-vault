@@ -32,26 +32,55 @@ Future<void> pumpUntil(
   throw TestFailure('timed out waiting for $f');
 }
 
+/// Types [demoSetup] into the setup screen, every PIN twice.
+Future<void> fillSetup(WidgetTester t) async {
+  for (final e in demoSetup.entries) {
+    await t.enterText(find.byKey(Key(e.key)), e.value);
+    if (e.key.endsWith('Pin')) {
+      await t.enterText(find.byKey(Key('${e.key}Repeat')), e.value);
+    }
+  }
+}
+
 /// Fills in the setup screen with [demoSetup] and waits for the lock screen.
 Future<void> createDemoVault(WidgetTester t) async {
   await pumpUntil(t, find.byKey(const Key('create')));
-  for (final e in demoSetup.entries) {
-    await t.enterText(find.byKey(Key(e.key)), e.value);
-  }
+  await fillSetup(t);
   await t.ensureVisible(find.byKey(const Key('create')));
   await t.tap(find.byKey(const Key('create')));
   await pumpUntil(t, find.byKey(const Key('pinField')));
 }
 
-/// What is on screen without any profile data: the type of every widget, plus its key when it has a value key.
-/// The real wallet and a decoy must give the same signature (docs/INTEGRATION.md §3).
-String layoutSignature(WidgetTester t) => t.allWidgets
-    .map(
-      (w) => w.key is ValueKey
-          ? '${w.runtimeType}(${(w.key as ValueKey).value})'
-          : '${w.runtimeType}',
-    )
-    .join(' ');
+/// What is on screen without any profile data: the type of every widget, its key when it has a value key, the icon of
+/// an icon, whether a button is enabled, and every text except the wallet's name and balance. The real wallet and a
+/// decoy must give the same signature (docs/INTEGRATION.md §3). Colors and sizes are not in it.
+String layoutSignature(WidgetTester t) => t.allWidgets.map(_describe).join(' ');
+
+/// The keys of the texts that show profile data.
+const _profileData = {'walletName', 'balance'};
+
+String _describe(Widget w) {
+  final key = w.key is ValueKey ? (w.key as ValueKey).value : null;
+  final details = [
+    if (key != null) '$key',
+    if (w is Icon) 'icon ${w.icon?.codePoint}',
+    if (w is ButtonStyleButton) w.enabled ? 'enabled' : 'disabled',
+    if (w is IconButton) w.onPressed != null ? 'enabled' : 'disabled',
+    if (w is Text && !_profileData.contains(key)) '"${w.data}"',
+  ];
+  return details.isEmpty
+      ? '${w.runtimeType}'
+      : '${w.runtimeType}(${details.join(', ')})';
+}
+
+/// The open wallet's name and balance, or null on the lock screen.
+String? shownWallet(WidgetTester t) {
+  final balance = find.byKey(const Key('balance'));
+  return balance.evaluate().isEmpty
+      ? null
+      : '${t.widget<Text>(find.byKey(const Key('walletName'))).data} '
+            '${t.widget<Text>(balance).data}';
+}
 
 /// From the lock screen: enter [pin], tap "Unlock", wait for the wallet or for "Wrong PIN" (with the button back
 /// from "Checking…"), and describe the screen for the PIN scenario.
@@ -59,25 +88,28 @@ Future<ScenarioScreen> unlockAndDescribe(WidgetTester t, String pin) async {
   final balance = find.byKey(const Key('balance'));
   final wrong = find.byKey(const Key('wrongPin'));
   final idle = find.text('Unlock');
+  final unlock = find.byKey(const Key('unlock'));
   await t.enterText(find.byKey(const Key('pinField')), pin);
-  await t.tap(find.byKey(const Key('unlock')));
+  // The screen still moves while the keyboard opens; a tap sent too early misses the button.
+  await pumpUntil(t, unlock.hitTestable());
+  await t.tap(unlock);
   final end = DateTime.now().add(const Duration(seconds: 30));
   while (true) {
     await t.pump();
+    await Future<void>.delayed(
+      Duration.zero,
+    ); // lets the isolate's answer in, also in a widget test
     if (balance.evaluate().isNotEmpty ||
         (wrong.evaluate().isNotEmpty && idle.evaluate().isNotEmpty)) {
       break;
     }
     if (DateTime.now().isAfter(end)) throw TestFailure('no result within 30 s');
   }
-  final open = balance.evaluate().isNotEmpty;
+  final wallet = shownWallet(t);
   return ScenarioScreen(
-    wallet: open
-        ? '${t.widget<Text>(find.byKey(const Key('walletName'))).data} '
-              '${t.widget<Text>(balance).data}'
-        : null,
+    wallet: wallet,
     layout: layoutSignature(t),
-    message: open ? null : t.widget<Text>(wrong).data,
+    message: wallet != null ? null : t.widget<Text>(wrong).data,
   );
 }
 
@@ -87,43 +119,54 @@ Future<void> lockWallet(WidgetTester t) async {
   await pumpUntil(t, find.byKey(const Key('pinField')));
 }
 
+/// Starts the app again with none of its state in memory. The process stays the same, which is enough here: the demo
+/// keeps its state in widgets and unlocks in an isolate of its own. A wallet with globals or native services has to
+/// restart the process (docs/INTEGRATION.md §3).
+Future<void> restartApp(WidgetTester t) async {
+  await t.pumpWidget(const SizedBox());
+  await t.pumpWidget(const DemoApp());
+  await pumpUntil(t, find.byKey(const Key('pinField')));
+}
+
+/// Keys of [appState] that the system writes on its own schedule, whatever the app does: shader caches, launch
+/// pictures, saved window state, and AndroidX ProfileInstaller's marker, which appears a few seconds after the first
+/// launch. For `ignoreStateKeys`, so that the report names what they hid.
+const systemStateKeys = [
+  '*/code_cache/com.android.*',
+  '*/files/profileInstalled',
+  '*/files/profileinstaller_*',
+  '/Library/Caches/com.apple.*',
+  '/Library/Caches/*/com.apple.*',
+  '/Library/SplashBoard*',
+  '/Library/Saved Application State*',
+];
+
 /// The app's persistent state outside the vault, for the PIN scenario: every file and directory under the app's
-/// data directory (Android: `/data/data/<app>`; iOS: Library and Documents) with its size, and a hash of the content
-/// for small files (settings such as shared_prefs/*.xml or Preferences/*.plist). The vault directory's content
-/// changes on every attempt by design (it is re-encrypted), so only its sizes count. Caches are skipped, and so are
-/// files the system writes on its own schedule, whatever the app does (AndroidX ProfileInstaller's marker appears
-/// a few seconds after the first launch).
+/// data directory (Android: `/data/data/<app>`; iOS: Library and Documents), caches included, with its size and a hash
+/// of its content. Only the vault file itself changes on every attempt by design (it is re-encrypted), so only its size
+/// counts. The path is compared as a whole: a prefix would also match `settings.json` next to a directory `s`.
+///
+/// Not seen: the Keychain and the Keystore, iOS `tmp`, shared or external storage, anything on a server.
 Future<Map<String, String>> appState() async {
   final support = await getApplicationSupportDirectory();
-  final vaultDir = File(await vaultPath()).parent.path;
+  final vault = await vaultPath();
   final roots = Platform.isIOS
       ? [support.parent, await getApplicationDocumentsDirectory()]
       : [support.parent];
-  const skip = {
-    'cache',
-    'Caches',
-    'code_cache',
-    'tmp',
-    'SplashBoard',
-    'Saved Application State',
-    'profileInstalled',
-  };
   final state = <String, String>{};
   for (final root in roots) {
     final pending = [root];
     while (pending.isNotEmpty) {
-      for (final e in pending.removeLast().listSync()) {
-        final name = e.path.substring(e.parent.path.length + 1);
-        if (skip.contains(name)) continue;
+      for (final e in pending.removeLast().listSync(followLinks: false)) {
         final rel = e.path.substring(root.parent.path.length);
         if (e is Directory) {
           state[rel] = 'dir';
           pending.add(e);
+        } else if (e is Link) {
+          state[rel] = 'link to ${e.targetSync()}';
         } else if (e is File) {
-          final size = e.lengthSync();
-          state[rel] = e.path.startsWith(vaultDir) || size > 65536
-              ? '$size bytes'
-              : '$size bytes, fnv ${_fnv(e.readAsBytesSync())}';
+          final size = '${e.lengthSync()} bytes';
+          state[rel] = e.path == vault ? size : '$size, fnv ${_fnv(e)}';
         }
       }
     }
@@ -131,10 +174,19 @@ Future<Map<String, String>> appState() async {
   return state;
 }
 
-String _fnv(List<int> bytes) {
+/// FNV-1a over the whole file, read in blocks: databases change in place, without changing their size.
+String _fnv(File file) {
   var h = 0x811c9dc5;
-  for (final b in bytes) {
-    h = ((h ^ b) * 0x01000193) & 0xffffffff;
+  final input = file.openSync();
+  try {
+    while (true) {
+      final block = input.readSync(65536);
+      if (block.isEmpty) return h.toRadixString(16);
+      for (final b in block) {
+        h = ((h ^ b) * 0x01000193) & 0xffffffff;
+      }
+    }
+  } finally {
+    input.closeSync();
   }
-  return h.toRadixString(16);
 }

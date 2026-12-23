@@ -11,11 +11,12 @@
 /// - the panic PIN opens the decoy, after which the real PIN is rejected exactly like a wrong PIN;
 /// - the duress and panic PINs still open the decoy after the panic;
 /// - optionally, the app's persistent state outside the vault does not depend on the opened profile and keeps no
-///   trace of the panic.
+///   trace of the panic;
+/// - optionally, the panic survives a restart of the app, and the wallet looks like one that has no decoy at all.
 ///
 /// ## Usage
 ///
-/// The app supplies two callbacks (and optionally a third) from its integration tests; the Flutter-specific parts
+/// The app supplies two callbacks (and optionally more) from its integration tests; the Flutter-specific parts
 /// (entering the PIN, reading the widget tree) live there, so this library depends only on `dart:core` and
 /// `dart:async` and also runs in plain `dart test`. A sketch for a Flutter integration test:
 ///
@@ -42,10 +43,12 @@
 ///   },
 ///   // From an open wallet back to the lock screen.
 ///   lock: () async { ... },
+///   // Optional: kill the app and start it again, up to its lock screen.
+///   restart: () async { ... },
 ///   // Optional: persistent state outside the vault, taken on the lock screen.
 ///   persistentState: () async => {
 ///     ...(await SharedPreferences.getInstance()).getAll().map((k, v) => MapEntry('pref:$k', '$v')),
-///     for (final f in appDataFiles()) 'file:${f.path}': '${f.lengthSync()}',
+///     for (final f in appDataFiles()) 'file:${f.path}': '${f.lengthSync()} ${hashOf(f)}',
 ///   },
 ///   // Optional: keys whose values change on their own; they must not depend on the open profile.
 ///   ignoreStateKeys: ['pref:*_at'],
@@ -62,12 +65,16 @@
 /// - [ScenarioScreen.layout] must not contain profile data (names, balances, addresses), otherwise the real wallet
 ///   and a decoy can never compare equal; [ScenarioScreen.wallet] is exactly that profile data.
 /// - `persistentState` should cover everything the app stores outside the vault: settings (for example
-///   `SharedPreferences.getAll()`), and the names and sizes of files in the app's data directories. Values that
+///   `SharedPreferences.getAll()`), and the names, sizes and hashes of the files in the app's data directories, caches
+///   included. Only the vault file changes on every attempt by design: give its size alone. Values that
 ///   change on their own (a `login_at` timestamp, a last-unlock marker) would fail the state checks even in a correct
 ///   app: list their keys in `ignoreStateKeys` (simple globs, `*` matches any run of characters, e.g.
 ///   `['pref:*_at', 'pref:last_unlock']`) rather than dropping them from the snapshot by hand. An ignored key must
 ///   not encode *which* profile was opened (a timestamp is fine, a profile id or a per-profile counter is not): the
-///   check cannot see a leak in a key it skips.
+///   check cannot see a leak in a key it skips. The report names the patterns and the keys they hid.
+/// - The state is compared with the state before the first unlock, so something that the app writes on the first
+///   unlock of *any* profile also fails: one run cannot tell it from a trace of the decoy. Pass `baselineState`, taken
+///   after an unlock on an install without a decoy, and the comparison is with that instead.
 ///
 /// The scenario performs a panic, so the real wallet is gone afterwards: run it on a test vault. Its report line
 /// ([ScenarioReport.toReportLine]) contains no PIN values but names the PIN roles in its check names and, on a
@@ -78,7 +85,10 @@
 ///
 /// This does not replace the timing check (equal layouts say nothing about how long each screen took to appear) or
 /// human review: it only sees what `unlock` and `persistentState` report, so a difference they do not capture (an
-/// animation, a notification, a log file outside the scanned directories) goes unnoticed.
+/// animation, a notification, a log file outside the scanned directories) goes unnoticed. What the app wrote while the
+/// vault was set up is in every snapshot; only a `baselineState` shows it. Without `restart` a panic that exists only
+/// in memory passes, and without `baseline` nobody notices a feature that is switched off once a decoy exists. The
+/// report says so in its notes ([ScenarioReport.notes]).
 ///
 /// Errors thrown by the callbacks are not caught: they abort the scenario.
 library;
@@ -133,22 +143,30 @@ class ScenarioStep {
 
 /// Every check of a scenario run, in order.
 class ScenarioReport {
-  ScenarioReport(this.steps);
+  ScenarioReport(this.steps, {this.notes = const []});
 
   /// The checks in the order they ran.
   final List<ScenarioStep> steps;
 
+  /// What this run could not see: ignored state keys and optional parts that were not given. They do not change the
+  /// result.
+  final List<String> notes;
+
   /// Whether there is at least one check and every check passed.
   bool get passed => steps.isNotEmpty && steps.every((s) => s.passed);
 
-  /// One line per step: "PASS  <name>" or "FAIL  <name>: <detail>", then a summary line
-  /// "PASS: all N checks" or "FAIL: k of N checks failed".
+  /// One line per step: "PASS  <name>" or "FAIL  <name>: <detail>", one line "NOTE  <text>" per note, then a summary
+  /// line "PASS: all N checks" or "FAIL: k of N checks failed".
   String format() {
     final failed = steps.where((s) => !s.passed).length;
     final summary = passed
         ? 'PASS: all ${steps.length} checks'
         : 'FAIL: $failed of ${steps.length} checks failed';
-    return [for (final s in steps) s.toString(), summary].join('\n');
+    return [
+      for (final s in steps) s.toString(),
+      for (final n in notes) 'NOTE  $n',
+      summary,
+    ].join('\n');
   }
 
   /// The report as JSON for the combined checker report (see `package:duress/check_report.dart`). It contains no
@@ -161,6 +179,7 @@ class ScenarioReport {
       for (final s in steps)
         {'name': s.name, 'passed': s.passed, if (!s.passed) 'detail': s.detail},
     ],
+    if (notes.isNotEmpty) 'notes': notes,
   };
 
   /// One log line for `duress_check.py --device-report`; print it from the integration test. [device] names the
@@ -179,32 +198,40 @@ class ScenarioReport {
 /// [wrongPin] must open nothing. `unlock(pin)` starts on the lock screen, enters the PIN, confirms, waits until the
 /// app shows the result and describes it; `lock()` goes from an open wallet back to the lock screen. `lock()` is
 /// called after every attempt whose screen [ScenarioScreen.isOpen] (also when the open was unexpected), and never
-/// after a rejected one. `persistentState()`, if given, is called on the lock screen after attempts 1, 2 and 5; the
-/// state checks compare the snapshots key by key, skipping keys that match a glob in [ignoreStateKeys] (`*` matches
-/// any run of characters, every other character itself; the whole key must match). Ignored keys must not encode
-/// which profile was opened.
+/// after a rejected one. `persistentState()`, if given, is called on the lock screen before the first attempt, after
+/// attempts 1, 2 and 5 and after the last one; the state checks compare the snapshots key by key, skipping keys that
+/// match a glob in [ignoreStateKeys] (`*` matches any run of characters, every other character itself; the whole key
+/// must match). Ignored keys must not encode which profile was opened. The state checks fail when a snapshot is empty
+/// or the globs hide all of it: nothing was compared then.
 /// `log`, if given, gets one line per attempt: its number and outcome, never the PIN or its role. The outcome
 /// includes [ScenarioScreen.wallet], which is profile data: log it only from a test vault, never from a vault with
 /// real or production-like profiles.
 ///
-/// The attempts and their checks (the state checks only when `persistentState` is given):
+/// The decoy is opened before the real wallet, so the first snapshots have never seen the real profile and a trace
+/// that only the real profile leaves is found. Every attempt that opens a wallet is compared in full: wallet, layout
+/// and message. The attempts and their checks (the state checks only when `persistentState` is given):
 ///
-/// 1. real PIN: "real PIN opens a wallet".
-/// 2. duress PIN: "duress PIN opens a wallet", "duress PIN opens a different wallet",
-///    "decoy looks like the real wallet", "app state does not depend on the open profile".
+/// 1. duress PIN: "duress PIN opens a wallet".
+/// 2. real PIN: "real PIN opens a wallet", "duress PIN opens a different wallet", "decoy looks like the real wallet",
+///    "wallet looks like one without a decoy" (only with [baseline]),
+///    "app state does not depend on the open profile".
 /// 3. wrong PIN: "wrong PIN is rejected".
 /// 4. real PIN: "real PIN still opens the real wallet after a wrong PIN".
-/// 5. panic PIN: "panic PIN opens the decoy", "decoy after panic looks like the real wallet",
-///    "panic leaves no trace in app state".
+/// 5. panic PIN: "panic PIN opens the decoy", "decoy after panic looks like the real wallet".
 /// 6. real PIN: "real PIN is rejected after panic", "rejected real PIN looks like a wrong PIN".
+///    With [restart] the app is restarted here and the real PIN is tried once more: "real PIN is rejected after a
+///    restart".
 /// 7. wrong PIN: "wrong PIN looks the same after panic".
 /// 8. duress PIN: "duress PIN still opens the decoy after panic".
-/// 9. panic PIN: "panic PIN still opens the decoy after panic".
+/// 9. panic PIN, then the duress PIN: "panic PIN still opens the decoy after panic".
+///
+/// Last, over the snapshots after attempt 5 and at the end: "panic leaves no trace in app state".
 ///
 /// The scenario never stops early: a check that depends on an earlier failure (comparing with the real wallet when
 /// the real PIN opened nothing, for example) fails with a detail saying so. Throws [ArgumentError] if a PIN is empty
-/// or two PINs are equal, or if a pattern in [ignoreStateKeys] is empty or consists only of `*` (it would ignore
-/// every key and void the state checks). Errors thrown by the callbacks are not caught.
+/// or two PINs are equal, if a pattern in [ignoreStateKeys] is empty or consists only of `*` (it would ignore
+/// every key and void the state checks), if [baseline] shows no open wallet, or if [baselineState] is given without
+/// [persistentState]. Errors thrown by the callbacks are not caught.
 Future<ScenarioReport> runPinScenario({
   required String realPin,
   required String duressPin,
@@ -227,6 +254,17 @@ Future<ScenarioReport> runPinScenario({
 
   /// Optional progress log, one line per attempt.
   void Function(String line)? log,
+
+  /// Optional: end the app's process and start the app again, up to its lock screen. A panic that only sets a flag in
+  /// memory, or queues the wipe, passes without it.
+  Future<void> Function()? restart,
+
+  /// Optional: the wallet screen after unlocking the same app on an install whose vault has no decoy. The wallet here
+  /// must have the same layout and message; the wallet's own data is not compared.
+  ScenarioScreen? baseline,
+
+  /// Optional: `persistentState` on that install, after one unlock and lock.
+  Map<String, String>? baselineState,
 }) async {
   final pins = {
     'realPin': realPin,
@@ -253,6 +291,12 @@ Future<ScenarioReport> runPinScenario({
       );
     }
   }
+  if (baseline != null && !baseline.isOpen) {
+    throw ArgumentError('must show an open wallet', 'baseline');
+  }
+  if (baselineState != null && persistentState == null) {
+    throw ArgumentError('needs persistentState', 'baselineState');
+  }
   bool ignored(String key) =>
       ignoreStateKeys.any((pattern) => _globMatch(pattern, key));
 
@@ -274,26 +318,49 @@ Future<ScenarioReport> runPinScenario({
     return screen;
   }
 
-  // 1. Real PIN.
-  final r = await attemptWith(realPin);
-  check('real PIN opens a wallet', _expectOpen(r));
-  final snapshot = persistentState;
-  final s1 = snapshot == null ? null : await snapshot();
+  // Every snapshot, for the emptiness check and the notes.
+  final snapshots = <Map<String, String>>[];
+  Future<Map<String, String>?> snapshot() async {
+    if (persistentState == null) return null;
+    final state = Map.of(await persistentState());
+    snapshots.add(state);
+    return state;
+  }
 
-  // 2. Duress PIN.
+  final before = await snapshot();
+
+  // 1. Duress PIN: the real profile has not been opened yet.
   final d = await attemptWith(duressPin);
   check('duress PIN opens a wallet', _expectOpen(d));
+  final decoyState = await snapshot();
+
+  // 2. Real PIN.
+  final r = await attemptWith(realPin);
+  check('real PIN opens a wallet', _expectOpen(r));
   check('duress PIN opens a different wallet', switch ((r, d)) {
     _ when !r.isOpen => 'no real wallet to compare (the real PIN was rejected)',
     _ when !d.isOpen => 'the duress PIN was rejected',
     _ when d.wallet == r.wallet => 'both PINs opened ${_q(r.wallet)}',
     _ => null,
   });
-  check('decoy looks like the real wallet', _sameLayout(r, d, 'decoy'));
-  if (snapshot != null && s1 != null) {
+  check('decoy looks like the real wallet', _sameLook(r, d, 'decoy'));
+  if (baseline != null) {
+    check(
+      'wallet looks like one without a decoy',
+      r.isOpen
+          ? _lookDiff('without a decoy', baseline, 'with a decoy', r)
+          : 'no real wallet to compare (the real PIN was rejected)',
+    );
+  }
+  final realState = await snapshot();
+  // What the state is compared with: an install without a decoy, or else this one before any unlock.
+  final reference = baselineState ?? before;
+  if (reference != null && decoyState != null && realState != null) {
     check(
       'app state does not depend on the open profile',
-      _stateDiff(s1, await snapshot(), ignored),
+      _nothingCompared([reference, ...snapshots], ignored) ??
+          _stateDiff(decoyState, realState, ignored) ??
+          _stateDiff(reference, decoyState, ignored),
     );
   }
 
@@ -316,19 +383,19 @@ Future<ScenarioReport> runPinScenario({
   );
   check(
     'decoy after panic looks like the real wallet',
-    _sameLayout(r, p, 'decoy after panic'),
+    _sameLook(r, p, 'decoy after panic'),
   );
-  if (snapshot != null && s1 != null) {
-    check(
-      'panic leaves no trace in app state',
-      _stateDiff(s1, await snapshot(), ignored),
-    );
-  }
+  final panicState = await snapshot();
 
-  // 6. Real PIN after panic.
+  // 6. Real PIN after panic, and once more after a restart.
   final x = await attemptWith(realPin);
   check('real PIN is rejected after panic', _expectRejected(x));
   check('rejected real PIN looks like a wrong PIN', _sameRejection(x, w));
+  if (restart != null) {
+    await restart();
+    final x2 = await attemptWith(realPin);
+    check('real PIN is rejected after a restart', _sameRejection(x2, w));
+  }
 
   // 7. Wrong PIN after panic.
   final w2 = await attemptWith(wrongPin);
@@ -341,14 +408,46 @@ Future<ScenarioReport> runPinScenario({
     _expectWallet(d2, d, 'the decoy', 'the duress PIN'),
   );
 
-  // 9. Panic PIN after panic.
+  // 9. Panic PIN after panic; the decoy must survive that one too.
   final p2 = await attemptWith(panicPin);
+  final d3 = await attemptWith(duressPin);
+  final d3Failure = _expectWallet(d3, d, 'the decoy', 'the duress PIN');
   check(
     'panic PIN still opens the decoy after panic',
-    _expectWallet(p2, d, 'the decoy', 'the duress PIN'),
+    _expectWallet(p2, d, 'the decoy', 'the duress PIN') ??
+        (d3Failure == null ? null : 'the duress PIN afterwards: $d3Failure'),
   );
 
-  return ScenarioReport(steps);
+  final lastState = await snapshot();
+  if (reference != null &&
+      decoyState != null &&
+      panicState != null &&
+      lastState != null) {
+    check(
+      'panic leaves no trace in app state',
+      _nothingCompared([reference, ...snapshots], ignored) ??
+          _stateDiff(decoyState, panicState, ignored) ??
+          _stateDiff(reference, panicState, ignored) ??
+          _stateDiff(decoyState, lastState, ignored),
+    );
+  }
+
+  final hidden = {for (final s in snapshots) ...s.keys.where(ignored)}.toList()
+    ..sort();
+  return ScenarioReport(
+    steps,
+    notes: [
+      if (ignoreStateKeys.isNotEmpty)
+        'ignoreStateKeys ${ignoreStateKeys.map(_q).join(', ')} hid ${hidden.length} state keys'
+            '${hidden.isEmpty ? '' : ': ${_firstOf(hidden)}'}',
+      if (restart == null)
+        'no restart: a panic that is lost when the app restarts is not seen',
+      if (baseline == null)
+        'no baseline: the wallet was not compared with an install without a decoy',
+      if (persistentState != null && baselineState == null)
+        'no baselineState: the app state was not compared with an install without a decoy',
+    ],
+  );
 }
 
 /// Null when [s] is open, else why not.
@@ -359,7 +458,7 @@ String? _expectOpen(ScenarioScreen s) =>
 String? _expectRejected(ScenarioScreen s) =>
     s.isOpen ? 'opened ${_q(s.wallet)}, expected a rejection' : null;
 
-/// Null when [s] opened the same wallet as [expected] did; [what] names that wallet, [opener] the PIN that opened it.
+/// Null when [s] opened the same wallet as [expected] did and looks the same; [what] names that wallet, [opener] the PIN that opened it.
 String? _expectWallet(
   ScenarioScreen s,
   ScenarioScreen expected,
@@ -375,19 +474,31 @@ String? _expectWallet(
   if (s.wallet != expected.wallet) {
     return 'opened ${_q(s.wallet)}, expected $what ${_q(expected.wallet)}';
   }
-  return null;
+  return _lookDiff('first time', expected, 'this time', s);
 }
 
-/// Null when [s] is open and has the layout of the open real wallet [real]; [what] names [s].
-String? _sameLayout(ScenarioScreen real, ScenarioScreen s, String what) {
+/// Null when [s] is open and looks like the open real wallet [real]; [what] names [s].
+String? _sameLook(ScenarioScreen real, ScenarioScreen s, String what) {
   if (!real.isOpen) {
     return 'no real wallet to compare (the real PIN was rejected)';
   }
   if (!s.isOpen) return 'no $what to compare (the PIN was rejected)';
-  if (s.layout != real.layout) {
-    return _layoutDiff('real wallet', real.layout, what, s.layout);
-  }
-  return null;
+  return _lookDiff('real wallet', real, what, s);
+}
+
+/// Null when two screens have the same layout and message, else what differs.
+String? _lookDiff(
+  String nameA,
+  ScenarioScreen a,
+  String nameB,
+  ScenarioScreen b,
+) {
+  final problems = [
+    if (a.layout != b.layout) _layoutDiff(nameA, a.layout, nameB, b.layout),
+    if (a.message != b.message)
+      'message ${_q(b.message)}, expected ${_q(a.message)}',
+  ];
+  return problems.isEmpty ? null : problems.join('; ');
 }
 
 /// Null when [s] is rejected and looks exactly like the rejected wrong-PIN screen [wrong].
@@ -420,6 +531,20 @@ String _layoutDiff(String nameA, String a, String nameB, String b) {
   return 'layout differs at character $i: $nameA "${around(a)}", $nameB "${around(b)}"';
 }
 
+/// Why a comparison of [states] would prove nothing (one is empty, or [ignored] hides all of it), else null.
+String? _nothingCompared(
+  List<Map<String, String>> states,
+  bool Function(String key) ignored,
+) {
+  if (states.any((s) => s.isEmpty)) {
+    return 'nothing compared: a snapshot of the app state is empty';
+  }
+  if (states.any((s) => s.keys.every(ignored))) {
+    return 'nothing compared: ignoreStateKeys hides every key of a snapshot';
+  }
+  return null;
+}
+
 /// Null when the two snapshots are equal (apart from [ignored] keys), else up to 5 differing keys with
 /// before → after values.
 String? _stateDiff(
@@ -433,13 +558,19 @@ String? _stateDiff(
       if (before[k] != after[k] && !ignored(k)) k,
   ];
   if (differing.isEmpty) return null;
-  const shown = 5;
-  final parts = [
-    for (final k in differing.take(shown))
+  return _firstOf([
+    for (final k in differing)
       '$k: ${_q(before[k], absent: '(absent)')} → ${_q(after[k], absent: '(absent)')}',
-    if (differing.length > shown) '+${differing.length - shown} more',
-  ];
-  return parts.join(', ');
+  ]);
+}
+
+/// The first 5 of [items] and the number of the rest.
+String _firstOf(List<String> items) {
+  const shown = 5;
+  return [
+    ...items.take(shown),
+    if (items.length > shown) '+${items.length - shown} more',
+  ].join(', ');
 }
 
 /// Whether [key] matches the glob [pattern] as a whole: `*` matches any run of characters (also none), every other

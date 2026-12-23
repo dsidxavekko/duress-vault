@@ -28,6 +28,46 @@ Future<void> _openMenu(WidgetTester tester) async {
   await tester.pumpAndSettle();
 }
 
+/// Chooses "Reset demo" in the open menu and confirms it.
+Future<void> _reset(WidgetTester tester) async {
+  await tester.tap(find.text('Reset demo'));
+  await tester.pumpAndSettle();
+  await tester.tap(find.byKey(const Key('confirmReset')));
+}
+
+/// The setup form with a valid entry in every field; [changes] replaces some of them.
+Future<Map<String, String>?> _submitSetup(
+  WidgetTester tester, [
+  Map<String, String> changes = const {},
+]) async {
+  Map<String, String>? submitted;
+  await tester.pumpWidget(
+    _app(SetupScreen(key: UniqueKey(), onCreate: (v) async => submitted = v)),
+  );
+  for (final e in {..._setup, ..._repeats, ...changes}.entries) {
+    await tester.enterText(find.byKey(Key(e.key)), e.value);
+  }
+  await tester.ensureVisible(find.byKey(const Key('create')));
+  await tester.tap(find.byKey(const Key('create')));
+  await tester.pump();
+  return submitted;
+}
+
+const _setup = {
+  'realPin': '482915',
+  'realName': 'Savings',
+  'realBalance': '1',
+  'decoyPin': '135791',
+  'decoyName': 'Everyday',
+  'decoyBalance': '2',
+  'panicPin': '246802',
+};
+const _repeats = {
+  'realPinRepeat': '482915',
+  'decoyPinRepeat': '135791',
+  'panicPinRepeat': '246802',
+};
+
 void main() {
   group('LockScreen', () {
     testWidgets(
@@ -100,6 +140,13 @@ void main() {
       await _openMenu(tester);
       await tester.tap(find.text('Reset demo'));
       await tester.pumpAndSettle();
+      expect(resets, 0, reason: 'asks first');
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(resets, 0);
+      await _openMenu(tester);
+      await _reset(tester);
+      await tester.pumpAndSettle();
       expect(resets, 1);
     });
 
@@ -123,7 +170,7 @@ void main() {
           ),
         );
         await _openMenu(tester);
-        await tester.tap(find.text('Reset demo'));
+        await _reset(tester);
         await tester.pumpAndSettle();
         expect(resets, 1);
 
@@ -210,24 +257,16 @@ void main() {
           ),
         ),
       );
-      const values = {
-        'realPin': '111111',
-        'realName': 'Before',
-        'realBalance': '1',
-        'decoyPin': '222222',
-        'decoyName': 'Decoy',
-        'decoyBalance': '2',
-        'panicPin': '333333',
-      };
-      for (final e in values.entries) {
+      final fields = {..._setup, ..._repeats};
+      for (final e in fields.entries) {
         await tester.enterText(find.byKey(Key(e.key)), e.value);
       }
       await tester.ensureVisible(find.byKey(const Key('create')));
       await tester.tap(find.byKey(const Key('create')));
       await tester.pump();
       expect(find.text('Creating…'), findsOneWidget);
-      expect(submitted, values);
-      for (final key in values.keys) {
+      expect(submitted, _setup);
+      for (final key in fields.keys) {
         expect(
           tester.widget<TextField>(find.byKey(Key(key))).readOnly,
           isTrue,
@@ -238,7 +277,7 @@ void main() {
       create.completeError(StateError('storage full'));
       await tester.pumpAndSettle();
       expect(find.textContaining('Could not create the vault'), findsOneWidget);
-      for (final key in values.keys) {
+      for (final key in fields.keys) {
         expect(
           tester.widget<TextField>(find.byKey(Key(key))).readOnly,
           isFalse,
@@ -247,6 +286,95 @@ void main() {
       }
     },
   );
+
+  group('SetupScreen', () {
+    testWidgets('refuses a panic PIN that a typing error can hit', (
+      tester,
+    ) async {
+      // One or two typing errors away from the real or the duress PIN.
+      for (final pin in [
+        '482916',
+        '482906',
+        '4829155',
+        '482951',
+        '842951',
+        '135792',
+        '135719',
+      ]) {
+        final submitted = await _submitSetup(tester, {
+          'panicPin': pin,
+          'panicPinRepeat': pin,
+        });
+        expect(submitted, isNull, reason: pin);
+        expect(find.textContaining('too close'), findsOneWidget, reason: pin);
+      }
+      expect(await _submitSetup(tester), _setup);
+    });
+
+    testWidgets('asks for every PIN twice', (tester) async {
+      for (final key in _repeats.keys) {
+        expect(await _submitSetup(tester, {key: '999999'}), isNull);
+        expect(find.textContaining('are not the same'), findsOneWidget);
+        expect(await _submitSetup(tester, {key: ''}), isNull);
+        expect(find.text('Fill in every field'), findsOneWidget);
+      }
+    });
+
+    testWidgets('does not trim a PIN: a space is refused', (tester) async {
+      for (final pin in [' 482915', '482915 ', '482 915']) {
+        final submitted = await _submitSetup(tester, {
+          'realPin': pin,
+          'realPinRepeat': pin,
+        });
+        expect(submitted, isNull, reason: '"$pin"');
+        expect(find.text('PINs must not contain spaces'), findsOneWidget);
+      }
+      final submitted = await _submitSetup(tester, {'realName': ' Savings '});
+      expect(submitted?['realName'], 'Savings');
+    });
+
+    testWidgets('is emptied when the app is locked', (tester) async {
+      Future<void> show(int locks) => tester.pumpWidget(
+        _app(SetupScreen(locks: locks, onCreate: (_) async {})),
+      );
+      await show(0);
+      for (final e in {..._setup, ..._repeats}.entries) {
+        await tester.enterText(find.byKey(Key(e.key)), e.value);
+      }
+      await show(1);
+      for (final key in [..._setup.keys, ..._repeats.keys]) {
+        final field = tester.widget<TextField>(find.byKey(Key(key)));
+        expect(field.controller!.text, isEmpty, reason: key);
+      }
+    });
+  });
+
+  testWidgets('no field lets the keyboard or autofill keep its text', (
+    tester,
+  ) async {
+    Map<String, dynamic> config() => tester.testTextInput.setClientArgs!;
+    await tester.pumpWidget(
+      _app(LockScreen(onUnlock: (_) async => false, onReset: () async {})),
+    );
+    await tester.showKeyboard(find.byKey(const Key('pinField')));
+    final configs = {'pinField': config()};
+    await tester.pumpWidget(_app(SetupScreen(onCreate: (_) async {})));
+    for (final key in [..._setup.keys, ..._repeats.keys]) {
+      await tester.showKeyboard(find.byKey(Key(key)));
+      configs[key] = config();
+    }
+    for (final MapEntry(:key, value: c) in configs.entries) {
+      final pin = key.toLowerCase().contains('pin');
+      expect(c['obscureText'], pin, reason: key);
+      if (pin) {
+        expect((c['inputType'] as Map)['password'], isTrue, reason: key);
+      }
+      expect(c['autofill'], isNull, reason: key);
+      expect(c['autocorrect'], isFalse, reason: key);
+      expect(c['enableSuggestions'], isFalse, reason: key);
+      expect(c['enableIMEPersonalizedLearning'], isFalse, reason: key);
+    }
+  });
 
   group('DemoApp', () {
     late Directory dir;
@@ -272,7 +400,7 @@ void main() {
           if (call.method != 'deviceSecret') return Future.value();
           // The first call only checks that the platform can provide a secret.
           return calls.where((m) => m == 'deviceSecret').length == 1
-              ? Future.value(Uint8List(32))
+              ? Future.value(Uint8List(32)..fillRange(0, 32, 7))
               : secret();
         },
       );
@@ -336,7 +464,7 @@ void main() {
       pending.completeError(PlatformException(code: 'keystore'));
       await tester.pumpAndSettle();
       await _openMenu(tester);
-      await tester.tap(find.text('Reset demo'));
+      await _reset(tester);
       await tester.runAsync(() async {
         for (
           var i = 0;
