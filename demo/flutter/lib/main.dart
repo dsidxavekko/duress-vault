@@ -140,6 +140,17 @@ Future<void> _setup(String path, Map<String, String> v) => _withSecret(
           throw ArgumentError('Wallet name or balance is too long.');
         }
       }
+      // The library creates the lock file on first use. Let it do so under the final name now: otherwise the file would
+      // appear with the first unlock and show that the wallet has been opened since setup.
+      final published = Vault.withFile(
+        path: path,
+        config: VaultConfig(deviceSecret: secret),
+      );
+      try {
+        published.isInitialized();
+      } finally {
+        published.dispose();
+      }
       SetupFiles(path).create((draft) {
         final vault = Vault.withFile(
           path: draft,
