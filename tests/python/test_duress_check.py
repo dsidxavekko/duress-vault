@@ -142,18 +142,18 @@ class CleanApp(unittest.TestCase):
         # Spaces around `.` in a long chain made the qualifier regex backtrack exponentially (hours on 120 chars).
         files = good_app()
         files["lib/chain.dart"] = "void f() { " + "a  ." * 40 + "a  ! b(); }\n"
-        start = time.monotonic()
+        start = time.process_time()
         scan(files)
-        self.assertLess(time.monotonic() - start, 5)
+        self.assertLess(time.process_time() - start, 5)
 
     def test_long_chain_in_an_sdk_path_scans_fast(self):
         # The `receiver.blobName(` token backtracked exponentially on `A .A .A …(` (CodeQL).
         files = good_app()
         files["lib/sdk.dart"] = ("Future<void> f() async { final db = File('${(await getApplicationSupportDirectory())"
                                  ".path}/' + A" + " .A" * 40 + "(x) + s.blobName('bdk.sqlite')); }\n")
-        start = time.monotonic()
+        start = time.process_time()
         scan(files)
-        self.assertLess(time.monotonic() - start, 5)
+        self.assertLess(time.process_time() - start, 5)
 
     def test_name_declarations_and_uses_scan_fast(self):
         # The declaration words, `name ( ) =` and `blobName(` patterns must not backtrack on long runs.
@@ -166,17 +166,17 @@ class CleanApp(unittest.TestCase):
             "void d() { s.blobName(" + " " * 50000 + "); }\n"
             "void e() { final p = (await getApplicationSupportDirectory()).path + walletDb;" + " " * 50000 + "}\n"
             "void f() { final x = " + "walletDb ( ) " * 100 + "; }\n")
-        start = time.monotonic()
+        start = time.process_time()
         scan(files)
         # About 2 s locally and grows linearly with the input; the bound catches backtracking, not slow runners.
-        self.assertLess(time.monotonic() - start, 20)
+        self.assertLess(time.process_time() - start, 20)
 
     def test_member_chain_root_is_linear(self):
         # A regex for the receiver of a member backtracked exponentially on `A.A .A .A …(` (CodeQL).
-        start = time.monotonic()
+        start = time.process_time()
         for chain in ("A.A" + " .A" * 100000 + "(", "A.A" + " .A" * 100000):
             dc.Scanner._chain_root(chain)
-        self.assertLess(time.monotonic() - start, 5)
+        self.assertLess(time.process_time() - start, 5)
         for before, root in (("paths", True), ("x = Store", True), ("a ?. b", True), ("this.dir", True),
                              ("File(x)", False), ("ctx.getFilesDir()", False), (".x1", True), ("1x1", True),
                              ("context", False)):
@@ -1374,9 +1374,9 @@ let e = VaultConfig(deviceSecret: s, minUnlockMs: slowest)
                 f"final y = VaultConfig(deviceSecret: s, minUnlockMs: {long_sum});\n"
                 f"final z = VaultConfig(deviceSecret: s, minUnlockMs: {nested});\n"
                 "final w = VaultConfig(deviceSecret: s, minUnlockMs: " + "0_" * 5000 + "x);\n")
-        start = time.monotonic()
+        start = time.process_time()
         self.assertEqual(self.findings("lib/long.dart", code), [])
-        self.assertLess(time.monotonic() - start, 5)
+        self.assertLess(time.process_time() - start, 5)
 
     def test_test_directories_are_skipped(self):
         # Low KDF settings and no padding are normal in tests, which the scan skips by default.
@@ -1398,9 +1398,9 @@ class DeviceSecretFlow(unittest.TestCase):
     def test_long_chain_as_secret_scans_fast(self):
         # The helper-call regex backtracked exponentially on `A .A .A …(` (CodeQL).
         code = "final c = VaultConfig(deviceSecret: A" + " .A" * 40 + "(, minUnlockMs: 750);\n"
-        start = time.monotonic()
+        start = time.process_time()
         self.assertEqual(self.ds("lib/c.dart", code), [])
-        self.assertLess(time.monotonic() - start, 5)
+        self.assertLess(time.process_time() - start, 5)
 
     def test_dart_cleared(self):
         self.assertEqual(self.ds("lib/c.dart", """\
@@ -1783,9 +1783,9 @@ fun a(ctx: Context) { File(ctx.filesDir, name()) }
         files["lib/ctor.dart"] = "class A {\n" + "".join(f"  A{i}(this.n{i});\n" for i in range(2000)) + "}\n"
         files["lib/chain.dart"] = ("void c(String n) { " + "A(" * 3000 + "n" + ")" * 3000 + "; }\n"
                                    + "void d() { c(" + "x  .  " * 20000 + "y); }\n")
-        start = time.monotonic()
+        start = time.process_time()
         scan(files)
-        self.assertLess(time.monotonic() - start, 20)
+        self.assertLess(time.process_time() - start, 20)
 
 
 class SecretSourceFlow(unittest.TestCase):
@@ -1953,7 +1953,7 @@ func b(field: UITextField, vault: Vault) throws {
     let w = field.placeholder ?? ""
     os_log("%@", w)
 }
-"""), [("log-leak", 5), ("log-leak", 13), ("storage-key", 3), ("storage-key", 6)])
+"""), [("clipboard-seed", 7), ("log-leak", 5), ("log-leak", 13), ("storage-key", 3), ("storage-key", 6)])
 
     def test_secure_storage_is_where_a_device_secret_belongs(self):
         self.assertEqual(self.flow("lib/s.dart", """\
@@ -1965,10 +1965,10 @@ Future<void> a(Uint8List deviceSecret, FlutterSecureStorage store) async {
 
     def test_long_input_scans_fast(self):
         code = "void a() {\n" + "val x = y = " * 4000 + "\n" + " " * 100000 + "\nunlock(" + "(" * 5000 + "\n" * 30000 + "}\n"
-        start = time.monotonic()
+        start = time.process_time()
         self.flow("android/app/src/main/kotlin/w/Long.kt", code)
         self.flow("lib/long.dart", "final t = " + "a.trim() " * 5000 + "\n" + "x = " * 20000 + ";\n")
-        self.assertLess(time.monotonic() - start, 10)
+        self.assertLess(time.process_time() - start, 10)
 
 
 class Cli(unittest.TestCase):
@@ -2103,6 +2103,100 @@ class DeviceReports(unittest.TestCase):
         self.assertIn("PIN scenario   PASS     all 15 checks passed (android, ", out)
         self.assertIn("unlock timing  PASS     largest |t| = 1.20 (real vs panic) < 4.5", out)
         self.assertIn("PASS: static scan, PIN scenario and unlock timing all passed", out)
+
+    def test_every_device_needs_every_part(self):
+        ios = self.edit(timing_line(), device="ios")
+        code, _, parts, r = self.parts(scenario_line(), ios)
+        self.assertEqual(code, 1)
+        missing = sorted((p["check"], p["device"]) for p in r["parts"] if p["result"] == "missing")
+        self.assertEqual(missing, [("pin-scenario", "ios"), ("unlock-timing", "android")])
+        _, out = self.run_all(scenario_line(), ios)
+        self.assertIn("unlock timing on android", out)
+        self.assertIn("PIN scenario on ios", out)
+        for form in ("--summary", "--format=markdown"):
+            _, out = self.run_all(scenario_line(), ios, args=("--all", form))
+            self.assertRegex(out, r"unlock timing \(device 1\) (\| )?NOT RUN")
+            self.assertNotIn("android", out)
+        both = (scenario_line(), self.edit(timing_line(), device="android"), self.edit(scenario_line(), device="ios"), ios)
+        self.assertEqual(self.run_all(*both)[0], 0)
+
+    def test_reports_of_different_runs_fail(self):
+        one, two = self.edit(scenario_line(), run_id="1"), self.edit(timing_line(), run_id="2")
+        code, out = self.run_all(one, two)
+        self.assertEqual(code, 1)
+        self.assertIn("different runs", out)
+        self.assertEqual(self.run_all(one, self.edit(timing_line(), run_id="1"))[0], 0)
+
+    def test_impossible_reports_are_refused(self):
+        def outcomes(**bad):
+            return {l: {"n": 30, "median_ms": 800.0, **bad} for l in ("real", "duress", "panic", "wrong")}
+
+        timing, scenario = timing_line(), scenario_line()
+        for line in (self.edit(timing, outcomes=outcomes(n=1)), self.edit(timing, outcomes=outcomes(n=-7)),
+                     self.edit(timing, outcomes=outcomes(median_ms=0)), self.edit(timing, outcomes=outcomes(median_ms=-5)),
+                     self.edit(timing, outcomes=outcomes(n=10 ** 400)), self.edit(timing, threshold=10 ** 400),
+                     self.edit(timing, format=True), self.edit(timing, format=1.0),
+                     timing.replace('"t": 0.3', '"t": 9, "t": 0.3', 1),
+                     scenario.replace('"passed": true', '"passed": false, "passed": true', 1),
+                     dc.REPORT_PREFIX + "[" * 100000,
+                     timing.replace(dc.REPORT_PREFIX, "duress-check-report:"),
+                     timing.replace(dc.REPORT_PREFIX, "check-report: ")):
+            err = io.StringIO()
+            with self.subTest(line=line[:80]), mock.patch.object(sys, "stderr", err):
+                self.assertEqual(self.run_all(line), (2, ""))
+                self.assertIn("device.log:2", err.getvalue())
+
+    def test_short_medians_are_a_warning(self):
+        fast = {l: {"n": 30, "median_ms": 60.0} for l in ("real", "duress", "panic", "wrong")}
+        code, out = self.run_all(scenario_line(), self.edit(timing_line(), outcomes=fast))
+        self.assertEqual(code, 0)
+        self.assertIn("WARNING: a median of 60 ms", out)
+
+    def test_run_id_needs_a_report(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(sys, "stderr", io.StringIO()) as err:
+            write(d, good_app())
+            self.assertEqual(dc.main([d, "--run-id", "7"]), 2)
+            self.assertIn("--device-report", err.getvalue())
+
+    # What the scenario and the timing check of the library write, with a key name of the app in the first one.
+    NOTES = ["ignoreStateKeys pref:*_at hid 2 state keys: pref:vendor_at, pref:other_at",
+             "no restart: a panic that is lost when the app restarts is not seen",
+             "no baseline: the wallet was not compared with an install without a decoy",
+             "no baselineState: the app state was not compared with an install without a decoy"]
+    TIMING_NOTE = "no prepare: typing the PIN is part of the measured time and can hide a difference"
+
+    @staticmethod
+    def edit(line, **changes):
+        prefix, payload = line.split(dc.REPORT_PREFIX)
+        return prefix + dc.REPORT_PREFIX + json.dumps({**json.loads(payload), **changes})
+
+    def test_notes_are_shown_and_never_fail(self):
+        lines = (self.edit(scenario_line(), notes=self.NOTES), self.edit(timing_line(), notes=[self.TIMING_NOTE]))
+        strict = ("--all", "--strict")
+        code, out = self.run_all(*lines, args=strict)
+        self.assertEqual(code, 0, out)
+        for note in self.NOTES + [self.TIMING_NOTE]:
+            self.assertIn(f"NOTE: {note}", out)
+        code, _, _, r = self.parts(*lines, args=strict)
+        self.assertEqual((code, [p.get("notes") for p in r["parts"]]), (0, [None, self.NOTES, [self.TIMING_NOTE]]))
+        for form in (("--summary",), ("--format", "markdown")):
+            code, out = self.run_all(*lines, args=strict + form)
+            self.assertEqual(code, 0, out)
+            for label in ("ignoreStateKeys hid 2 state keys", "no restart", "no baseline\n", "no baselineState",
+                          "no prepare"):
+                self.assertIn(label, out)
+            self.assertNotIn("vendor", out)  # these formats show nothing the app wrote
+        _, out = self.run_all(self.edit(scenario_line(), notes=["pref:vendor | x"]), args=("--summary",))
+        self.assertIn("note: other note", out)
+
+    def test_notes_are_validated_and_escaped(self):
+        for bad in ("text", None, {"a": 1}, [1], [None], [["x"]], [""], [" "], ["x"] * 21, ["x" * 4001]):
+            for line in (scenario_line(), timing_line()):
+                payload = self.edit(line, notes=bad).split(dc.REPORT_PREFIX)[1]
+                with self.subTest(notes=str(bad)[:20]), self.assertRaisesRegex(dc.ReportError, "notes"):
+                    dc.parse_report_line(payload, "log:1")
+        _, out = self.run_all(self.edit(scenario_line(), notes=["a\n\x1b[2JPASS\u202e##[error]x"]), args=())
+        self.assertIn(r"NOTE: a\x0a\x1b[2JPASS\u202e## [error]x", out)
 
     def test_missing_part_fails_only_with_all(self):
         code, out = self.run_all(scenario_line())
@@ -2529,6 +2623,601 @@ class NotScanned(unittest.TestCase):
         stdin = io.TextIOWrapper(io.BytesIO(b"\xff\xfe\x00"), encoding="utf-8")
         with mock.patch.object(sys, "stdin", stdin), self.assertRaisesRegex(dc.ReportError, "not UTF-8 text"):
             dc.read_device_reports(["-"])
+
+
+class Misses(unittest.TestCase):
+    """Everyday forms of a leak, each added alone to the clean app: the rule must fire on that file."""
+
+    PATHS = {"dart": "lib/leak.dart", "kt": "android/app/src/main/kotlin/w/Leak.kt",
+             "java": "android/app/src/main/java/w/Leak.java", "swift": "ios/Runner/Leak.swift",
+             "objc": "ios/Runner/Leak.m", "js": "src/leak.tsx",
+             "layout": "android/app/src/main/res/layout/leak.xml"}
+    LAYOUT = '<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android">\n  %s\n</LinearLayout>\n'
+
+    def leaks(self, lang, code):
+        app = good_app()
+        app[self.PATHS[lang]] = self.LAYOUT % code if lang == "layout" else code + "\n"
+        return {f.rule for f in scan(app) if f.path == self.PATHS[lang]}
+
+    def table(self, rule, rows):
+        for lang, code in rows:
+            with self.subTest(lang=lang, code=code[:90]):
+                self.assertIn(rule, self.leaks(lang, code))
+
+    def test_logs(self):
+        self.table("log-leak", [
+            ("dart", "void f() => FirebaseCrashlytics.instance.log('decoy opened');"),
+            ("kt", 'fun f() { FirebaseCrashlytics.getInstance().log("decoy opened") }'),
+            ("swift", 'func f() { Crashlytics.crashlytics().log("decoy opened") }'),
+            ("js", "export const f = () => crashlytics().log('decoy opened');"),
+            ("dart", "void f() => FirebaseAnalytics.instance.logScreenView(screenName: 'DuressPinSetup');"),
+            ("swift", 'func f() { Mixpanel.mainInstance().track(event: "duress_unlock") }'),
+            ("kt", 'fun f() { amplitude.track("duress_unlock") }'),
+            ("dart", "void f() => Posthog().capture(eventName: 'duress_unlock');"),
+            ("dart", "void f() => Sentry.configureScope((scope) => scope.setTag('profile', 'decoy'));"),
+            ("js", "export const f = () => Bugsnag.leaveBreadcrumb('decoy opened');"),
+            ("kt", 'fun f() { logger.info { "opened decoy profile" } }'),
+            ("kt", 'fun f() { logger.error(e) { "opened decoy profile" } }'),
+            ("kt", 'fun f() { Logger.withTag("Vault").i { "opened decoy profile" } }'),
+            ("kt", 'fun f() { Napier.d("opened decoy profile") }'),
+            ("kt", 'class A(private val appLogger: AppLogger) { fun f() { appLogger.debug("decoy opened") } }'),
+            ("swift", 'func f() { Logger.vault.info("opened decoy profile") }'),
+            ("swift", 'func f() { DDLogInfo("opened decoy profile") }'),
+            ("swift", 'func f() { dump("decoy") }'),
+            ("objc", 'void f(void) { os_log_info(OS_LOG_DEFAULT, "opened decoy profile"); }'),
+            ("dart", "void f() => Logger().i('opened decoy profile');"),
+            ("dart", "void f(WidgetRef ref) => ref.read(loggerProvider).i('opened decoy profile');"),
+            ("dart", "void f() => getIt<Logger>().i('opened decoy profile');"),
+            ("dart", "void f() => talker.info('opened decoy profile');"),
+            ("dart", "void f() => stdout.writeln('opened decoy profile');"),
+            ("js", "export const f = () => Reactotron.log('opened decoy profile');"),
+            ("js", "export const f = () => walletLog.debug('opened decoy profile');"),
+            ("js", "export const f = (pin: string) => console.log(pin);"),
+            ("kt", 'fun f(admin: Admin) { Log.d("W", "loaded ${admin.profiles().size}") }'),
+            ("dart", "void f(Admin admin) => debugPrint('n: ${admin.profiles().length}');"),
+            ("kt", 'fun f() { Log.d("W", "openduresswallet") }'),
+        ])
+
+    def test_settings(self):
+        self.table("storage-key", [
+            ("dart", "Future<void> f() async { final box = Hive.box('s'); await box.put('isDecoy', true); }"),
+            ("dart", "bool f() => Hive.box('s').get('duressEnabled', defaultValue: false);"),
+            ("dart", "Box<Wallet> f() => Hive.box<Wallet>('decoy_wallets');"),
+            ("dart", "Future<void> f(Box box, String mnemonic) => box.put('w', mnemonic);"),
+            ("dart", "final _box = GetStorage();\nvoid f() => _box.write('duressEnabled', true);"),
+            ("dart", "final kv = MMKV.defaultMMKV();\nvoid f() => kv.encodeBool('duressEnabled', true);"),
+            ("dart", "Future<void> f(Database db) => db.insert('wallets', {'id': 1, 'is_decoy': 1});"),
+            ("dart", "Future<void> f(Database db) => db.execute('ALTER TABLE wallets ADD COLUMN is_decoy INTEGER');"),
+            ("dart", "Future<void> f(SharedPreferences p) => p.setBool('duressmode', true);"),
+            ("kt", 'fun f(c: Context, k: MasterKey) = EncryptedSharedPreferences.create(c, "duress_prefs", k)'),
+            ("kt", 'val Context.store by preferencesDataStore(name = "duress_settings")'),
+            ("kt", 'fun f() { MMKV.defaultMMKV().encode("duress_enabled", true) }'),
+            ("kt", 'val kv = MMKV.mmkvWithID("decoy")'),
+            ("kt", 'class S(private val settings: Settings) { fun f() { settings["duress_enabled"] = true } }'),
+            ("kt", 'class S(prefs: SharedPreferences) { var on by prefs.boolean("duress_enabled", false) }'),
+            ("kt", "suspend fun f(c: Context, pin: String) { c.dataStore.edit { it[HASH] = pin } }"),
+            ("kt", "suspend fun f(s: Store, mnemonic: String) = s.edit { prefs -> prefs[Keys.W] = mnemonic }"),
+            ("kt", 'data class E(@ColumnInfo(name = "is_decoy") val flag: Boolean)'),
+            ("kt", 'fun f(db: SQLiteDatabase) { db.insert("w", null, ContentValues().apply { put("is_decoy", 1) }) }'),
+            ("swift", 'let d = UserDefaults(suiteName: "group.wallet.duress")!'),
+            ("swift", 'func f() { UserDefaults.standard["duressEnabled"] = true }'),
+            ("swift", 'extension Defaults.Keys { static let mode = Key<Bool>("duressEnabled", default: false) }'),
+            ("swift", 'func f(_ pin: String) { keychain["duressPin"] = pin }'),
+            ("swift", 'func f(t: TableDefinition) { t.column("is_decoy", .boolean) }'),
+            ("swift", 'func f() { UserDefaults.standard.set(true, forKey: "fakepin") }'),
+            ("objc", 'void f(void) { [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"duressEnabled"]; }'),
+            ("js", "const storage = new MMKV();\nexport const f = () => storage.set('duressEnabled', true);"),
+            ("js", "export const useDuress = () => useMMKVBoolean('duressEnabled');"),
+            ("js", "export const f = (v: string) => SecureStore.setItemAsync('duressPin', v);"),
+            ("js", "export const cfg = { key: 'duress', storage: AsyncStorage };"),
+            ("js", "const KEYS = { MODE: 'duress_enabled' };\nexport const f = () => AsyncStorage.setItem(KEYS.MODE, '1');"),
+            ("js", "export const f = (mnemonic: string) => AsyncStorage.setItem('w', mnemonic);"),
+            ("js", "export const f = (db: DB) => db.executeSync('CREATE TABLE w (id TEXT, is_decoy INTEGER)');"),
+        ])
+
+    def test_plain_files(self):
+        self.table("storage-key", [
+            ("dart", "void f(File f, String mnemonic) => f.writeAsStringSync(mnemonic);"),
+            ("dart", "void f(File f, String mnemonic) { final sink = f.openWrite(); sink.write(mnemonic); }"),
+            ("kt", 'fun f(c: Context, seed: ByteArray) { c.openFileOutput("w", 0).use { it.write(seed) } }'),
+            ("kt", "fun f(file: File, mnemonic: String) = file.bufferedWriter().use { it.write(mnemonic) }"),
+            ("swift", "func f(p: String, seed: Data) { FileManager.default.createFile(atPath: p, contents: seed) }"),
+            ("swift", "func f(h: FileHandle, seed: Data) throws { try h.write(contentsOf: seed) }"),
+        ])
+
+    def test_clipboard(self):
+        self.table("clipboard-seed", [
+            ("js", "export const f = (mnemonic: string) => Clipboard.setString(mnemonic);"),
+            ("js", "export const f = async (mnemonic: string) => { await Clipboard.setStringAsync(mnemonic); };"),
+            ("js", "export const f = (mnemonic: string) => navigator.clipboard.writeText(mnemonic);"),
+            ("js", "const [, setString] = useClipboard();\nexport const f = (mnemonic: string) => setString(mnemonic);"),
+            ("swift", 'func f(words: [String]) { UIPasteboard.general.string = words.joined(separator: " ") }'),
+            ("swift", "func f(m: String) { let text = mnemonic; UIPasteboard.general.string = text }"),
+            ("swift", "func f(mnemonic: String) { let pb = UIPasteboard.general\n  pb.string = mnemonic }"),
+            ("swift", "func f(mnemonic: String) { UIPasteboard.general.setItems([[type: mnemonic]], options: [:]) }"),
+            ("swift", "func f(pin: String) { UIPasteboard.general.string = pin }"),
+            ("objc", "void f(NSString *mnemonic) { [UIPasteboard generalPasteboard].string = mnemonic; }"),
+            ("objc", "void f(NSString *mnemonic) { [[UIPasteboard generalPasteboard] setString:mnemonic]; }"),
+            ("kt", "suspend fun f(mnemonic: String) { clipboard.setClipEntry(mnemonic.toClipEntry()) }"),
+            ("kt", "fun f(cm: ClipboardManager, label: String, words: List<String>) {\n"
+                   '    cm.setPrimaryClip(ClipData.newPlainText(label, words.joinToString(" ")))\n}'),
+            ("dart", "void f(String mnemonic) => FlutterClipboard.copy(mnemonic);"),
+            ("dart", "void f(String mnemonic) => item.add(Formats.plainText(mnemonic));"),
+        ])
+
+    def test_file_names(self):
+        self.table("file-name", [
+            ("kt", 'fun f(c: Context) = c.getDatabasePath("decoywallet.db")'),
+            ("kt", 'fun f(c: Context) = Connection("${c.filesDir}/decoy.sqlite")'),
+            ("kt", 'fun f(c: Context) = AndroidSqliteDriver(WalletDb.Schema, c, "decoy_wallet")'),
+            ("kt", 'fun f(c: Context) = c.openOrCreateDatabase("decoy_wallet", 0, null)'),
+            ("kt", 'fun f(c: Context) = c.filesDir.toOkioPath() / "decoy"'),
+            ("swift", 'func f() -> URL { URL.documentsDirectory.appending(path: "decoy") }'),
+            ("swift", 'func f(d: String) throws -> Connection { try Connection("\\(d)/decoy.sqlite3") }'),
+            ("swift", 'let container = NSPersistentContainer(name: "DecoyWallet")'),
+            ("dart", "Database f(Directory dir) => sqlite3.open('${dir.path}/decoy.sqlite');"),
+            ("dart", "QueryExecutor f() => driftDatabase(name: 'decoy_wallet');"),
+            ("dart", "Future<Isar> f(Directory dir) => Isar.open([S], directory: dir.path, name: 'decoy');"),
+            ("dart", "String f(Directory dir) => '${dir.path}/decoy_wallet';"),
+            ("js", "export const f = (d: string) => RNFS.writeFile(`${RNFS.DocumentDirectoryPath}/decoy.json`, d);"),
+            ("js", "export const f = () => SQLite.openDatabaseAsync('decoy');"),
+        ])
+
+    def test_names_built_from_a_profile(self):
+        self.table("per-profile-name", [
+            ("dart", "File f(Directory dir, S s) => File('${dir.path}/w_${session.profileId}.db');"),
+            ("dart", "File f(Directory dir) => File('${dir.path}/w_${widget.profile.id}.db');"),
+            ("dart", "Future<Box> f(S session) => Hive.openBox('w_${session.profileId}');"),
+            ("kt", 'fun f(d: File, state: UiState) = File(d, "w_${state.profile.id}.db")'),
+            ("kt", 'fun f(d: File, profileId: Int) = File(d, "w_%d.db".format(profileId))'),
+            ("swift", 'func f(d: URL, s: S) -> URL { d.appendingPathComponent("w_\\(s.profileId).db") }'),
+            ("js", "export const f = (s: S) => AsyncStorage.setItem(`w_${s.profile.id}`, '1');"),
+        ])
+        self.assertEqual(self.leaks("dart", "File f(D dir) => File('${dir.path}/${user.profileImageUrl}');"), set())
+
+    def test_key_names(self):
+        self.table("keystore-alias", [
+            ("swift", 'func q() { query[kSecAttrAccount as String] = "decoy-key" }'),
+            ("swift", 'private let account = "decoy-key"\nlet q: [String: Any] = [kSecAttrAccount as String: account]'),
+            ("swift", 'enum K { static let service = "w.duress"\n  let q = [kSecAttrService as String: Self.service] }'),
+            ("objc", 'void f(void) { query[(__bridge id)kSecAttrAccount] = @"decoy-key"; }'),
+            ("kt", 'fun f(c: Context) = MasterKey.Builder(c, "duress_master_key").build()'),
+            ("kt", 'fun f() = Builder("duress_key", KeyProperties.PURPOSE_SIGN).build()'),
+            ("js", "export const f = (v: string) => Keychain.setInternetCredentials('duress.wallet', 'u', v);"),
+            ("dart", "const s = FlutterSecureStorage(iOptions: IOSOptions(accountName: 'duress_wallet'));"),
+        ])
+
+    def test_input_fields(self):
+        self.table("pin-keyboard", [
+            ("dart", "Widget f(TextEditingController recoveryPhrase) => TextField(controller: recoveryPhrase);"),
+            ("dart", "Widget f() => CupertinoTextFormFieldRow(obscureText: true);"),
+            ("kt", "@Composable fun R(p: String) { OutlinedTextField(value = p, label = { Text(R.string.recovery_phrase) }) }"),
+            ("swift", 'struct V: View { var body: some View { TextField("Recovery phrase", text: $phrase) } }'),
+            ("swift", "struct V: View { var body: some View { TextEditor(text: $seed) } }"),
+            ("js", 'export const R = () => <TextInput value={phrase} placeholder="Recovery phrase" />;'),
+            ("js", "export const R = () => <BottomSheetTextInput value={mnemonic} />;"),
+            ("layout", '<EditText android:id="@+id/seed_phrase" android:inputType="textMultiLine"/>'),
+            ("layout", '<MultiAutoCompleteTextView android:id="@+id/mnemonic" android:inputType="text"/>'),
+            ("layout", '<EditText android:id="@+id/pin_input" android:inputType="number"/>'),
+        ])
+
+    def test_automatic_submission(self):
+        field = ("Widget f() => TextField(obscureText: true, enableSuggestions: false, autocorrect: false,\n"
+                 "  enableIMEPersonalizedLearning: false, onChanged: (v) { %s });")
+        self.table("pin-auto-submit", [
+            ("dart", field % "if (v.length < 6) return; submit(v);"),
+            ("dart", field % "if (6 == v.length) submit(v);"),
+            ("dart", "void _onDigit(String d) { _entered += d; if (_entered.length == 6) _unlock(_entered); }"),
+            ("dart", "void initState() { _pin.addListener(() { if (_pin.text.length == 6) _check(); }); }"),
+            ("kt", "@Composable fun L(pin: String) { LaunchedEffect(pin) { if (pin.length == 6) check(pin) } }"),
+            ("kt", "fun f(b: B) { b.pinInput.doAfterTextChanged { if (it?.length == 6) vm.unlock(it.toString()) } }"),
+            ("java", "class W { public void afterTextChanged(Editable s) { if (s.length() == 6) unlock(s); } }"),
+            ("swift", "let v = SecureField(\"PIN\", text: $pin).onChange(of: pin) { _, v in if v.count == 6 { go(v) } }"),
+            ("js", "export const L = () => <TextInput secureTextEntry value={pin} "
+                   "onChangeText={(t) => { if (t.length === 6) unlock(t); }} />;"),
+            ("js", "useEffect(() => { if (pin.length === 6) check(pin); }, [pin]);"),
+            ("js", "export const L = () => <OTPInputView onCodeFilled={(code) => check(code)} />;"),
+        ])
+
+    def test_vault_settings_outside_the_constructor(self):
+        for rule, rows in (("unlock-padding", [
+            ("kt", "fun f(c: VaultConfig) = c.copy(minUnlockMs = 0uL)"),
+            ("kt", "fun f(s: ByteArray) { val c = VaultConfig(deviceSecret = s)\n    c.minUnlockMs = 0uL\n}"),
+            ("kt", "fun f(s: ByteArray) = VaultConfig(deviceSecret = s).apply { minUnlockMs = 0uL }"),
+            ("kt", "fun f(s: ByteArray) = VaultConfig(s, 0uL)"),
+            ("swift", "func f(s: Data) { var c = VaultConfig(deviceSecret: s)\n  c.minUnlockMs = 0\n}"),
+        ]), ("device-secret", [
+            ("kt", "fun f(c: VaultConfig) = c.copy(allowWithoutDeviceSecret = true)"),
+            ("kt", "fun f(s: ByteArray) = VaultConfig(deviceSecret = s).also { it.allowWithoutDeviceSecret = true }"),
+            ("kt", "private const val ALLOW = true\n"
+                   "fun f(s: ByteArray) = VaultConfig(deviceSecret = s, allowWithoutDeviceSecret = ALLOW)"),
+            ("kt", "fun f() = VaultConfig(null)"),
+            ("kt", "fun f() = VaultConfig(deviceSecret = ByteArray(32))"),
+            ("kt", 'fun f() = VaultConfig(deviceSecret = "0123456789abcdef".toByteArray())'),
+            ("swift", "func f() -> VaultConfig { VaultConfig(deviceSecret: Data(count: 32)) }"),
+            ("dart", "VaultConfig f() => VaultConfig(deviceSecret: Uint8List(32));"),
+            ("dart", "VaultConfig f() => VaultConfig(deviceSecret: utf8.encode('0123456789abcdef'));"),
+        ]), ("weak-kdf", [
+            ("kt", "fun f() = KdfConfig().copy(mCostKib = 8192u)"),
+            ("kt", "fun f() = KdfConfig().apply { mCostKib = 8192u; tCost = 1u }"),
+            ("kt", "fun f() = CreateConfig(KdfConfig(8192u, 1u, 1u))"),
+            ("swift", "func f() { var k = KdfConfig()\n  k.mCostKib = 8192\n}"),
+        ])):
+            self.table(rule, rows)
+
+    def test_ordinary_code_stays_clean(self):
+        for lang, code in (
+            ("dart", "Future<void> f(SharedPreferences p, bool seedBackedUp) => p.setBool('done', seedBackedUp);"),
+            ("dart", "void f(bool hasSeed) => debugPrint('ready: $hasSeed');"),
+            ("dart", "void f(int mnemonicLength) => debugPrint('creating a $mnemonicLength-word backup');"),
+            ("dart", "Future<void> f(SharedPreferences p, Color seedColor) => p.setInt('theme', seedColor.toARGB32());"),
+            ("dart", "void f(String address) { final seed = address.hashCode; debugPrint('identicon $seed'); }"),
+            ("dart", "final o = MutationOptions(document: gql(tx), onCompleted: (d) => done(d));"),
+            ("dart", "final w = IntroAnimation(asset: 'a.json', onCompleted: next);"),
+            ("dart", "void onRustPanic(Object e) => debugPrint('rust panic in sync worker: $e');"),
+            ("dart", "Future<void> f(SharedPreferences p, int n) => p.setInt('failed_pin_count', n);"),
+            ("dart", "final b = FilledButton(onPressed: () { if (pin.length == 6) unlock(pin); });"),
+            ("dart", "void f(ValueChanged<String>? onLog) { onLog?.call('decoy opened'); }"),
+            ("kt", 'fun f(p: SharedPreferences, ok: Boolean) = p.edit().putBoolean("done", mnemonicVerified).apply()'),
+            ("kt", 'fun f() { Log.w("Security", "fake GPS provider detected") }'),
+            ("kt", 'fun f(encryptedSeed: String) = prefs.edit().putString("blob", encryptedSeed).apply()'),
+            ("kt", "fun f(s: ByteArray) = VaultConfig().apply { deviceSecret = s }"),
+            ("kt", "fun f(s: ByteArray) = VaultConfig().copy(deviceSecret = s)"),
+            ("kt", "fun f(s: ByteArray): VaultConfig {\n    val c = VaultConfig()\n    c.deviceSecret = s\n    return c\n}"),
+            ("swift", "func f(_ s: Data) -> VaultConfig {\n  var c = VaultConfig()\n  c.deviceSecret = s\n  return c\n}"),
+            ("swift", "final class V {\n  let pinField = UITextField()\n  func setUp() {\n"
+                      "    pinField.isSecureTextEntry = true\n  }\n}"),
+            ("swift", "let v = List(rows).onChange(of: query) { _, q in if q.count >= 3 { search(q) } }"),
+            ("js", "export const P = () => <TextInput value={pin} secureTextEntry={!visible} />;"),
+            ("js", "export const f = (address: string) => Clipboard.setString(address);"),
+        ):
+            with self.subTest(lang=lang, code=code[:90]):
+                self.assertEqual(self.leaks(lang, code), set())
+
+
+class Lexer(unittest.TestCase):
+    """A comment, string or regular expression must not swallow the code after it."""
+
+    def table(self, rel, leak, rows):
+        for text in rows:
+            app = good_app()
+            app[rel] = text + "\n" + leak
+            with self.subTest(text=text):
+                self.assertEqual({f.rule for f in scan(app)}, {"storage-key"})
+
+    def test_java(self):
+        self.table("android/app/src/main/java/w/L.java",
+                   'class L { void f(SharedPreferences.Editor e) { e.putBoolean("decoy", true); } }\n',
+                   ["// accepts image/*", "/* accepts image/* */", "/** Opens a picker for */* files. */"])
+
+    def test_objc(self):
+        self.table("ios/Runner/L.m", 'void f(void) { [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"decoy"]; }\n',
+                   ["/* accepts image/* */"])
+
+    def test_kotlin(self):
+        self.table("android/app/src/main/kotlin/w/L.kt",
+                   'fun f(e: SharedPreferences.Editor) { e.putBoolean("decoy", true) }\n',
+                   ["/* outer /* inner */ still a comment */", 'val r = """a\\"""', 'val q = """say "hi""""',
+                    'val s = "${map["a"] ?: "}"}"', "fun `it's a name`() {}"])
+
+    def test_dart(self):
+        self.table("lib/l.dart", "void f(SharedPreferences p) { p.setBool('decoy', true); }\n",
+                   ["final a = '''it's \"open\"''';", "final p = r'C:\\';", "final s = '${m['a'] ?? '}'}';",
+                    "/* outer /* inner */ still a comment */"])
+
+    def test_js(self):
+        self.table("src/l.tsx", "export const f = () => AsyncStorage.setItem('decoy', '1');\n",
+                   ["/* src/**/", "const t = s.replace(/\\/*$/, '');", "const t = s.replace(/`/g, '');",
+                    "const t = /[/*]/.test(s);", "const q = s.match(/['\"]/);", "// a comment\u2028const x = 1;",
+                    "const V = () => <Text>I don't know</Text>;", "const x = (a + b) / 2; const y = c / d; // it's",
+                    "const s = `${a ? `b${c}` : '}'}`;", "if (ok) /'/.test(s);", "const n = i++ / 2; const m = '/';"])
+
+    def test_what_stays_open_is_reported(self):
+        for rel, text, line in (("lib/open.dart", "int a = 1;\n/* never closed\nvoid f() {}\n", 2),
+                                ("src/open.ts", "const a = `never closed\n;\n", 1),
+                                ("ios/Runner/Open.swift", 'let a = """\nnever closed\n', 1)):
+            app = good_app()
+            app[rel] = text
+            with self.subTest(rel=rel):
+                self.assertEqual(rules(scan(app)), [("not-scanned", os.path.basename(rel), line)])
+
+
+class Limits(unittest.TestCase):
+    """Work limits: ordinary large files stay below them, and reaching one is reported."""
+
+    def leak(self, before, inside=""):
+        app = good_app()
+        app["lib/big.dart"] = before + "void f(Uint8List s) { VaultConfig(deviceSecret: s," + inside + " minUnlockMs: 0); }\n"
+        return rules(scan(app))
+
+    def test_a_long_comment_inside_a_call(self):
+        self.assertEqual([r[0] for r in self.leak("", "\n// " + "x" * 30000 + "\n")], ["unlock-padding"])
+
+    def test_a_cut_call_is_reported(self):
+        self.assertEqual([r[0] for r in self.leak("", " x: [" + "1," * 15000 + "],")], ["not-scanned"])
+
+    def test_a_long_text_input(self):
+        app = good_app()
+        app["src/a.tsx"] = "const a = <TextInput value={pin} style={{" + "a: 1, " * 5000 + "}} />;\n"
+        self.assertEqual([r[0] for r in rules(scan(app))], ["pin-keyboard"])
+        app["src/a.tsx"] = "const a = <TextInput value={pin}\n" + "a " * 200000
+        self.assertEqual([r[0] for r in rules(scan(app))], ["not-scanned"])
+
+    def test_a_leak_after_many_functions(self):
+        app = good_app()
+        app["lib/big.dart"] = "".join(f"void f{i}(int a) {{ g(a); }}\n" for i in range(2500)) + (
+            "String label() => 'decoy';\nvoid last() { debugPrint(label()); }\n")
+        self.assertEqual([r[0] for r in rules(scan(app))], ["log-leak"])
+
+    def test_a_leak_after_many_log_calls(self):
+        app = good_app()
+        app["lib/big.dart"] = "".join(f"void f{i}(int a) {{ debugPrint('x $state{i}'); }}\n// {'x' * 600}\n"
+                                      for i in range(300)) + "String label() => 'decoy';\nvoid z() { debugPrint(label()); }\n"
+        self.assertEqual([r[0] for r in rules(scan(app))], ["log-leak"])
+
+    def test_flow_limit_is_reported(self):
+        app = good_app()
+        app["lib/big.dart"] = "void a(String m) { debugPrint(m); }\n" + "".join(
+            f"void f{i}(String x{i}) {{ a(x{i}); }}\n" for i in range(50))
+        with mock.patch.object(dc.Scanner, "FLOW_VISITS", 20):
+            self.assertEqual([r[0] for r in rules(scan(app))], ["not-scanned"])
+        with mock.patch.object(dc, "FLOW_FILE_WORK", 20):
+            self.assertIn(("not-scanned", "big.dart"), [r[:2] for r in rules(scan(app))])
+        self.assertEqual(scan(app), [])
+
+    def test_repeated_text_is_not_cubic(self):
+        for code in ("void f() { Clipboard.setData(ClipboardData(text: foo)); final" + " " * 3000 + "; }\n",
+                     "void f() { File(" + "profile" * 400 + "); }\n"):
+            app = good_app()
+            app["lib/x.dart"] = code
+            start = time.process_time()
+            scan(app)
+            with self.subTest(code=code[:60]):
+                self.assertLess(time.process_time() - start, 5)
+
+    def test_a_chain_written_one_member_per_line(self):
+        # The receiver pattern took exponential time: eight members meant minutes.
+        app = good_app()
+        app["ios/Runner/B.swift"] = ("func p(_ dir: URL) {\n  var v = URLResourceValues()\n  v.isExcludedFromBackup = true\n"
+                                     "  let c = theme" + "\n        .tone" * 40 + "\n}\n")
+        start = time.process_time()
+        scan(app)
+        self.assertLess(time.process_time() - start, 5)
+
+
+class IgnoreComments(unittest.TestCase):
+    LINE = "void f(SharedPreferences p) { p.setBool('decoy', true); }"
+
+    def found(self, code, **kw):
+        app = good_app()
+        app["lib/x.dart"] = code + "\n"
+        return [r[0] for r in rules(scan(app, **kw))]
+
+    def test_only_the_documented_forms_ignore(self):
+        for comment in ("// duress-check: ignore", "// duress-check: ignore[storage-key]",
+                        "// duress-check: ignore [storage-key]", "/* duress-check: ignore */",
+                        "// duress-check: ignore[log-leak, storage-key] -- reviewed",
+                        "// reviewed, see #12. duress-check: ignore"):
+            with self.subTest(comment=comment):
+                self.assertEqual(self.found(f"{self.LINE} {comment}"), [])
+                self.assertEqual(self.found(f"{comment}\n{self.LINE}"), [])
+
+    def test_anything_else_keeps_the_finding_and_warns(self):
+        for comment in ("// duress-check: ignore: log-leak",
+                        "// duress-check: ignored elsewhere, see #12", "// duress-check: ignore[storage-keys]",
+                        "// duress-check: ignore[]", "// duress-check: ignore this"):
+            with self.subTest(comment=comment):
+                self.assertEqual(self.found(f"{self.LINE} {comment}"), ["ignore-comment", "storage-key"])
+        # A valid comment for another rule hides nothing.
+        self.assertEqual(self.found(f"{self.LINE} // duress-check: ignore[log-leak]"), ["storage-key"])
+
+    def test_the_words_in_a_string_ignore_nothing(self):
+        self.assertEqual(self.found("void f(SharedPreferences p) { p.setString('decoy', 'duress-check: ignore'); }"),
+                         ["storage-key"])
+        self.assertEqual(self.found(f"const a = '''\n// duress-check: ignore'''; {self.LINE}"), ["storage-key"])
+
+    def test_jsx_and_xml_comments(self):
+        app = good_app()
+        app["src/q.tsx"] = ("export const Q = () => (\n  <View>\n    {/* duress-check: ignore[pin-keyboard] */}\n"
+                            "    <TextInput value={pin} />\n  </View>\n);\n")
+        app["android/app/src/main/res/layout/a.xml"] = Misses.LAYOUT % (
+            '<!-- duress-check: ignore[pin-keyboard] -->\n  <EditText android:id="@+id/pin" android:inputType="number"/>')
+        self.assertEqual(scan(app), [])
+
+    def test_counts_in_every_format(self):
+        app = good_app()
+        app["lib/x.dart"] = "\n".join([self.LINE + " // duress-check: ignore"] * 5) + "\n"
+        app["lib/y.dart"] = "void f() { print('decoy'); }\n"
+        with tempfile.TemporaryDirectory() as d:
+            write(d, app)
+
+            def run(*args):
+                out = io.StringIO()
+                with redirect_stdout(out):
+                    return dc.main([d, "--strict", *args]), out.getvalue()
+
+            for form in ((), ("--summary",), ("--format", "markdown")):
+                code, out = run("--ignore", "log-leak", "--exclude", "secret_dir", *form)
+                with self.subTest(form=form):
+                    self.assertEqual(code, 0, out)
+                    self.assertIn("5 finding(s) ignored by comments (storage-key x5)", out)
+                    self.assertIn("1 finding(s) ignored by --ignore (log-leak x1)", out)
+                    self.assertIn("1 --exclude pattern(s)", out)
+                    self.assertNotIn("secret_dir", out)
+            report = json.loads(run("--ignore", "log-leak", "--json")[1])
+            self.assertEqual(report["ignored"], {"comments": {"storage-key": 5}, "options": {"log-leak": 1}})
+            self.assertEqual(report["options"]["ignore"], ["log-leak"])
+            code, out = run("--no-inline-ignore", "--summary")
+            self.assertEqual(code, 1)
+            self.assertIn("storage-key x5", out)
+
+
+class Scope(unittest.TestCase):
+    """What was looked at: a scan that saw nothing, or no platform project, must not pass."""
+
+    def cli(self, files, *args, sub="app"):
+        with tempfile.TemporaryDirectory() as d:
+            root = os.path.join(d, sub)
+            os.makedirs(root)
+            write(root, files)
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), mock.patch.object(sys, "stderr", err):
+                return dc.main([root, "--strict", "--summary", *args]), out.getvalue(), err.getvalue()
+
+    def test_the_place_of_the_checkout_does_not_matter(self):
+        app = good_app()
+        app["android/app/src/main/AndroidManifest.xml"] = GOOD_MANIFEST.replace('allowBackup="false"', 'allowBackup="true"')
+        for parent in ("test", "debug", "profile", "androidTest", "src/debug"):
+            with self.subTest(parent=parent):
+                code, out, _ = self.cli(app, sub=parent + "/wallet")
+                self.assertEqual(code, 1)
+                self.assertIn("ERROR android-backup", out)
+
+    def test_an_empty_scan_is_a_usage_error(self):
+        for files in ({}, {"README.md": "x"}, {"src/test/a.kt": "fun f() {}"}):
+            for args in ((), ("--all",)):
+                with self.subTest(files=files, args=args):
+                    code, out, err = self.cli(files, *args)
+                    self.assertEqual((code, out), (2, ""))
+                    self.assertIn("nothing was checked", err)
+
+    def test_code_without_its_platform_project(self):
+        for files in ({"pubspec.yaml": "name: w\n", "lib/main.dart": "void main() {}\n"},
+                      {"App.tsx": "export default function App() { return null; }\n"},
+                      {"app/src/main/kotlin/A.kt": "fun f() {}\n"},
+                      {"project.yml": "name: W\n", "Wallet/A.swift": "import UIKit\n"},
+                      {"Wallet/A.swift": "import UIKit\n", "Wallet.xcodeproj/x": ""}):
+            with self.subTest(files=sorted(files)):
+                self.assertEqual({(f.rule, f.severity) for f in scan(files)}, {("not-scanned", "warning")})
+                self.assertEqual(self.cli(files)[0], 1)
+
+    def test_ios_settings_in_an_xcconfig(self):
+        app = good_app()
+        app["ios/Runner.xcodeproj/project.pbxproj"] = "{ buildSettings = { PRODUCT_NAME = W; }; }\n"
+        app["ios/Config/Base.xcconfig"] = "SDKROOT = iphoneos\n"
+        app["ios/Runner/SceneDelegate.swift"] = "import UIKit\n"
+        self.assertEqual({f.rule for f in scan(app)}, {"ios-backup", "ios-snapshot"})
+
+    def test_platforms_are_named(self):
+        app = {k: v for k, v in good_app().items() if not k.startswith("ios/")}
+        self.assertIn("Android app: yes, iOS app: no", self.cli(app)[1])
+        self.assertIn("Android app: yes, iOS app: yes", self.cli(good_app())[1])
+
+    def test_launcher_is_read_from_the_xml(self):
+        app = good_app()
+        name = "android/app/src/main/AndroidManifest.xml"
+        self.assertIn("LAUNCHER", GOOD_MANIFEST)
+        app[name] = GOOD_MANIFEST.replace("LAUNCHER", "L&#65;UNCHER").replace('allowBackup="false"', 'allowBackup="true"')
+        self.assertEqual({f.rule for f in scan(app)}, {"android-backup"})
+
+    def test_backup_of_a_flavour_and_a_bool_resource(self):
+        app = good_app()
+        app["android/app/src/prod/AndroidManifest.xml"] = (
+            '<manifest xmlns:android="http://schemas.android.com/apk/res/android">\n'
+            '  <application android:allowBackup="true"/>\n</manifest>\n')
+        self.assertEqual([(f.rule, f.severity, f.path, f.line) for f in scan(app)],
+                         [("android-backup", "error", "android/app/src/prod/AndroidManifest.xml", 2)])
+        app = good_app()
+        name = "android/app/src/main/AndroidManifest.xml"
+        app[name] = GOOD_MANIFEST.replace('allowBackup="false"', 'allowBackup="@bool/b"')
+        values = "android/app/src/main/res/values/b.xml"
+        app[values] = '<resources><bool name="b">false</bool></resources>'
+        self.assertEqual(scan(app), [])
+        app[values] = '<resources><bool name="b">true</bool></resources>'
+        self.assertEqual({f.rule for f in scan(app)}, {"android-backup"})
+
+    def test_folders_and_extensions_that_ship(self):
+        leak = {"dart": "void f(SharedPreferences p) { p.setBool('decoy', true); }\n",
+                "kt": 'fun f(e: Editor) { e.putBoolean("decoy", true) }\n',
+                "js": "export const f = () => AsyncStorage.setItem('decoy', '1');\n"}
+        main = "android/app/src/main/kotlin/w/"
+        for lang, rel, found in (
+                ("dart", "lib/test/a.dart", True), ("dart", "lib/e2e/a.dart", True), ("dart", "lib/build/a.dart", True),
+                ("dart", "lib/a.DART", True), ("kt", main + "test/A.kt", True), ("kt", main + "build/A.kt", True),
+                ("kt", main + "ConnectionTest.kt", True), ("js", "src/a.mjs", True), ("js", "src/a.cjs", True),
+                ("js", "src/a.mts", True), ("js", "src/a.cts", True),
+                ("dart", "test/a.dart", False), ("dart", "lib/a_test.dart", False), ("dart", "build/a.dart", False),
+                ("js", "node_modules/a.js", False), ("js", "src/a.spec.ts", False),
+                ("kt", "shared/src/commonTest/kotlin/A.kt", False), ("kt", "app/src/testFixtures/kotlin/A.kt", False)):
+            app = good_app()
+            app[rel] = leak[lang]
+            with self.subTest(rel=rel):
+                self.assertEqual({f.rule for f in scan(app)}, {"storage-key"} if found else set())
+
+    def test_link_into_a_skipped_folder(self):
+        with tempfile.TemporaryDirectory() as d:
+            write(d, {**good_app(), "build/gen/a.dart": "void f() { print('decoy'); }\n"})
+            try:
+                os.symlink(os.path.join("..", "build", "gen"), os.path.join(d, "lib", "gen"))
+                os.symlink("kotlin", os.path.join(d, "android", "app", "src", "main", "again"))
+            except (OSError, NotImplementedError):
+                self.skipTest("cannot create symlinks here")
+            self.assertEqual([(f.rule, f.path) for f in dc.Scanner(d).run()], [("not-scanned", os.path.join("lib", "gen"))])
+
+    def test_evidence_that_proves_nothing(self):
+        kotlin = "android/app/src/main/kotlin/w/MainActivity.kt"
+        plain = "class MainActivity : FlutterActivity() { fun f() { %s } }\n"
+        for code in ("import android.view.WindowManager.LayoutParams.FLAG_SECURE\n" + plain % "",
+                     plain % "window.clearFlags(\n        WindowManager.LayoutParams.FLAG_SECURE\n    )"):
+            with self.subTest(code=code):
+                self.assertEqual({f.rule for f in scan({**good_app(), kotlin: code})}, {"android-recents"})
+        delegate = "ios/Runner/SceneDelegate.swift"
+        excluded = GOOD_SWIFT[GOOD_SWIFT.index("func protect"):]
+        for code, rule in (
+                ("import UIKit\nfinal class Card: UIView { let b = UIVisualEffectView(effect: UIBlurEffect(style: .dark)) }\n"
+                 + excluded, "ios-snapshot"),
+                ("struct B: View { var body: some View { Text(balance).privacySensitive() } }\n" + excluded, "ios-snapshot"),
+                (GOOD_SWIFT[:GOOD_SWIFT.index("func protect")] + "func r(_ u: URL) throws -> Bool {\n"
+                 "  let v = try u.resourceValues(forKeys: [.isExcludedFromBackupKey])\n"
+                 "  return v.isExcludedFromBackup ?? false\n}\n", "ios-backup")):
+            with self.subTest(code=code[:60]):
+                self.assertEqual({f.rule for f in scan({**good_app(), delegate: code})}, {rule})
+
+    def test_covers_without_a_blur_view(self):
+        excluded = GOOD_SWIFT[GOOD_SWIFT.index("func protect"):]
+        for code in ("struct A: App { var body: some Scene { WindowGroup { RootView()\n"
+                     "  .overlay { if scenePhase != .active { Color(.systemBackground) } } } } }\n",
+                     "struct A: App { var body: some Scene { WindowGroup {\n"
+                     "  RootView().blur(radius: scenePhase == .active ? 0 : 30) } } }\n",
+                     "class S { func sceneWillResignActive(_ s: UIScene) { window?.addSubview(privacyView) } }\n"):
+            with self.subTest(code=code[:60]):
+                self.assertEqual(scan({**good_app(), "ios/Runner/SceneDelegate.swift": code + excluded}), [])
+
+    def test_vault_on_external_storage(self):
+        app = good_app()
+        app["android/app/src/main/kotlin/w/V.kt"] = (
+            "class V(c: Context, s: ByteArray) {\n"
+            '    val v = Vault.withFile(File(c.getExternalFilesDir(null), "s/c7").path, VaultConfig(deviceSecret = s))\n}\n')
+        self.assertEqual({f.rule for f in scan(app)}, {"android-backup"})
+
+
+class HostileText(unittest.TestCase):
+    """Names, source lines and report fields of the scanned project cannot forge the output."""
+
+    def test_control_characters_are_escaped(self):
+        self.assertEqual(dc.clean("a\tb\x1b[2J\r\n\x9b\u202e\u2028\ud800é##[error]"),
+                         "a b\\x1b[2J\\x0d\\x0a\\x9b\\u202e\\u2028\\ud800é## [error]")
+        app = good_app()
+        app["lib/x.dart"] = "void f() { print('decoy \x1b[2J\x1b[H \u202e'); }\n"
+        app["lib/a\nPASS: 0 error(s), 0 warning(s)\x1b[8m.dart"] = "void f() { print('decoy'); }\n"
+        with tempfile.TemporaryDirectory() as d:
+            try:
+                write(d, app)
+            except OSError:
+                self.skipTest("this file system refuses such names")
+            for args in ((), ("--summary",), ("--format", "markdown"), ("--json",)):
+                out = io.StringIO()
+                with redirect_stdout(out):
+                    self.assertEqual(dc.main([d, *args]), 1)
+                with self.subTest(args=args):
+                    self.assertFalse([c for c in out.getvalue() if c != "\n" and not c.isprintable()])
+                    self.assertNotIn("\nPASS: 0 error(s)", out.getvalue())
+
+    def test_paths_in_error_messages(self):
+        err = io.StringIO()
+        with mock.patch.object(sys, "stderr", err):
+            self.assertEqual(dc.main(["/nonexistent\x1b[2J"]), 2)
+        self.assertNotIn("\x1b", err.getvalue())
 
 
 if __name__ == "__main__":
