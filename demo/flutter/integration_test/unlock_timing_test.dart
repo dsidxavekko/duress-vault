@@ -41,10 +41,11 @@ void main() {
       'wrong': '999999',
     };
     // What the app must show for each outcome: the real wallet, the decoy (duress and panic), or "Wrong PIN".
+    final decoy = '${demoSetup['decoyName']} ${demoSetup['decoyBalance']}';
     final expected = {
-      'real': demoSetup['realBalance'],
-      'duress': demoSetup['decoyBalance'],
-      'panic': demoSetup['decoyBalance'],
+      'real': '${demoSetup['realName']} ${demoSetup['realBalance']}',
+      'duress': decoy,
+      'panic': decoy,
       'wrong': null,
     };
 
@@ -77,11 +78,9 @@ void main() {
         }
         throw TestFailure('no result within 30 s');
       },
+      shown: () async => shownWallet(t),
+      expected: expected,
       onSample: (label, i, total, ms) {
-        final shown = balance.evaluate().isEmpty
-            ? null
-            : t.widget<Text>(balance).data;
-        expect(shown, expected[label], reason: 'sample $i ($label)');
         if ((i + 1) % 20 == 0) debugPrint('timing: ${i + 1}/$total');
       },
     );

@@ -37,7 +37,9 @@ Its native file-length assertion checks package loading. The session test below 
 
 1. **Provision once.** The test creates a vault and a second profile, then wipes the admin handle.
    An app should put the file in a private directory excluded from backup and supply its persistent
-   device secret on every open. Use the normal KDF and delay settings. See the separate
+   device secret on every open. Use the normal KDF and delay settings. Take the device-secret recipe
+   and its fixed point from [INTEGRATION.md](INTEGRATION.md#1-device-secret-r13), not a key pair of
+   your own. See the separate
    [Keychain and Secure Enclave tests](../ios/Tests/DuressTests/DuressTests.swift).
 2. **Open the same file.** Keep one `AppVault` actor for the app. It serializes blocking calls
    away from the main actor. The UI can await `unlock(pin:)` and then `settings()` through the same
