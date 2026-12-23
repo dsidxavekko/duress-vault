@@ -54,7 +54,10 @@ earlier version
         self.assertIn("[external](https://example.org/doc.md)", notes)
         self.assertIn(f"[Full changelog]({base}/CHANGELOG.md)", notes)
         self.assertIn("duress-android-0.1.0-alpha.1.aar", notes)
-        self.assertIn("gh attestation verify <file> --repo owner/repo", notes)
+        # Bound to the version: without --source-ref an older release passes as a newer one.
+        self.assertIn(f"gh release verify-asset {TAG} <file> --repo owner/repo\n", notes)
+        self.assertIn("gh attestation verify <file> --repo owner/repo --source-ref refs/tags/v0.1.0-alpha.1 \\\n"
+                      "  --signer-workflow owner/repo/.github/workflows/release.yml\n", notes)
         for other in ("pending", "later version", "earlier version"):
             self.assertNotIn(other, notes)
 

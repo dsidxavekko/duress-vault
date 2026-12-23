@@ -3,13 +3,23 @@
 # the android/duress library. Needs ANDROID_NDK_HOME (or ANDROID_HOME with an ndk/ folder) and cargo-ndk.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# The standard library locks files on Android only since Rust 1.98. Older versions compile, but there every operation on
+# a vault file fails with "lock() not supported".
+rust=$(rustc --version)
+minor=$(cut -d. -f2 <<<"$rust")
+if [ "$minor" -lt 98 ]; then
+  echo "Android needs Rust 1.98 or newer (File::lock); found $rust" >&2
+  exit 1
+fi
 # The same SDK and NDK that `tools/duress doctor --platform android` checks.
 paths="$(python3 -I tools/duress android-paths)"
 ANDROID_HOME="${paths%%$'\n'*}"
 ANDROID_NDK_HOME="${paths#*$'\n'}"
 export ANDROID_HOME ANDROID_NDK_HOME
+source scripts/release-rustflags.sh
 TARGET="$(scripts/cargo-target-dir.sh)"
-cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -P 24 -o android/duress/src/main/jniLibs build -p duress-ffi --release --locked
+CARGO_ENCODED_RUSTFLAGS="$(release_rustflags)" \
+  cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -P 24 -o android/duress/src/main/jniLibs build -p duress-ffi --release --locked
 cargo build -p duress-ffi --locked
 case "$(uname)" in Darwin) HOST_LIB="$TARGET/debug/libduress_ffi.dylib" ;; *) HOST_LIB="$TARGET/debug/libduress_ffi.so" ;; esac
 cargo run -q --locked -p duress-ffi --features cli --bin uniffi-bindgen -- \

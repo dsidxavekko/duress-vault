@@ -13,19 +13,25 @@ or silently destroy the real one, without the attacker being able to tell from t
 another profile exists (G1–G3), and without the person losing their own funds by mistake (G4) — against attackers
 A1 (street robbery) and A2 (inspection at a checkpoint), and partly A3.
 
+The claim has conditions. The vault is opened with a device secret. The app follows the guide, and **no screen of the
+app treats a decoy differently from a wallet without a decoy.** The last one fails as soon as an app has a management
+screen (hidden wallets, auto-wipe, "Change PIN" in v1) that only asks for the PIN: `open_admin` accepts the only PIN of
+a wallet without a decoy and refuses a decoy's. Such an app does not hide that a decoy exists (G2). "Funds" in G4 means
+funds that the seed backup restores.
+
 ## 2. Threat model
 
 | | Attacker | In scope | What the library does |
 | --- | --- | --- | --- |
 | A1 | Street robber, minutes, forces an unlock | Yes | Decoy and panic PINs that look and feel like the real one |
-| A2 | Checkpoint, browses the phone, knows duress modes exist | Yes | Nothing outside the encrypted file reveals profiles; same time and writes for every outcome |
+| A2 | Checkpoint, browses the phone, knows duress modes exist | Yes, under the conditions in §1 | The library puts nothing outside the encrypted file that reveals profiles; same time and writes for every outcome |
 | A3 | Knows the xpub or expected balance | Partly | A decoy cannot fool them; a panic PIN destroys the real profile |
 | A4 | Forensic lab with the seized phone | No | Without `D` and the PIN the file reveals no structure; deeper forensic resistance is future work |
 | A5 | Malware on the device | No | Out of scope; nothing a library can do |
 
 Assumptions: the device secret `D` is kept in hardware-backed storage (R13); the storage never rolls the file back
 to an older version (SPEC §9); the app follows the integration guide (no per-profile state outside the vault,
-manual PIN confirmation).
+manual PIN confirmation, no difference between a decoy and a wallet without one).
 
 ## 3. Trust boundaries
 
@@ -37,10 +43,10 @@ build and release path. Every input that crosses a boundary into the library is 
 
 ### 4.1 Nothing reveals whether other profiles exist (G2; R1, R2, R7, R11, R12)
 
-- **The file has no structure.** Fixed size (16,637 bytes) for any number of profiles; empty slots are random bytes
-  of the same length as encrypted ones; the whole file is re-encrypted with a fresh nonce on every write, so two
-  copies do not show which slot changed. *Evidence:* SPEC §2–3; `tests/vault.rs` (sizes, file changes on every
-  write); test vectors read by an independent implementation.
+- **The file has no structure.** Fixed size (16,637 bytes) for any number of profiles; empty slots are random bytes of
+  the same length as encrypted ones; the whole file is re-encrypted with a fresh nonce on every write, so with a
+  device secret two copies do not show which slot changed (without one they do, SPEC §9). *Evidence:* SPEC §2–3;
+  `tests/vault.rs` (sizes, file changes on every write); test vectors read by an independent implementation.
 - **Every attempt does the same work.** One Argon2id, then all four slots tried without early exit; one write
   before and exactly one after; the same minimum time for success and failure. *Evidence:* SPEC §5; statistical
   timing test (Welch's t across real, duress, panic and wrong PINs) in CI, which fails when padding is skipped for
@@ -61,7 +67,8 @@ build and release path. Every input that crosses a boundary into the library is 
 
 ### 4.3 Panic destroys the real profile and nothing else (G4; R9)
 
-- The wipe and the opening of the decoy are one atomic write: either the old file or the new one exists. A panic
+- The wipe and the opening of the decoy are one atomic write: either the old file or the new one exists. If the storage
+  refuses to write (a full disk), nothing is wiped and no profile opens. A panic
   slot that cannot be decoded wipes everything but itself — it fails safe, never open. *Evidence:* SPEC §5–7; the
   model-based property test (256 random action sequences against a reference model), checked with planted bugs.
 - Management (adding decoys, changing PINs) needs the real PIN, so a decoy session cannot change the real profile.
@@ -108,12 +115,15 @@ format separately. A passing package installation verifies only the tested build
 ## 5. Residual risks
 
 Stated openly in [SPEC.md §9](SPEC.md#9-limitations-honestly) and the threat model: A4 and A5 are out of scope;
-without `D` anyone who can write the file can reset or raise the attempt counter; a storage that restores old
-copies rolls the counter back; PIN length is not hidden by the library; without `D` someone who can replace the file
-and knows one PIN can re-seal that PIN's slot as another kind; four slots per vault. PIN length, KDF strength and
-the minimum unlock time are left to the wallet (`duress-check` warns about weak values). The library has had an
-external code review, internal reviews, an independent review on 2026-12-09 whose 15 findings were all fixed
-with regression tests, and a second, static independent review on 2026-12-10 that led to device secrets being
-required for decoys, `wipe()` on sessions and corrected documentation
-([DEVELOPMENT.md](DEVELOPMENT.md#bugs-found-and-fixed)), but no external audit yet; one is
-planned for 2027 ([ROADMAP.md](ROADMAP.md)).
+without `D` anyone who can write the file can reset or raise the attempt counter; a storage that restores old copies
+rolls the counter back; PIN length is not hidden by the library; without `D` someone who can replace the file and
+knows one PIN can re-seal that PIN's slot as another kind; four slots per vault. With `D`, one copy of the file and
+one PIN, the kind of that PIN's slot is readable. A management screen, auto-wipe together with decoys, and the number
+of SDK files can each reveal that a decoy exists; the guides describe how to avoid it and leave the choice to the
+wallet. A panic destroys whatever the seed backup does not restore. The installed app shows that it supports duress
+PINs. PIN length, KDF strength and the minimum unlock time are left to the wallet (`duress-check` warns about weak
+values). The library has had an external code review, internal reviews, an independent review on 2026-12-09 whose 15
+findings were all fixed with regression tests, and a second, static independent review on 2026-12-10 that led to
+device secrets being required for decoys, `wipe()` on sessions and corrected documentation
+([DEVELOPMENT.md](DEVELOPMENT.md#bugs-found-and-fixed)), but no external audit yet; one is planned for 2027
+([ROADMAP.md](ROADMAP.md)).

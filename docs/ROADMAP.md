@@ -91,9 +91,10 @@ In priority order. 1 and 2 remove most of the risk; 3 and 4 make agent-driven in
    - Then thin Android (Kotlin) and iOS (Swift) adapters with the same responsibilities.
 3. **UI components** — the parts where most existing wallets leaked.
    - PIN entry with an explicit OK button and keyboard learning disabled.
-   - Decoy and panic-PIN setup flows, including the mandatory backup warning and BIP-85 decoy generation.
-   - A recommended pattern for the decoy-management entry point (open question in GETTING-STARTED.md §5), settled
-     with wallet teams.
+   - Decoy and panic-PIN setup flows, including the mandatory backup warning, the check that a panic PIN is not a
+     typing error away from another PIN, and BIP-85 decoy generation.
+   - A ready-made screen for the management entry point, following the options in
+     [GETTING-STARTED.md §5](GETTING-STARTED.md#5-things-that-are-easy-to-get-wrong), settled with wallet teams.
 4. **Instructions for coding agents** — an `AGENTS.md` / skill in the repository: the integration plan step by
    step, what is allowed and forbidden, migration of existing users, and "run the integration checker before you
    finish".

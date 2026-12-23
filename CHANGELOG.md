@@ -9,14 +9,62 @@ Versions follow [Semantic Versioning](https://semver.org); the vault file format
 
 **Upgrading.** Only the latest release is supported ([SECURITY.md](SECURITY.md)); upgrade by replacing the package
 with the new one and checking its checksums and attestation. Every 0.1 pre-release uses vault format v1, so existing
-vault files open unchanged. Changes that need action from an app are listed under **Changed** with the steps to
-take. A future format change will come with a migration in the library: the whole file during a management session,
-otherwise one slot at a time as each PIN is used ([SPEC §10.3](docs/SPEC.md#103-format-migration-full-only-in-a-management-session-otherwise-per-slot)).
+vault files open unchanged, except one created with KDF costs above the current limits, which returns `Corrupt`.
+Changes that need action from an app are listed under **Changed** with the steps to take. A future format change will
+come with a migration in the library: the whole file during a management session, otherwise one slot at a time as each
+PIN is used ([SPEC §10.3](docs/SPEC.md#103-format-migration-full-only-in-a-management-session-otherwise-per-slot)).
 
 ## Unreleased
 
+### Changed
+
+- **Breaking (iOS apps that copied the demo's device-secret recipe, 0.1.0-alpha.10 or earlier):** replace it. The old
+  recipe derived the secret from a point whose private part anyone can compute, so a program that can read the app's
+  Keychain item data got the secret without the Secure Enclave. The new recipe uses another point and another Keychain
+  account, so a vault made with the old one returns `Corrupt`; the steps for existing users are in [INTEGRATION.md
+  §1](docs/INTEGRATION.md#1-device-secret-r13). The library itself is not affected.
+- **Breaking:** a vault written by a newer format version returns the new error `UnsupportedVersion` instead of
+  `Corrupt`. Ask the user to update the app and offer no reset.
+- **Breaking:** a device secret of 32 zero bytes, which usually means that fetching it failed, is refused by `create`,
+  and by `addDecoy` and `addPanic` unless `allowWithoutDeviceSecret` is set. Existing vaults still open.
+- **Breaking (Dart):** `Vault`, `Session` and `Admin` can no longer be sent to another isolate or returned from
+  `Isolate.run`; Dart throws an exception instead of risking a use after free. A closure that captures one by accident
+  is refused too.
+- **Breaking (check package):** `measureUnlockTiming` requires `shown` and `expected`. `runPinScenario` opens the
+  decoy first, tries ten wrong PINs and compares layout, messages and stored state more strictly; an empty or fully
+  ignored snapshot fails.
+- **Breaking for builds from source:** Android needs Rust 1.98. Older versions built a library that could not lock,
+  and so not open, any vault file. The published packages are not affected; other targets keep Rust 1.89.
+- **Breaking (`duress-check`):** exit code 2 when there is nothing to check (wrong or empty folder); it used to pass.
+  `duress-check: ignore` counts only in a real comment, as the last words or with a list of known rules
+  (`ignore[log-leak] -- reason`); any other form keeps the finding and adds an `ignore-comment` warning.
+- **Breaking (`duress-check --all` and device reports):** every device needs both the PIN scenario and the timing
+  check, and all lines must come from one run. Impossible numbers, duplicate keys, damaged lines, and `--run-id`
+  without a report give exit code 2. A median below 750 ms is a warning.
+- **Breaking with `duress-check --strict`:** app code without its platform project, a comment or string that never
+  closes, and code beyond a work limit are `not-scanned` warnings. The rules find more forms of logs, settings,
+  clipboard, file names, input fields and vault settings, so an app that passed may now have findings.
+- `tools/duress doctor` requires Rust 1.98 for Android and cargo-ndk 4.1, and checks the targets of the active
+  compiler.
+- With storage implemented by the app, every write is read back (one more `load` per `store`, the same for every PIN),
+  and a storage that did not keep it gives `Io`.
+- `checkStorage` fails a storage whose lock covers only one instance, and reads through a second instance.
+- `minUnlockMs` is limited to 30 seconds.
+- The text form of `Profile` and `VaultConfig` shows sizes, not contents.
+- The demo locks in the background and after two minutes without a touch, asks for each new PIN twice, refuses a panic
+  PIN close to another one, keeps typed text away from autofill and the keyboard's learned words, asks before a reset
+  and then deletes the device key. On Android it never generates a key while a vault exists.
+- The guides describe the risks and choices around PIN prompts, biometrics, clean-up after a panic, decoy files and
+  moving to a new device secret in more detail.
+
 ### Added
 
+- `duress-check` names the platforms it found, counts what comments and options hid, shows the `notes` of device
+  reports and has `--no-inline-ignore`. Its README lists known gaps.
+- `Vault.delete()` deletes the vault under its lock and keeps the lock file; `Vault.wipe()` drops the keys derived
+  from the device secret; `Admin.blobNameOf(id, logical)` names a decoy's files without its PIN. In Rust:
+  `Vault::delete`, `Storage::delete`, `Admin::blob_name` and `StorageLock::and`.
+- `restart`, `baseline` and `baselineState` for the PIN scenario check, and `notes` in its report.
 - `duress-check` follows a secret held in a neutrally named variable or field (Dart, Kotlin, Swift): the PIN, the
   device secret or a value named as a seed or profile word, by assignment (`val x = pin`) or because the variable is
   later passed to `unlock`, one more step inside the same function. Logging, analytics, clipboard, preferences,
@@ -56,6 +104,25 @@ otherwise one slot at a time as each PIN is used ([SPEC §10.3](docs/SPEC.md#103
 
 ### Fixed
 
+- `duress-check` no longer loses code after comments such as `image/*`, JavaScript regular expressions or nested
+  strings; it scans `.mjs`, `.cjs`, `.mts`, `.cts` and shipped folders named `test` or `build`, escapes control
+  characters in its output, and is several times faster on large projects.
+- `Session.wipe()` and `Admin.wipe()` left the profile's keys in memory in release builds.
+- A deleted lock file no longer lets an older process overwrite a new vault or undo a panic wipe.
+- A vault with a lock file and one without it on the same app storage in one process no longer lose each other's
+  attempts.
+- A `store()` that ended in a Java `Error` or a Python `BaseException` counted as success.
+- Dart: `Vault.withStorage` in a second isolate ended the process.
+- More temporary copies of PINs, profiles, keys and device secrets are wiped, in the core and in the Dart and Swift
+  bindings.
+- `setMaxAttempts` starts a new count, so lowering the limit cannot wipe the vault because of earlier wrong PINs.
+- Too little memory for Argon2id is a `Kdf` error instead of an abort.
+- File storage: the directory is opened before the file is replaced, so a failure there no longer reports an error
+  after the change; the lock is released explicitly and an interrupted lock call is repeated; FIFOs and other
+  non-regular files are refused without blocking.
+- An empty PIN is refused before any storage access.
+- Android: the R8 rules keep the annotations that JNA needs. iOS: the package has a privacy manifest.
+- `serde` 1.0.229, which was withdrawn, is replaced by 1.0.230.
 - `Admin.changePrimaryPin` on a handle that is out of date (the main PIN was changed through another handle) no longer
   compares the new PIN with the other PINs first. It fails the same way whether or not that PIN is in use.
 - The Argon2id working memory, which holds state derived from the PIN, is now wiped by the core itself. Before, it was
@@ -72,6 +139,9 @@ otherwise one slot at a time as each PIN is used ([SPEC §10.3](docs/SPEC.md#103
 
 ### Project
 
+- A release needs a signed tag on `main` and finished, successful CI, Mobile and Fuzz runs. Packages are uploaded
+  before the consumer tests run and checked again before publishing: CPU, platform, exported symbols, 16 KB alignment.
+  Withdrawn crates fail the release and a weekly check.
 - The Android demo leaves `FLAG_SECURE` off in a debuggable build started with `--ez allow_screenshots true`, so
   its screens can be captured over adb; a release build ignores the extra. `scripts/demo-test.sh` runs
   `flutter test` in the demo with a lock, so a second run at the same time stops with a message instead of breaking

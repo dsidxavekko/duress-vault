@@ -46,9 +46,15 @@ Its native file-length assertion checks package loading. The session test below 
    interface for every profile. A new attempt wipes the previous session before it can fail.
 3. **Save only the changed field.** The example calls `setSettings`, switches profiles and checks
    that the other settings are unchanged. Reopening the file verifies that the edit persisted.
-4. **Lock explicitly.** Await `lock()` when leaving the unlocked state. Clear the app's own UI
+4. **Lock explicitly.** Await `lock()` when leaving the unlocked state, also when the scene phase becomes `background`
+   and after an idle time, by the same rule in every profile ([INTEGRATION.md §3](INTEGRATION.md#3-ui-behaviour-r14)).
+   If an unlock is still running then, wipe the session it returns. Clear the app's own UI
    state and copies of profile data separately. Wiping the handle cannot clear copies already
    returned to Swift. The test checks that a locked actor rejects writes.
+
+**Privacy manifest.** The Swift package contains `PrivacyInfo.xcprivacy`, which declares file metadata access
+(`NSPrivacyAccessedAPICategoryFileTimestamp`, reason C617.1). The Dart package cannot carry one: a Flutter app adds this
+entry to its own `PrivacyInfo.xcprivacy`.
 
 The example omits UI, device-secret provisioning and recovery. A simulator run does not establish
 physical device behavior.

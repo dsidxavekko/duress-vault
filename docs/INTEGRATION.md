@@ -5,7 +5,8 @@
 
 **Contents:** [Device secret](#1-device-secret-r13) · [What to store, and where](#2-what-to-store-and-where) ·
 [UI behaviour](#3-ui-behaviour-r14) · [OS backups](#4-os-backups) · [Network](#5-network) ·
-[Seed backup](#6-seed-backup-and-the-risk-of-loss-g4) · [Advice for users](#7-limitations-and-advice-worth-telling-the-user)
+[Seed backup](#6-seed-backup-and-the-risk-of-loss-g4) · [After a panic](#after-a-panic) ·
+[Advice for users](#7-limitations-and-advice-worth-telling-the-user)
 
 The library hides the structure of profiles inside the vault file. But most leaks found in existing wallets were
 **outside** the vault: flags in settings, file names, a different UI. This document lists what the application has
@@ -30,9 +31,12 @@ secret must be 32 bytes, stable across launches and unavailable outside the devi
 `addDecoy` and `addPanic` on a vault opened without one, unless `VaultConfig.allowWithoutDeviceSecret` is set
 (tests, demos, platforms with no hardware-backed storage — then tell the user that decoys are not deniable).
 
-**Android.** An HMAC key in the Android Keystore (StrongBox when available); the secret is an HMAC of a fixed label:
+**Android.** An HMAC key in the Android Keystore (StrongBox when available); the secret is an HMAC of a fixed label.
+The function takes the vault file, because **a key may be generated only while no vault exists**:
 
 ```kotlin
+class DeviceKeyMissing : Exception("a vault exists, but its device key was not found")
+
 object DeviceSecret {
     private const val ALIAS = "c7"  // neutral name: no "duress"/"decoy"
 
@@ -40,23 +44,30 @@ object DeviceSecret {
     // (background threads, several isolates) would each generate, and a vault created in between would be sealed
     // to a key that no longer exists — every PIN would then return Corrupt.
     @Synchronized
-    fun get(): ByteArray {
+    fun get(vaultFile: File): ByteArray {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        if (!ks.containsAlias(ALIAS)) {
-            fun spec(strongBox: Boolean) = KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_SIGN)
-                .setKeySize(256)
-                .apply { if (strongBox && Build.VERSION.SDK_INT >= 28) setIsStrongBoxBacked(true) }
-                .build()   // no setUserAuthenticationRequired: see below
-            val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_HMAC_SHA256, "AndroidKeyStore")
-            try {
-                gen.init(spec(strongBox = true)); gen.generateKey()
-            } catch (e: ProviderException) {   // StrongBoxUnavailableException, or a StrongBox without HMAC-SHA256
-                gen.init(spec(strongBox = false)); gen.generateKey()
-            }
+        // Not containsAlias(): it also returns false when the Keystore call itself failed. getKey() returns null for
+        // a missing key and throws for most other problems; let those exceptions out.
+        if (ks.getKey(ALIAS, null) == null) {
+            if (vaultFile.exists()) throw DeviceKeyMissing()  // a new key could never open this file
+            generate()
         }
         // The HMAC comes from the key that is in the Keystore now, after any generation.
         val mac = Mac.getInstance("HmacSHA256").apply { init(ks.getKey(ALIAS, null)) }
         return mac.doFinal("duress/v1/device-secret".toByteArray())  // 32 bytes
+    }
+
+    private fun generate() {
+        fun spec(strongBox: Boolean) = KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_SIGN)
+            .setKeySize(256)
+            .apply { if (strongBox && Build.VERSION.SDK_INT >= 28) setIsStrongBoxBacked(true) }
+            .build()   // no setUserAuthenticationRequired: see below
+        val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_HMAC_SHA256, "AndroidKeyStore")
+        try {
+            gen.init(spec(strongBox = true)); gen.generateKey()
+        } catch (e: ProviderException) {   // StrongBoxUnavailableException, or a StrongBox without HMAC-SHA256
+            gen.init(spec(strongBox = false)); gen.generateKey()
+        }
     }
 }
 ```
@@ -70,8 +81,13 @@ but the user must restore from the seed backup). So:
 - Do not call `setUserAuthenticationRequired(true)`. Such a key is invalidated when the user removes the screen lock
   or (with the default `setInvalidatedByBiometricEnrollment(true)`) enrols a new fingerprint, and the vault cannot
   be opened any more. The PIN already gates the vault.
-- Never delete the alias on an error. A `KeyPermanentlyInvalidatedException` or `UnrecoverableKeyException` means
-  the vault is lost on this device: show the restore flow, do not create a new key over the old file.
+- Never generate a key while a vault file exists, and never delete the alias on an error. A new key makes the old
+  file unreadable for good, even if the error had passed a second later.
+- **The vault is lost on this device** only if `KeyPermanentlyInvalidatedException` is thrown, or if the key is
+  missing while the vault file exists (`DeviceKeyMissing` above) and is still missing after the phone was restarted.
+  Only then offer the restore flow.
+- **Every other exception may pass**, `UnrecoverableKeyException` included: the Keystore service can be busy or
+  restarting. Keep the file and the key, say "Try again, or restart the phone", and offer no reset on that screen.
 
 **iOS.** A P-256 key in the Secure Enclave; the secret is ECDH with a fixed point, then HKDF:
 
@@ -141,10 +157,10 @@ decoys.
 
 | What | Rule |
 | --- | --- |
-| Vault file | One neutral name (e.g. `files/s/c7`), created on first launch even without decoys — then its presence means nothing. In a directory of its own that is excluded from OS backups (§4) |
+| Vault file | One neutral name (e.g. `files/s/c7`), created on first launch even without decoys — then its presence means nothing. In a directory of its own that is excluded from OS backups (§4). Two names next to it belong to the library: `<name>.lock` and `<name>.tmp`. Store nothing under them (every write deletes `<name>.tmp`, whatever it is), and **never delete `<name>.lock`**, not even in a reset: the lock belongs to the opened file, so after a deletion two users of the vault can hold "the" lock at once and overwrite each other |
 | Wallet settings (currency, language, network, account list) | **Only** in the profile's `settings`. No `isDuressEnabled`, number of PINs or "last opened profile" in SharedPreferences / UserDefaults |
 | Small per-profile state (reminders, tutorial progress, alert switches, which features were used) | In the profile's `settings` as well, not in a preference file or database per profile. A decoy's own file appears the first time the decoy saves anything, so two copies of the app's data, taken before and after, show that a second wallet was used. `settings` is re-encrypted with every write of the vault and never changes the file's size. Mind the limit: `secret` and `settings` together hold at most 3,948 bytes (SPEC §3.1) |
-| SDK databases (BDK SQLite, Zcash cache, Monero wallet files) | Name via `session.blob_name("bdk.sqlite")`, encrypt contents with `session.blob_key()`. The same number and roughly the same size of files for every profile; write them in random order (R10, R12) |
+| SDK databases (BDK SQLite, Zcash cache, Monero wallet files) | Name via `session.blob_name("bdk.sqlite")`, encrypt contents with `session.blob_key()`. The same number and roughly the same size of files for every profile; write them in random order (R10, R12). The names say nothing, but their **number** does: three files per profile make 3, 6 or 9 names. A decoy that fits in `settings` needs no files at all. Never delete a file because the open session cannot name it (§3, "After a panic PIN") |
 | Keystore / Keychain keys | Do not create a per-profile key whose name reveals the profile. One neutral key for the device secret |
 | Logs, crash reports, analytics | Never record the profile kind, the unlock outcome or the number of profiles |
 
@@ -159,10 +175,10 @@ bindings also zero the scratch copies they make of arguments on the way to Rust,
 `String` argument (the `String` itself is immutable and stays in the Dart heap, so pass PINs and secrets as
 `Uint8List`, never as `String`). The BIP-85 helper wipes the BIP-32 master and child keys it derives before it
 returns; key schedules inside the `bitcoin` crate and stack temporaries cannot be reached, and the seed you pass in is
-yours to wipe. The Argon2id working memory, which
-holds state derived from the PIN, is wiped by the core itself, also without the zeroing allocator. The arrays your code receives or
-passes in are copies the platform owns, and only the app can clear them. Hold them as briefly as possible and
-overwrite them when done:
+yours to wipe. The Argon2id working memory, which holds state derived from the PIN, is wiped by the core itself, also
+without the zeroing allocator (on `main`; up to alpha.10 only the zeroing allocator wipes it). The arrays your code
+receives or passes in are copies the platform owns, and only the app can clear them. Hold them as briefly as possible
+and overwrite them when done:
 
 > [!NOTE]
 > The zeroing allocator becomes the Rust allocator of the whole app. That is harmless when `duress-ffi` is a shared
@@ -186,9 +202,22 @@ finalises the object (garbage collection, `deinit`, a finaliser), which may be m
 wallet locks or management is done: it wipes the Rust side at once, in every language, and any later call on that
 handle fails with `Wiped`. Dropping the reference is not a wipe. (Kotlin's generated `close()` and Dart's
 `dispose()` release the handle too, but `wipe()` is the one that works the same everywhere and does not depend on
-other references to the object.) A panic or a PIN change through another handle does not end sessions that are
-already open: lock the wallet (and wipe its session) before showing the PIN screen, so the real profile is never
-open while someone else types a PIN.
+other references to the object.) `wipe()` waits for a call that is still running on the same handle, for example a PIN
+change with its Argon2id, so clear the screen first and call it off the UI thread. A panic or a PIN change through
+another handle does not end sessions that are already open: lock the wallet (and wipe its session) before showing the
+PIN screen, so the real profile is never open while someone else types a PIN. For a PIN prompt inside the open wallet
+see §3.
+
+**Locking also means letting go of the `Vault`.** A `Vault` object keeps the file's outer key and the Argon2id secret,
+both derived from the device secret. Together with a copy of the file they allow offline guessing of the PIN. Create
+the `Vault` for the operation and call `vault.wipe()` afterwards (Kotlin `close()` or `use { }` and Dart `dispose()`
+release the object as well); creating one is cheap. An open `Session` keeps working without it, and holds the same keys until
+its `wipe()`.
+
+**Dart: handles stay in their isolate.** Never send a `Vault`, `Session` or `Admin` through a `SendPort` or return one
+from `Isolate.run`: Dart refuses it with an exception, also when a closure captures such a variable by accident.
+Send plain data instead. In an isolate that ends, call `wipe()` and `dispose()` first: the bindings' finalisers do not
+run once an isolate has ended, so the open profile would stay in native memory until the app exits.
 
 **PINs never as `String`.** A text field yields a `String`, which cannot be wiped. Read the digits into a byte array
 as they are typed (a custom keypad, or the field's change callback appending to a buffer and clearing the field),
@@ -201,20 +230,46 @@ profile is open (A5, out of scope).
 
 ## 3. UI behaviour (R14)
 
-- **The same UI for every profile.** A decoy is a complete wallet with its own settings, history and addresses. The
-  "Security" screen must exist in a decoy and look the same; decoy management opens only through `open_admin`
-  with the primary PIN entered again. Where to put that entry point is an open UX question: see
-  [GETTING-STARTED.md §5](GETTING-STARTED.md#5-things-that-are-easy-to-get-wrong). Check it with
-  `package:duress/pin_scenario.dart` (`runPinScenario`) from the app's integration tests: it drives real, duress,
-  wrong and panic PINs through the app's UI and checks that the decoy looks like the real wallet, that after a
-  panic the real PIN is rejected exactly like a wrong one, and that the app's files and settings outside the vault
-  do not depend on the open profile. The demo's `integration_test/duress_flow_test.dart` and `common.dart` show a
-  Flutter driver (widget-type signature, state snapshot of the data directory). If the app keeps values outside the
-  vault that change on their own, such as a `login_at` timestamp, pass their keys as `ignoreStateKeys` (simple
+- **The same UI for every profile, and for a wallet without a decoy.** A decoy is a complete wallet with its own
+  settings, history and addresses. The "Security" screen must exist in a decoy and look the same. Compare every screen
+  with an install that has no hidden profile, not only with the real profile of the same vault: someone with nothing to
+  hide can open every setting with their PIN, so a setting that a decoy refuses or hides gives the decoy away.
+- **Management reveals a decoy unless you design for it.** `open_admin` accepts only the real PIN. On any screen that
+  needs it (hidden wallets, auto-wipe, "Change PIN" in format v1) the PIN of a wallet without a decoy works and the PIN
+  of a decoy is refused. [GETTING-STARTED.md §5](GETTING-STARTED.md#5-things-that-are-easy-to-get-wrong) describes the
+  options and what each costs.
+- **PIN prompts inside an open wallet** (confirm a payment, show the seed). `unlock(pin)` is the only check there is,
+  and it does everything an unlock does: **a panic PIN typed at this prompt wipes the real wallet.** One rule, the same
+  in every profile:
+  - the PIN opens the profile that is already open: go on. Compare a neutral value, for example
+    `blobName("prompt")` of both sessions, and `wipe()` the new session;
+  - `InvalidPin`: show "Wrong PIN" and stay;
+  - anything else (another profile opened, or any other error): wipe both sessions, clear the UI and go to the lock
+    screen without an explanation, whichever PIN it was. Never call it a wrong PIN and never return to the open wallet:
+    after a panic PIN that would leave the real wallet on screen, although it is already gone from the phone.
+
+  `openAdmin(pin)` has the same side effect but answers a decoy or panic PIN with `InvalidPin`, so the app cannot tell
+  what happened. Lock the open wallet before you ask for the PIN of a management screen, and return to the lock screen
+  after every refusal.
+- **Lock when the app leaves the foreground.** Otherwise whoever takes the phone, or opens the app from the app
+  switcher, is in the profile that was open last. On Android `onStop`, on iOS the scene phase `background`, in Flutter
+  `AppLifecycleListener` with `onHide`: wipe the session, release the `Vault`, clear the UI, half-typed PINs and open
+  dialogs, and throw away the result of an unlock that is still running (wipe the session it returns). Also lock after
+  a few minutes without a touch. The rule and the delay are the same in every profile.
+- **Check the UI** with `package:duress/pin_scenario.dart` (`runPinScenario`) from the app's integration tests: it
+  drives real, duress, wrong and panic PINs through the app's UI and checks that the decoy looks like the real wallet,
+  that after a panic the real PIN is rejected exactly like a wrong one, and that the app's files and settings outside
+  the vault do not depend on the open profile. The demo's `integration_test/duress_flow_test.dart` and `common.dart`
+  show a Flutter driver (widget-type signature, state snapshot of the data directory). If the app keeps values outside
+  the vault that change on their own, such as a `login_at` timestamp, pass their keys as `ignoreStateKeys` (simple
   globs, e.g. `['pref:*_at']`) instead of dropping them from the snapshot by hand; an ignored key must never encode
-  which profile was opened. The report lines of the PIN scenario and the timing check contain no PIN values, but
-  they name the PIN roles (real, duress, panic) and carry per-role timing: run them only on test vaults and keep
-  the logs as test artifacts.
+  which profile was opened. Give `persistentState` the names, sizes and hashes of all files, caches included; only
+  the vault file counts by size alone. The scenario does not see the Keychain or Keystore, shared storage, servers, or
+  what was written while the vault was set up. Pass `restart` to find a panic that lives only in memory, and
+  `baseline` and `baselineState` from an install without a decoy to find features that a decoy switches off. State that
+  the first unlock of any profile writes fails the check unless `baselineState` has it too. The report
+  lines of the PIN scenario and the timing check contain no PIN values, but they name the PIN roles (real, duress,
+  panic) and carry per-role timing: run them only on test vaults and keep the logs as test artifacts.
 - **The keyboard must not learn PINs or the seed phrase.** Turn off suggestions, autocorrect and personalised
   keyboard learning (Android `IME_FLAG_NO_PERSONALIZED_LEARNING`; Flutter `enableIMEPersonalizedLearning: false`,
   `enableSuggestions: false`, `autocorrect: false`), otherwise the keyboard may remember and suggest the decoy or the
@@ -249,32 +304,68 @@ profile is open (A5, out of scope).
   The library does not enforce this (it accepts any non-empty PIN): check the length in the app before `create`,
   `addDecoy`, `addPanic` and every PIN change. Likewise keep `KdfConfig` and `minUnlockMs` at their defaults unless
   you measured (`docs/API.md`, "What the library leaves to the app").
+- **A panic PIN must not be a typing error away from another PIN.** Nothing asks for confirmation, by design, so a
+  mistyped real PIN that happens to be the panic PIN wipes the wallet. The library does not check this. Before
+  `addPanic`, while the app still holds the real PIN that was just typed, refuse a panic PIN that does not differ from
+  the real PIN and from every decoy PIN in at least three positions, or that is one of them with two neighbouring digits
+  swapped or a digit left out or doubled. For a decoy PIN set up earlier, ask for it again or remind the owner. Ask
+  for every new PIN twice. When the real or a decoy PIN changes later, the app cannot compare it with the panic PIN, so
+  show the rule again.
 - **Manual PIN confirmation** (an "OK" button), no automatic check on the N-th digit — otherwise PIN length reveals
   the profile.
-- **The same unlock time.** The library already equalises timing (`min_unlock_duration`); do not add
-  profile-dependent animations or network requests *before* the home screen is shown. Check it through the app's
-  own unlock path with `package:duress/timing_check.dart` (`measureUnlockTiming`: Welch's t-test across real,
-  duress, panic and wrong PINs, restoring a copy of the vault before every attempt); the demo's
-  `integration_test/unlock_timing_test.dart` shows how, timed from the tap on "Unlock" to the result on screen. A
-  pass rules out large differences, not small ones: with the default 30 samples per outcome and timestamps that
-  move in screen frames (≈ 16 ms at 60 Hz), a difference of a few milliseconds can pass. Raise `samples` for a
-  stronger check (|t| grows with the square root of the sample count).
+- **The same unlock time.** The library already equalises timing (`min_unlock_duration`); do not add profile-dependent
+  animations or network requests *before* the home screen is shown. Check it through the app's own unlock path with
+  `package:duress/timing_check.dart` (`measureUnlockTiming`: Welch's t-test across real, duress, panic and wrong PINs,
+  restoring a copy of the vault before every attempt); the demo's `integration_test/unlock_timing_test.dart` shows
+  how, timed from the tap on "Unlock" to the result on screen. Type the PIN in `prepare`, outside the measured part:
+  the jitter of typing hides a real difference. A pass rules out large differences, not small ones: with the default
+  30 samples per outcome and timestamps that move in screen frames (≈ 16 ms at 60 Hz), a difference of a few
+  milliseconds can pass. Raise `samples` for a stronger check (|t| grows with the square root of the sample count).
 - **Storage errors.** Preserve the vault and avoid automatic retries. An attempt may already be counted or a
   change may already be visible. Follow [I/O recovery](API.md#recovery-after-an-io-error).
+- **A full phone opens nothing.** Every attempt writes the counter before the PIN is checked. If the storage refuses
+  that write, for example because the disk is full, no PIN opens anything and **a panic PIN wipes nothing**. On the
+  lock screen show one fixed text for `Io`, the same for every PIN and without the error's message, such as "Not
+  enough free space. Free some space and enter your PIN again." Tell the owner when they set up a panic PIN: after an
+  error on the lock screen, assume that nothing was wiped. Optional: every install keeps a spare file of about 64 KB
+  next to the vault and deletes it when an unlock fails with `Io`, so that the owner's next try has room for its
+  writes.
 - **"Vault unreadable" only after a fresh unlock.** `Corrupt` from `Session.save` or an `Admin` call can mean that
   the handle is stale (its slot changed through another handle: a PIN change, a removal, a panic), not that the file
   is damaged. Drop the handle and unlock again; offer restore or reset only when that fresh `unlock` returns
   `Corrupt`, otherwise a user who changed a decoy PIN on one screen can be walked into deleting a healthy vault.
-- **After panic** the app shows the decoy immediately. Deleting the real profile's SDK files (already unreadable —
-  the key disappeared with the slot) happens only in the background after that (R11).
+- **`UnsupportedVersion` after an app downgrade.** A newer version of the app wrote the vault. Nothing is damaged: say
+  "Update the app", keep the file and offer no restore or reset.
+- **After a panic PIN** the app shows the decoy immediately and cleans nothing up. The real profile's SDK files are
+  already unreadable, because their key disappeared with the slot. The app cannot tell a decoy session from a session
+  after a panic: files that the open session cannot name may belong to a real wallet that is still alive, so never
+  delete them for that reason.
 - **Biometrics.** A fingerprint can be bound to one profile only, and under coercion the attacker will press the
-  finger themselves. Recommendation: when a decoy is set up, disable biometrics or bind them to the decoy. If
-  biometrics open the real profile, warn the user.
+  finger themselves. A switch that is missing or refuses to turn on only when a decoy exists shows that there is one. So
+  offer the same switch with the same result in every profile, or offer no biometrics to anyone:
+  - bind the fingerprint to the profile that is open when it is switched on, and let it run the normal `unlock` with
+    that profile's PIN, kept (padded to a fixed length) under a neutral Keystore/Keychain key that needs the finger;
+  - when the owner creates a decoy while the real profile has biometrics, move them to the decoy and tell the owner;
+  - only the real profile may refuse the switch, and only while a decoy exists. Nobody but the owner can see that;
+  - replace or delete the stored PIN when that profile's PIN changes or the profile is removed.
+- **Background features** (widget, balance alerts, reminders) exist in every profile and work the same way there. While
+  the app is locked they show nothing about any profile, for every user: a widget with the real balance next to an open
+  decoy reveals the real wallet, and a widget that stops working in a decoy reveals the decoy.
 - **Recent-apps list:** `FLAG_SECURE` (Android) / blur when moving to the background (iOS), so a screenshot of the
   real profile does not stay in the task switcher.
 - **Clipboard:** never copy the seed phrase; addresses only with auto-clear.
 - **Notifications:** no amounts or transactions on the lock screen; the real profile's notifications must not
-  arrive while a decoy is open.
+  arrive while a decoy is open. A **push subscription** on a server keeps sending for the real addresses after a panic
+  and while a decoy is open: subscribe only the open profile, or send pushes without content.
+- **The app's own backups** (cloud, export files) are not covered by §4. Keep "last backup" and the backup's name in
+  the profile's `settings`; a cloud folder with two wallets shows the second one.
+- **One vault per app.** One vault file per wallet shows how many wallets there are, and a panic PIN acts on one file
+  only.
+- **Screen readers** read what is under a lock overlay unless the app removes it from the accessibility tree. Remove
+  the wallet's screens when the app locks instead of covering them, and never give a profile a spoken name such as
+  "decoy".
+- **A decoy nobody uses looks like one.** When creating it, copy language, currency, theme and node settings from the
+  real profile, advise the owner to open it from time to time, and show no "last opened" or "last synced" date.
 
 ## 4. OS backups
 
@@ -300,13 +391,51 @@ sets from the same IP — which links the decoy to the real wallet. Sync only th
 ## 6. Seed backup and the risk of loss (G4)
 
 - Before setting up a panic PIN — a mandatory warning: panic **destroys** the real profile on the device; recovery
-  is only possible from the seed backup.
+  is only possible from the seed backup. Funds that the seed backup restores are safe. Anything else in the wallet is
+  gone.
+- **List what the seed does not restore in your wallet:** Lightning channel state, ecash tokens, imported private
+  keys, multisig descriptors, a BIP-39 passphrase, labels. Both the profile and the key of its SDK files are destroyed.
+  If the wallet holds any of these with value, keep a separate backup of it that the user has confirmed, or offer
+  neither a panic PIN nor auto-wipe.
 - A BIP-85 decoy (`bip85::derive_bip39`, Coldcard indexes) can be restored from the same backup, so the decoy needs
   no separate backup. The price: whoever later obtains the real seed can re-derive the decoy and prove it came from
   the real wallet. Offer an independent decoy seed (with its own backup) to users for whom that matters, and say so
   when offering BIP-85.
 - Auto-wipe after N failed attempts (`max_attempts`) is disabled by default; enable it only after confirming a
-  backup exists.
+  backup exists. **It does not go well with decoys.** The library counts wrong PINs since the last unlock with the
+  *real* PIN; opening a decoy does not reset the count. This has two effects:
+  - an owner who uses the decoy for weeks loses the real wallet through ordinary typing errors, even with a successful
+    unlock after each one. After a panic nothing resets the count, so in the end the decoy is wiped too;
+  - someone who enters a wrong PIN and the given PIN in turns never gets a wipe in a wallet without a decoy. With a
+    decoy or panic PIN everything is wiped in round N, which proves that there was another profile.
+
+  The library allows the combination; whether to offer it is your decision. We recommend offering auto-wipe or decoys,
+  not both at once. If you allow both, put these two effects next to the setting, in the management screen where only
+  the owner reads them.
+
+### After a panic
+
+After a panic the vault file is still there, without a real profile. `create` returns
+`AlreadyInitialized`, `openAdmin` returns `InvalidPin` for every PIN, and nothing resets the attempt counter any more.
+The way back is a new vault. Give the app one action, **"Erase this wallet and set up again"**, that exists, looks and
+works the same in every profile and in every install. A "Restore your real wallet" entry that appears only after a
+panic would tell an inspector what happened. The action:
+
+1. asks for the PIN of the open profile (the prompt rule in §3) and for a confirmed backup of *that* profile. The text
+   says that everything this app keeps on the phone will be erased, in every profile: in a decoy the action also erases
+   a real wallet that still exists;
+2. stops background work that uses the vault and wipes every session;
+3. calls `Vault.delete()`, which waits for an operation still running and keeps `<name>.lock` (§2), and then deletes all
+   SDK files of all profiles. With storage of your own, delete its bytes yourself under the same lock. The
+   vault goes first: if the app is killed in between, only unreadable files are left. The device key can stay;
+4. runs the first launch again.
+
+After an auto-wipe no PIN opens anything, a decoy's included, and `create` still returns `AlreadyInitialized`. For that
+case, and for a forgotten PIN, the lock screen needs the same action without a PIN ("Forgot your PIN?"), also in every
+install, with the same warning.
+
+Advice for the owner: if the attacker may come back, restore the *decoy's* recovery phrase on this phone under the PIN
+that was given, and the real wallet on another device. The result is an ordinary wallet without hidden profiles.
 
 ## 7. Limitations and advice worth telling the user
 
@@ -315,9 +444,16 @@ sets from the same IP — which links the decoy to the real wallet. Sync only th
   data extraction, and it costs nothing. Once the phone has been unlocked, its data is in a weaker state whatever the
   app does. Say this in the help text of the duress mode, next to how the decoy works.
 
+- **A duress PIN is meant for someone who sees the wallet for the first time.** It does not convince someone who has
+  already seen the real one. Someone who only saw the owner type a PIN proves nothing when it no longer works: it may
+  have been changed since.
+- **The app itself shows that it has this feature.** The names of the library, its package and its functions are in the
+  installed app (`duress_ffi`), and your store page or help text may say so too. What the vault hides is whether *this*
+  user has a second profile, not that the app supports one.
 - No protection against a forensic lab (A4) or malware on the device (A5).
 - No help if the attacker knows the xpub or the expected balance (A3) — then only panic helps.
 - Several processes or Flutter isolates may open the same vault file: `FileStorage` (`Vault.withFile(path, config)` in the
   bindings) takes a lock on `<name>.lock` for every read–change–write. Storage you implement yourself
-  (`VaultStorage`) is locked only within the process by `Vault.withStorage`; if more than one process can reach it,
+  (`VaultStorage`) is locked only within the process by `Vault.withStorage` (in Dart each isolate builds
+  its own vault on it, see [API.md](API.md#vault)); if more than one process can reach it,
   use `Vault.withStorageAndLockFile(storage, lockPath, config)` with the same lock path in every process.

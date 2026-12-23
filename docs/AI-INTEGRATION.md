@@ -158,11 +158,11 @@ For example, the library's demo declares its local dependency in
 [duress_flow_test.dart](../demo/flutter/integration_test/duress_flow_test.dart).
 The assistant should find the equivalent files in your app.
 
-Resolve only the decisions that apply to your project. Reuse the
-[wallet decision checklist](AGENTS.md#stop-and-ask-the-human). For a prototype, start with
-new synthetic profiles. Decide separately how to handle existing users, biometric unlock,
-background work, backups and any destructive operation. If an issue remains undecided,
-record the affected feature as out of scope for this build.
+Resolve only the decisions that apply to your project. Reuse the [wallet decision
+checklist](AGENTS.md#stop-and-ask-the-human). For a prototype, start with new synthetic profiles. Decide separately
+how to handle existing users, the management screen, biometric unlock, background work, backups, anything the seed
+does not restore and any destructive operation. If an issue remains undecided, record the affected feature as out of
+scope for this build.
 
 ### Select the appropriate package
 
@@ -186,7 +186,7 @@ for API calls and [the API reference](API.md#errors) for errors.
 | --- | --- | --- |
 | 1. Dependency | Add the chosen package using the app's build conventions. Keep existing verification rules. | The target app builds with the native library present. |
 | 2. Provisioning | Connect the platform's device secret and storage through the app's existing abstraction. Follow the [integration checklist](INTEGRATION.md). | A new disposable installation opens, locks and reopens after a restart. |
-| 3. Session | Route explicit submission through the app's unlock interface, keep blocking calls off the UI thread and release the session when locked. | App tests cover successful unlock, rejected input, lock and restart. |
+| 3. Session | Route explicit submission through the app's unlock interface, keep blocking calls off the UI thread, lock in the background and after an idle time, and wipe the session when locked. | App tests cover successful unlock, rejected input, lock (also by leaving the app) and restart. |
 | 4. Persistence | Connect settings and approved per-profile data. Preserve existing user data. | Fixture tests cover writes, reopening, interrupted work and the app's recovery UI. |
 | 5. Product behavior | Implement only the agreed features. Test each through the app's UI. | The owner can review the flows and any exclusions. |
 | 6. Review | Repeat the baseline command and run app tests on each supported target. | Record exact revisions, build variants, devices, results and any checks still missing. |
