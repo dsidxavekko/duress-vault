@@ -354,6 +354,23 @@ void main() {
     },
   );
 
+  testWidgets('setup leaves every file that an unlock uses', (t) async {
+    final files = Directory('${dir.path}/files/s');
+    for (final f in files.listSync()) {
+      f.deleteSync();
+    }
+    List<String> names() =>
+        [for (final f in files.listSync()) f.uri.pathSegments.last]..sort();
+    await start(t, find.byKey(const Key('create')));
+    await fillSetup(t);
+    await t.ensureVisible(find.byKey(const Key('create')));
+    await t.tap(find.byKey(const Key('create')));
+    await _until(t, _unlock);
+    expect(names(), ['c7', 'c7.lock']);
+    await open(t, demoSetup['realPin']!);
+    expect(names(), ['c7', 'c7.lock']);
+  });
+
   testWidgets('the PIN scenario of the integration test passes', (t) async {
     await start(t, _unlock);
     final report = await t.runAsync(
