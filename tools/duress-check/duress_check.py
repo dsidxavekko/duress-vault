@@ -9,13 +9,13 @@ React Native JS/TS) and prints a pass/fail report. Rules follow docs/INTEGRATION
 It is a heuristic scan: a finding can be a false positive (silence it with a `duress-check: ignore[rule]` comment
 on the line or the line above, or `--ignore rule`), and a pass does not prove the integration is safe.
 
-Usage: python3 duress_check.py [path] [--json | --summary | --format markdown] [--strict] [--ignore RULE] [--exclude GLOB] [--include-tests]
-                               [--all] [--device-report FILE]
+Usage: python3 duress_check.py [path] [--json | --summary | --format markdown] [--strict] [--ignore RULE]
+                               [--no-inline-ignore] [--exclude GLOB] [--include-tests] [--all] [--device-report FILE]
 With --device-report (the saved output of the app's integration tests) it also reads the reports of the two device
 parts of the checker, the PIN scenario and the app-level timing check, and gives one verdict over all three; --all
 fails unless all three ran and passed.
-Exit code: 0 pass, 1 the check failed (errors; also warnings with --strict; with --all, a part not run), 2 usage
-error or an unreadable device report.
+Exit code: 0 pass, 1 the check failed (errors; also warnings with --strict; with --all, a part not run on every
+device), 2 usage error, nothing to scan or an unreadable device report.
 
 Python 3.10+, standard library only.
 """
@@ -163,8 +163,15 @@ RULES = {
     "not-scanned": (
         "warning",
         "Part of the app was not checked",
-        "Make the file or directory readable UTF-8 text or well-formed XML (split a source file over 2 MiB), or leave "
-        "it out on purpose with --exclude.",
+        "Make the file or directory readable UTF-8 text or well-formed XML (split a source file over 2 MiB), scan the "
+        "app's root with its generated platform projects, or leave the path out on purpose with --exclude.",
+        "§7",
+    ),
+    "ignore-comment": (
+        "warning",
+        "Ignore comment that is not valid",
+        "Write `duress-check: ignore[rule]` (several rules: `ignore[rule-a, rule-b]`; a reason may follow), or "
+        "`duress-check: ignore` as the last words of the comment. Anything else ignores nothing.",
         "§7",
     ),
 }
@@ -188,6 +195,10 @@ CODE_EXT = {
     ".jsx": "js",
     ".ts": "js",
     ".tsx": "js",
+    ".mjs": "js",
+    ".cjs": "js",
+    ".mts": "js",
+    ".cts": "js",
 }
 
 SKIP_DIRS = {
@@ -195,9 +206,26 @@ SKIP_DIRS = {
     ".externalNativeBuild", "Pods", "Carthage", "DerivedData", "node_modules", ".symlinks", "ephemeral",
     ".pub-cache", ".fvm", "target", "uniffi",
 }
-TEST_DIRS = {"test", "tests", "integration_test", "androidTest", "testDebug", "testRelease", "__tests__", "e2e"}
+TEST_DIRS = {
+    "test", "tests", "integration_test", "androidTest", "testDebug", "testRelease", "__tests__", "__mocks__", "e2e",
+    "testFixtures", "sharedTest",
+    # Kotlin Multiplatform test source sets
+    "commonTest", "androidUnitTest", "androidInstrumentedTest", "androidHostTest", "androidDeviceTest", "iosTest",
+    "iosArm64Test", "iosX64Test", "iosSimulatorArm64Test", "appleTest", "nativeTest", "jvmTest", "desktopTest",
+}
+# Skipped names that are ordinary package names in code that always ships (`lib/` of a Dart package, `src/main/`).
+SHIPPED_NAMES = TEST_DIRS | {"build", "target", "ephemeral"}
 SKIP_FILES = ["duress_ffi.*", "*.g.dart", "*.freezed.dart", "*.min.js", "GeneratedPluginRegistrant.*"]
 MAX_FILE = 2 * 1024 * 1024
+
+
+def clean(text: object) -> str:
+    """Text from the scanned project or a device report, safe to print: a control character, an invisible or
+    direction-changing one or a line break could forge a line of the report or hide one, `##[` starts a command in a
+    GitHub Actions log."""
+    out = "".join(c if c.isprintable() else " " if c == "\t" else
+                  f"\\x{ord(c):02x}" if ord(c) < 0x100 else f"\\u{ord(c):04x}" for c in str(text))
+    return out.replace("##[", "## [")
 
 
 def decode_text(data: bytes) -> str | None:
@@ -234,8 +262,14 @@ class Finding:
 # The library's own identifiers mention "duress" without saying anything about the profiles.
 LIB_NOISE = re.compile(
     r"\w*Duress(?:Exception|Error)\w*|package:duress\S*|duress/v\d+/[\w-]+|duress_ffi\w*|uniffi\.duress\w*"
-    r"|io\.duress\w*|import\s+Duress\b|DuressFFI\w*"
+    r"|io\.duress\w*|import\s+Duress\b|DuressFFI\w*|libduress\w*"
+    # The same words with another meaning: a crash of a native library, a spoofed location, a count of wrong PINs.
+    r"|(?i:(?:rust|go|golang|kernel)[\s_-]?panic(?!\w*[\s_-]?(?:mode|pin|wallet)))"
+    r"|(?i:fake[\s_-]?(?:gps|location|provider)\w*)"
+    r"|(?i:(?:failed|wrong|invalid|incorrect)[\s_-]?pins?[\s_-]?(?:count|number|attempts?)\w*)"
 )
+# The same words written together in lower case (`decoywallet.db`, `isduress`, `fakepin`).
+JOINED_WORD = re.compile(r"duress|decoy|(?:fake|real|panic|hidden)(?:pins?|wallets?|vault)")
 SINGLE_WORDS = {"duress", "decoy", "decoys", "panic", "fake", "coerced", "coercion"}
 PAIRS = [
     ({"real"}, {"pin", "pins", "wallet", "wallets", "profile", "vault", "account", "seed"}),
@@ -257,7 +291,7 @@ CLIP_SECRET_WORDS = SEED_WORDS | {"secret", "secrets", "entropy", "words", "phra
                                   "spend", "spending", "xpriv", "pin"}
 CLIP_PUBLIC_WORDS = {"address", "addr", "xpub", "ypub", "zpub", "pub", "public", "invoice", "txid", "uri", "url",
                      "label", "memo", "amount"}
-ASSIGN_RE = re.compile(r"\b(?:final|var|val|let|const|late)\s+(?:[\w<>?,\[\] ]+\s+)?(\w+)\s*(?::\s*[\w<>?\[\]]+\s*)?=\s*"
+ASSIGN_RE = re.compile(r"\b(?:final|var|val|let|const|late)\s+(?:[\w<>?,\[\]]+\s+){0,12}?(\w+)\s*(?::\s*[\w<>?\[\]]+\s*)?=\s*"
                        r"([^;\n]+)")
 
 WORD_RE = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")
@@ -280,15 +314,34 @@ def _match(ws: list[str], singles: set[str], pairs) -> str | None:
 
 def revealing(text: str) -> str | None:
     """The first word (or word pair) that reveals profiles, or None."""
-    return _match(words(text), SINGLE_WORDS, PAIRS)
+    ws = words(text)
+    return _match(ws, SINGLE_WORDS, PAIRS) or next((m.group(0) for w in ws if (m := JOINED_WORD.search(w))), None)
+
+
+# Words that make a name with a seed word say something about the seed instead of holding it: `seedBackedUp`,
+# `hasSeed`, `mnemonicLength`, `encryptedSeed`, Material's `seedColor`.
+SEED_STATE = {"backed", "backedup", "verified", "confirmed", "imported", "has", "is", "length", "count", "color", "colour",
+              "encrypted", "exists", "needs", "should"}
+IDENT = re.compile(r"[A-Za-z_]\w*")
 
 
 def seed_like(text: str) -> str | None:
-    return _match(words(text), SEED_WORDS, SEED_PAIRS)
+    text = text.replace("fromSeed", " ")  # ColorScheme.fromSeed
+    return _match(words(IDENT.sub(lambda m: " " if set(words(m.group(0))) & SEED_STATE else m.group(0), text)),
+                  SEED_WORDS, SEED_PAIRS)
 
 
+def sensitive_input(text: str) -> bool:
+    """Whether the code of an input field speaks of a PIN or a seed."""
+    return bool(set(words(text)) & PIN_WORDS) or seed_like(text) is not None
+
+
+PROFILE_ID = r"(?:[A-Za-z_]\w*[?!]?\.)+\w*[pP]rofile(?:Id|ID|Index|Key|Uuid)?\b(?!\s*\()"
 PROFILE_INTERP = re.compile(
-    r"\$\{?\s*_?\w*[pP]rofile\w*|\\\(\s*\w*[pP]rofile\w*|\+\s*_?\w*[pP]rofile\w*|_?\w*[pP]rofile\w*\s*\+\s*['\"`]"
+    r"\$\{?\s*_?\w*[pP]rofile\w*|\\\(\s*\w*[pP]rofile\w*|\+\s*_?\w*[pP]rofile\w*|(?<!\w)\w*[pP]rofile\w*\s*\+\s*['\"`]"
+    # A member of another object: `${session.profileId}`, `\(self.profile.id)`; not `${user.profileImageUrl}`.
+    r"|(?:\$\{|\\\(|\+)\s*" + PROFILE_ID +
+    r"|\bformat\s*(?:\(|:)[^()]*\b\w*[pP]rofile(?:Id|ID|Index)\b"
 )
 
 
@@ -296,10 +349,8 @@ PROFILE_INTERP = re.compile(
 # A small lexer: blank comments (keeping line breaks) and find string literals, enough to match parentheses.
 
 
-def _blank(buf: list[str], a: int, b: int) -> None:
-    for k in range(a, b):
-        if buf[k] != "\n":
-            buf[k] = " "
+def _blank(buf: list[str], text: str, a: int, b: int) -> None:
+    buf[a:b] = re.sub(r"[^\n]", " ", text[a:b])
 
 
 def _skip_group(text: str, i: int, open_c: str, close_c: str, end: int | None = None) -> int:
@@ -318,14 +369,34 @@ def _skip_group(text: str, i: int, open_c: str, close_c: str, end: int | None = 
     return n
 
 
-# How far past its `(` a call's arguments are followed. A widget tree can be one long call; this bounds the work on
-# unbalanced input.
+# How many characters of a call's arguments are looked at, not counting white space, comments and the text of strings
+# (with them, ten times as many). A widget tree can be one long call; this bounds the work on unbalanced input. A call
+# the rules judge that is longer is a `not-scanned` warning.
 CALL_SCAN_LIMIT = 20000
-# Data-flow work allowed per file (names followed for file names and log messages): one unit per name, and one more
-# per 1000 characters scanned to find where a name comes from. Keeps a file with thousands of calls linear.
-FLOW_FILE_WORK = 40000
+# Data-flow work allowed per file (names followed for file names and log messages): one unit per name and per value it
+# can have. Keeps a file with thousands of calls linear; reaching it is a `not-scanned` warning.
+FLOW_FILE_WORK = 100000
 # How far from a lifecycle hook (in characters, each way) a cover or blur counts as built for it.
 COVER_NEAR = 1500
+
+
+# Block comments nest in these languages; in Java, JavaScript and Objective-C the first `*/` ends the comment.
+NESTED_COMMENTS = {"kt", "swift", "dart"}
+QUOTES = {"dart": "\"'", "kt": "\"'`", "java": "\"'", "swift": "\"`", "objc": "\"'", "js": "\"'`"}
+TRIPLE_QUOTES = {"dart": "\"'", "kt": '"', "java": '"', "swift": '"'}
+LEX_TOKEN = re.compile(r"[\"'`/#]")
+STRING_STOP = {c: re.compile(r"[\\\n$" + c + "]") for c in "\"'`"}
+INTERP_STOP = {"{": re.compile(r"[{}\"'`]"), "(": re.compile(r"[()\"'`]")}
+COMMENT_EDGE = re.compile(r"/\*|\*/")
+LINE_END = re.compile(r"\n")
+JS_LINE_END = re.compile("[\n\u2028\u2029]")
+# A regular expression literal on one line; `/` inside `[…]` does not end it.
+JS_REGEX = re.compile("/(?:[^\\\\/\\[\n\u2028\u2029]|\\\\.|\\[(?:[^\\]\\\\\n\u2028\u2029]|\\\\.)*\\])+/[a-z]*")
+# Words after which a `/` starts a regular expression, and words that may stand right before a quote.
+JS_OPERATOR_WORDS = {"return", "typeof", "case", "in", "of", "delete", "void", "throw", "new", "else", "do",
+                     "instanceof", "yield", "await"}
+JS_WORDS_BEFORE_QUOTE = JS_OPERATOR_WORDS | {"from", "import", "default", "extends", "export"}
+CALL = re.compile(r"(?<!\w)([A-Za-z_]\w*)\s*(?:<[\w\s,.?<>\[\]]{0,200}>\s*)?\(")
 
 
 class Source:
@@ -336,76 +407,186 @@ class Source:
         self._flow_left = FLOW_FILE_WORK
         for m in re.finditer("\n", text):
             self.line_starts.append(m.end())
+        self.comments: list[tuple[int, int]] = []
+        self.strings: list[tuple[int, int]] = []  # the text of each string literal, without its quotes
+        # Where a comment, a multi-line string or an interpolation starts that is still open at the end of the file:
+        # everything after it was taken for its text.
+        self.unclosed: list[tuple[int, str]] = []
+        self.cut: set[int] = set()  # calls whose arguments were cut at CALL_SCAN_LIMIT
         self.code, self.skel = self._lex()
+        self._match_brackets()
+
+    # ---- comments and strings
+    def _string(self, i: int, depth: int = 0) -> tuple[int, int, int]:
+        """The string literal at i: (start of its text, end of its text, index past the closing quote)."""
+        text, lang, n = self.text, self.lang, len(self.text)
+        c = text[i]
+        triple = c in TRIPLE_QUOTES.get(lang, "") and text.startswith(c * 3, i)
+        q = c * 3 if triple else c
+        multi = triple or (lang == "js" and c == "`")
+        dart_raw = lang == "dart" and i > 0 and text[i - 1] == "r" and (
+            i < 2 or not (text[i - 2].isalnum() or text[i - 2] in "_$"))
+        escapes = not dart_raw and not (lang == "kt" and triple)
+        interpolates = not dart_raw and (lang in ("dart", "kt") or multi and lang == "js")
+        start = j = i + len(q)
+        while (m := STRING_STOP[c].search(text, j)) is not None:
+            j = m.start()
+            if text[j] == "\\" and c != "\\":
+                if not escapes:
+                    j += 1
+                elif lang == "swift" and text.startswith("(", j + 1):
+                    j = self._interpolation(j + 1, depth)
+                else:
+                    j += 2
+            elif text[j] == "\n":
+                if not multi:
+                    return start, j, j
+                j += 1
+            elif text[j] == "$":
+                j = self._interpolation(j + 1, depth) if interpolates and text.startswith("{", j + 1) else j + 1
+            elif text.startswith(q, j):
+                while lang == "kt" and triple and text.startswith('"', j + 3):
+                    j += 1  # `"""a""""`: the text ends with a quote
+                return start, j, j + len(q)
+            else:
+                j += 1
+        if multi and depth == 0 and not self.unclosed:
+            self.unclosed.append((i, "string"))
+        return start, n, n
+
+    def _interpolation(self, i: int, depth: int) -> int:
+        """Index past the `${…}` or `\\(…)` whose bracket opens at i; brackets inside nested strings do not count."""
+        text, level = self.text, 0
+        open_c, j = text[i], i
+        while (m := INTERP_STOP[open_c].search(text, j)) is not None:
+            j = m.start()
+            if text[j] == open_c:
+                level += 1
+            elif text[j] in ")}":
+                level -= 1
+                if level == 0:
+                    return j + 1
+            elif depth < 20 and text[j] in QUOTES[self.lang]:
+                j = self._string(j, depth + 1)[2]
+                continue
+            j += 1
+        if not self.unclosed:
+            self.unclosed.append((i, "string interpolation"))
+        return len(text)
+
+    def _js_regex_end(self, code: list[str], i: int) -> int | None:
+        """End of the regular expression literal that starts at the `/` at i, or None if the `/` is a division or
+        belongs to a JSX tag. `code` has the comments before i blanked."""
+        k = i - 1
+        while k >= 0 and code[k].isspace():
+            k -= 1
+        if k >= 0:
+            p = code[k]
+            if p.isalnum() or p in "_$":
+                j = k
+                while j >= 0 and k - j < 12 and (code[j].isalnum() or code[j] in "_$"):
+                    j -= 1
+                operand = "".join(code[j + 1:k + 1]) not in JS_OPERATOR_WORDS or (j >= 0 and code[j] == ".")
+            elif p == ")":
+                operand = not self._js_condition(code, k)
+            elif p == "}":
+                operand = "\n" not in code[k + 1:i]  # `{a}/{b}` in JSX; a statement starts on a line of its own
+            elif p == ">":
+                operand = not (k and code[k - 1] == "=")
+            elif p in "+-":
+                operand = bool(k) and code[k - 1] == p
+            else:
+                operand = p not in "(,=:[!&|?{;*%~^"
+            if operand:
+                return None
+        m = JS_REGEX.match(self.text, i, i + 2000)
+        return m.end() if m else None
+
+    @staticmethod
+    def _js_condition(code: list[str], k: int) -> bool:
+        """True if the `)` at k closes the condition of `if (…)`, `while (…)`, `for (…)` or `with (…)`."""
+        depth, i = 0, k
+        while i >= 0 and k - i < 500:
+            if code[i] == ")":
+                depth += 1
+            elif code[i] == "(":
+                depth -= 1
+                if depth == 0:
+                    return re.search(r"(?<![\w.$])(?:if|while|for|with)\s*$", "".join(code[max(0, i - 12):i])) is not None
+            i -= 1
+        return False
+
+    def _comment_end(self, i: int) -> int:
+        """Index past the comment at i (`//` or `/*`)."""
+        text = self.text
+        if text[i + 1] == "/":
+            m = (JS_LINE_END if self.lang == "js" else LINE_END).search(text, i)
+            return m.start() if m else len(text)
+        if self.lang in NESTED_COMMENTS:
+            depth, j = 1, i + 2
+            while depth and (m := COMMENT_EDGE.search(text, j)) is not None:
+                depth, j = depth + (1 if m.group(0) == "/*" else -1), m.end()
+            if not depth:
+                return j
+        elif (j := text.find("*/", i + 2)) >= 0:
+            return j + 2
+        self.unclosed.append((i, "comment"))
+        return len(text)
 
     def _lex(self) -> tuple[str, str]:
+        """(code, skel): the text with comments blanked, and the same with the text of strings blanked too."""
         text, lang = self.text, self.lang
         n = len(text)
         code, skel = list(text), list(text)
         i = 0
-        while i < n:
+        while (token := LEX_TOKEN.search(text, i)) is not None:
+            i = token.start()
             c = text[i]
-            if c == "/" and text.startswith("//", i):
-                j = text.find("\n", i)
-                j = n if j < 0 else j
-                _blank(code, i, j)
-                _blank(skel, i, j)
-                i = j
-                continue
-            if c == "/" and text.startswith("/*", i):
-                depth, j = 1, i + 2
-                while j < n and depth:
-                    if text.startswith("/*", j):
-                        depth, j = depth + 1, j + 2
-                    elif text.startswith("*/", j):
-                        depth, j = depth - 1, j + 2
-                    else:
-                        j += 1
-                _blank(code, i, j)
-                _blank(skel, i, j)
-                i = j
-                continue
-            if c == "#" and lang == "swift":
+            if c == "/":
+                if text[i + 1:i + 2] in ("/", "*") and i + 1 < n:
+                    j = self._comment_end(i)
+                    self.comments.append((i, j))
+                    _blank(code, text, i, j)
+                    _blank(skel, text, i, j)
+                    i = j
+                elif lang == "js" and (end := self._js_regex_end(code, i)) is not None:
+                    _blank(code, text, i + 1, end - 1)
+                    _blank(skel, text, i + 1, end - 1)
+                    i = end
+                else:
+                    i += 1
+            elif c == "#":
                 # Raw string: #"…"#, ##"…"##, #"""…"""# (no escapes, so the quote-and-backslash rules do not apply).
                 j = i
                 while j < n and text[j] == "#":
                     j += 1
-                if j < n and text[j] == '"':
+                if lang == "swift" and j < n and text[j] == '"':
                     q = '"""' if text.startswith('"""', j) else '"'
                     closing = q + "#" * (j - i)
                     end = text.find(closing, j + len(q))
-                    end = n if end < 0 else end
-                    _blank(skel, j + len(q), end)
-                    i = min(n, end + len(closing))
-                    continue
+                    if end < 0:
+                        self.unclosed.append((i, "string"))
+                        end = n
+                    _blank(skel, text, j + len(q), end)
+                    self.strings.append((j + len(q), end))
+                    j = min(n, end + len(closing))
                 i = j
-                continue
-            if c in "\"'`":
-                triple = c != "`" and text.startswith(c * 3, i)
-                q = c * 3 if triple else c
-                raw = lang == "dart" and i > 0 and text[i - 1] == "r" and (i < 2 or not (text[i - 2].isalnum()))
-                j = i + len(q)
-                while j < n:
-                    if text[j] == "\\" and not raw:
-                        if lang == "swift" and j + 1 < n and text[j + 1] == "(":
-                            j = _skip_group(text, j + 1, "(", ")")
-                        else:
-                            j += 2
-                        continue
-                    if text.startswith("${", j) and lang in ("dart", "kt", "js") and not raw:
-                        j = _skip_group(text, j + 1, "{", "}")
-                        continue
-                    if text.startswith(q, j):
-                        break
-                    if text[j] == "\n" and not triple and c != "`":
-                        break
-                    j += 1
-                _blank(skel, i + len(q), min(j, n))
-                i = min(n, j + len(q))
-                continue
-            i += 1
+            elif c not in QUOTES[lang] or (lang == "js" and c == "'" and self._apostrophe(i)):
+                i += 1
+            else:
+                a, b, i = self._string(i)
+                _blank(skel, text, a, b)
+                self.strings.append((a, b))
         return "".join(code), "".join(skel)
 
+    def _apostrophe(self, i: int) -> bool:
+        """`don't` in JSX text: in code only a keyword can stand right before a quote."""
+        j = i
+        while j > 0 and i - j < 12 and self.text[j - 1].isalnum():
+            j -= 1
+        return j < i and self.text[j:i] not in JS_WORDS_BEFORE_QUOTE
+
+    # ---- positions and brackets
     def line_of(self, pos: int) -> int:
         return bisect.bisect_right(self.line_starts, pos)
 
@@ -413,16 +594,158 @@ class Source:
         s = self.lines[line - 1].strip() if 0 < line <= len(self.lines) else ""
         return s if len(s) <= 110 else s[:107] + "…"
 
-    def calls(self):
-        """Yield (name, qualifier, start, args_start, args_end) for every `name(` in code."""
-        for m in re.finditer(r"([A-Za-z_]\w*)\s*\(", self.skel):
-            name = m.group(1)
-            open_i = m.end() - 1
-            close_i = _skip_group(self.skel, open_i, "(", ")", open_i + CALL_SCAN_LIMIT)
-            before = self.skel[max(0, m.start() - 120): m.start()]
-            # One way to match each space (no `\s*[?!]?\s*`): an ambiguous pattern backtracks exponentially.
-            q = re.search(r"((?:[A-Za-z_]\w*\s*(?:[?!]\s*)?\.\s*)*)$", before)
-            yield name, (q.group(1) if q else "").replace(" ", ""), m.start(), open_i + 1, close_i - 1
+    def _match_brackets(self) -> None:
+        """Every bracket of the file with its partner. Each kind is matched on its own, so one stray bracket of
+        another kind changes nothing."""
+        self._ends: dict[int, int] = {}
+        self._opens: dict[int, int] = {}
+        self._statements: dict[int, tuple[list[int], list[int]]] = {}  # see statement_start
+        stacks: dict[str, list[int]] = {"(": [], "[": [], "{": []}
+        kinds = {")": "(", "]": "[", "}": "{"}
+        for m in re.finditer(r"[()\[\]{}]", self.skel):
+            c, i = m.group(0), m.start()
+            if c in stacks:
+                stacks[c].append(i)
+            elif stacks[kinds[c]]:
+                o = stacks[kinds[c]].pop()
+                self._ends[o], self._opens[i] = i + 1, o
+
+    def group_end(self, i: int) -> int:
+        """Index just past the group that opens at i; the end of the file when it does not close."""
+        return self._ends.get(i, len(self.skel))
+
+    def in_block(self, pos: int) -> bool:
+        """True if the innermost bracket around pos is a `{` (or there is none): a statement, not an argument."""
+        if not hasattr(self, "_around"):
+            # After each bracket: the kind of the innermost open one, and where the innermost open block starts.
+            marks, kinds, stack = [], [], [("{", 0)]
+            for m in re.finditer(r"[()\[\]{}]", self.skel):
+                if m.group(0) in "([{":
+                    stack.append((m.group(0), m.end() if m.group(0) == "{" else stack[-1][1]))
+                elif len(stack) > 1:
+                    stack.pop()
+                marks.append(m.start())
+                kinds.append(stack[-1])
+            self._around = marks, kinds
+        return self._innermost(pos)[0] == "{"
+
+    def _innermost(self, pos: int) -> tuple[str, int]:
+        marks, kinds = self._around
+        k = bisect.bisect_left(marks, pos)
+        return kinds[k - 1] if k else ("{", 0)
+
+    def statement_start(self, pos: int) -> int:
+        """Where the statement around pos starts: after the `{` of its block, or the last `;` or line break outside
+        brackets that does not continue an expression. Each block is read once, however many positions are asked."""
+        self.in_block(pos)
+        block = self._innermost(pos)[1]
+        starts, state = self._statements.setdefault(block, ([block], [block, 0]))
+        j, depth = state
+        while j < pos:
+            c = self.skel[j]
+            if c in "([{":
+                depth += 1
+            elif c in ")]}":
+                depth = max(0, depth - 1)
+            elif depth == 0 and c == ";":
+                starts.append(j + 1)
+            elif depth == 0 and c == "\n":
+                before = self.skel[starts[-1]:j].rstrip()
+                if before and before[-1] not in "(,+=.?:&|" and not re.match(r"\s*[?.]", self.skel[j + 1:j + 20]):
+                    starts.append(j + 1)
+            j += 1
+        state[:] = j, depth
+        start = starts[bisect.bisect_right(starts, pos) - 1]
+        while start < pos and self.skel[start].isspace():
+            start += 1
+        return start
+
+    def type_scope(self, pos: int) -> bool:
+        """True if pos is at the top level of the file or directly inside class-like bodies, not inside a function."""
+        if not hasattr(self, "_scopes"):
+            marks, states, stack, start = [], [], [], 0
+            for m in re.finditer(r"[{};]", self.skel):
+                i = m.start()
+                if m.group(0) == "{":
+                    is_type = TYPE_WORD.search(self.skel, start, i) is not None
+                    stack.append(is_type and (not stack or stack[-1]))
+                elif m.group(0) == "}" and stack:
+                    stack.pop()
+                start = i + 1
+                marks.append(i)
+                states.append(not stack or stack[-1])
+            self._scopes = marks, states
+        marks, states = self._scopes
+        k = bisect.bisect_left(marks, pos)
+        return k == 0 or states[k - 1]
+
+    def _cut_end(self, a: int, end: int) -> int:
+        """Where the arguments a..end stop being looked at: see CALL_SCAN_LIMIT."""
+        if not hasattr(self, "_solid"):
+            self._solid = [m.start() for m in re.finditer(r"\S", self.skel)]
+        k = bisect.bisect_left(self._solid, a) + CALL_SCAN_LIMIT
+        return min(end, a + 10 * CALL_SCAN_LIMIT, self._solid[k] if k < len(self._solid) else end)
+
+    def calls(self) -> list[tuple[str, str, int, int, int]]:
+        """(name, qualifier, start, args_start, args_end) for every `name(` and `name<T>(` in code."""
+        if not hasattr(self, "_calls"):
+            self._calls = out = []
+            for m in CALL.finditer(self.skel):
+                open_i = m.end() - 1
+                close_i = self.group_end(open_i)
+                if close_i - open_i > CALL_SCAN_LIMIT and (end := self._cut_end(open_i, close_i)) < close_i:
+                    self.cut.add(m.start())
+                    close_i = end
+                before = self.skel[max(0, m.start() - 120): m.start()]
+                # One way to match each space (no `\s*[?!]?\s*`): an ambiguous pattern backtracks exponentially.
+                q = QUALIFIER.search(before) if before.rstrip()[-1:] == "." else None
+                out.append((m.group(1), re.sub(r"\s", "", q.group(1)) if q else "", m.start(), open_i + 1, close_i - 1))
+        return self._calls
+
+    def chain(self, pos: int) -> str:
+        """The receiver chain right before the member at pos, with the calls in it: `Crashlytics.crashlytics().`."""
+        skel, i = self.skel, pos
+
+        def back(k: int, extra: str = "") -> int:
+            low = max(0, k - 2000)
+            while k > low and (skel[k - 1].isspace() or skel[k - 1] in extra):
+                k -= 1
+            return k
+
+        for _ in range(12):
+            k = back(i)
+            if not k or skel[k - 1] != ".":
+                break
+            k = back(k - 1, "?!.")
+            while k and skel[k - 1] in ")]":
+                if k - 1 not in self._opens:
+                    return skel[i:pos]
+                k = back(self._opens[k - 1])
+            if k and skel[k - 1] == ">" and (m := re.search(r"<[\w\s,.?<>]*$", skel[max(0, k - 200):k - 1])):
+                k = max(0, k - 200) + m.start()
+            j = k
+            while j and (skel[j - 1].isalnum() or skel[j - 1] == "_"):
+                j -= 1
+            i = j
+            if j == k:
+                break
+        return skel[i:pos]
+
+    def positions(self, name: str) -> list[int]:
+        """Where the word `name` stands in the code, in order (one pass over the file for all names)."""
+        if not hasattr(self, "_words"):
+            self._words: dict[str, list[int]] = {}
+            for m in re.finditer(r"(?<!\w)[A-Za-z_]\w*", self.skel):
+                self._words.setdefault(m.group(0), []).append(m.start())
+        return self._words.get(name, [])
+
+    def line_before(self, pos: int) -> str:
+        """The text between the start of the line (at most 400 characters back) and pos."""
+        return self.skel[max(self.skel.rfind("\n", max(0, pos - 400), pos) + 1, pos - 400, 0):pos]
+
+
+QUALIFIER = re.compile(r"((?:[A-Za-z_]\w*\s*(?:[?!]\s*)?\.\s*)*)$")
+TYPE_WORD = re.compile(r"\b(?:class|object|struct|enum|extension|interface|protocol|mixin|actor)\b")
 
 
 # --------------------------------------------------------------------------------------------------------------
@@ -435,10 +758,16 @@ class Scanner:
         self.include_tests = include_tests
         self.excludes = excludes or []
         self.findings: list[Finding] = []
+        self._reported: set[tuple[str, str, int | None]] = set()  # the first `_reported_upto` findings, for `_already`
+        self._reported_upto = 0
         self.sources: list[Source] = []
         self.manifests: list[str] = []
         self.layouts: list[str] = []
         self.pubspecs: list[str] = []
+        self.xcconfigs: list[str] = []
+        self.dart_libs: list[str] = []  # `lib/` directories next to a pubspec.yaml
+        self.skipped_tests = 0  # files left out by their name (`*_test.dart`, `*.spec.ts`)
+        self.ignored: dict[str, Counter] = {"comments": Counter(), "options": Counter()}
         self.xcodeprojs: list[str] = []
         self.files_scanned = 0
         self._flow_cache: dict = {}
@@ -496,6 +825,10 @@ class Scanner:
         self._not_scanned(e.filename or self.root,
                           f"Could not read the directory ({e.strerror}); its files were not checked")
 
+    def _limit(self, src: Source, what: str, pos: int | None = None) -> None:
+        self._not_scanned(src.path, f"{what}; part of the file was not checked",
+                          None if pos is None else src.line_of(pos))
+
     def _count_files(self) -> None:
         listed = self.manifests + self.layouts + self.pubspecs
         self.files_scanned = len(self.sources) + sum(p not in self._unchecked for p in listed)
@@ -507,31 +840,57 @@ class Scanner:
     def _excluded(self, rel: str) -> bool:
         return any(fnmatch.fnmatch(rel, g) or fnmatch.fnmatch(rel, g.rstrip("/") + "/*") for g in self.excludes)
 
+    def _skip_dir(self, parent: str, d: str) -> bool:
+        """True if the directory `d` of `parent` holds no app source: build output, dependencies, tests."""
+        if d.startswith(".") and d not in (".github",) or d.endswith((".xcworkspace", ".xcassets", ".framework",
+                                                                      ".xcframework")):
+            return True
+        test = not self.include_tests and (d in TEST_DIRS or d.endswith("Tests"))
+        if d not in SKIP_DIRS and not test:
+            return False
+        if d in SKIP_DIRS and d not in SHIPPED_NAMES:
+            return True
+        # Below `lib/` of a Dart package and `src/main/` a folder named `test` or `build` is part of the app.
+        path = parent + os.sep
+        return not (any(path.startswith(lib + os.sep) for lib in self.dart_libs)
+                    or re.search(r"[\\/]src[\\/](?:main|\w+Main)[\\/]", path[len(self.root):]))
+
+    def _hidden_target(self, target: str, real_root: str) -> str | None:
+        """The skipped directory a link target inside the root lies in, if any."""
+        here = self.root
+        for d in os.path.relpath(target, real_root).split(os.sep):
+            if d != "." and self._skip_dir(here, d):
+                return self.rel(os.path.join(here, d))
+            here = os.path.join(here, d)
+        return None
+
     def discover(self) -> None:
         if os.path.isfile(self.root):
-            raise SystemExit(f"duress-check: {self.root} is a file; pass the app's root directory")
+            raise SystemExit(f"duress-check: {clean(self.root)} is a file; pass the app's root directory")
         real_root = os.path.normcase(os.path.join(os.path.realpath(self.root), ""))
         for dirpath, dirnames, filenames in os.walk(self.root, onerror=self._walk_error):
+            if "pubspec.yaml" in filenames:
+                self.dart_libs.append(os.path.join(dirpath, "lib"))
             keep = []
             for d in sorted(dirnames):
-                rel = self.rel(os.path.join(dirpath, d))
-                if d.endswith(".xcodeproj"):
-                    self.xcodeprojs.append(os.path.join(dirpath, d))
-                    continue
-                if d in SKIP_DIRS or d.endswith((".xcworkspace", ".xcassets", ".framework", ".xcframework")):
-                    continue
-                if not self.include_tests and (d in TEST_DIRS or d.endswith(("Tests", "UITests"))):
-                    continue
-                if d.startswith(".") and d not in (".github",):
-                    continue
-                if self._excluded(rel):
-                    continue
-                # os.walk does not follow links. A target inside the root is scanned (or skipped) where it is.
                 full = os.path.join(dirpath, d)
-                if os.path.islink(full) and not os.path.normcase(os.path.join(os.path.realpath(full), "")).startswith(
-                        real_root):
-                    self._not_scanned(full, "Symlinked directory that leads outside the scanned root; its files were "
-                                            "not checked (scan the target too)")
+                if self._excluded(self.rel(full)):
+                    continue
+                if d.endswith(".xcodeproj"):
+                    self.xcodeprojs.append(full)
+                    continue
+                if self._skip_dir(dirpath, d):
+                    continue
+                # os.walk does not follow links. A target inside the root is scanned where it is, unless that is a
+                # skipped directory.
+                if os.path.islink(full):
+                    target = os.path.realpath(full)
+                    if not os.path.normcase(os.path.join(target, "")).startswith(real_root):
+                        self._not_scanned(full, "Symlinked directory that leads outside the scanned root; its files "
+                                                "were not checked (scan the target too)")
+                    elif hidden := self._hidden_target(target, real_root):
+                        self._not_scanned(full, f"Symlinked directory that leads into the skipped directory {hidden}; "
+                                                "its files were not checked")
                     continue
                 keep.append(d)
             dirnames[:] = keep
@@ -542,7 +901,8 @@ class Scanner:
                     continue
                 if f.startswith(("._", ".#")):  # macOS metadata and Emacs locks: never source code
                     continue
-                ext = os.path.splitext(f)[1]
+                stem, ext = os.path.splitext(f)
+                ext = ext.lower()
                 if f == "AndroidManifest.xml":
                     self.manifests.append(path)
                 elif f == "pubspec.yaml":
@@ -550,12 +910,22 @@ class Scanner:
                     self._read_text(path)
                 elif ext == ".xml" and os.path.basename(dirpath).startswith("layout"):
                     self.layouts.append(path)
+                elif ext == ".xcconfig":
+                    self.xcconfigs.append(path)
                 elif ext in CODE_EXT:
-                    if not self.include_tests and re.search(r"(Test|Tests|_test|\.test|\.spec)$", os.path.splitext(f)[0]):
+                    if not self.include_tests and re.search(r"(Test|Tests|_test|\.test|\.spec)$", stem) and not (
+                            CODE_EXT[ext] in ("kt", "java") and re.search(r"[\\/]src[\\/]main[\\/]", path)):
+                        self.skipped_tests += 1
                         continue
                     text = self._read_text(path, MAX_FILE)
                     if text is not None:
-                        self.sources.append(Source(path, rel, text, CODE_EXT[ext]))
+                        src = Source(path, rel, text, CODE_EXT[ext])
+                        self.sources.append(src)
+                        if src.unclosed:
+                            pos, what = src.unclosed[0]
+                            line = src.line_of(pos)
+                            self._not_scanned(path, f"The {what} that starts at line {line} does not end; the rest of "
+                                                    "the file was not checked", line)
                 elif (not ext and not f.startswith(".") and f not in SKIP_DIRS
                       and (self.include_tests or (f not in TEST_DIRS and not f.endswith("Tests")))
                       and os.path.islink(path) and not os.path.exists(path)):
@@ -563,6 +933,39 @@ class Scanner:
                     self._not_scanned(path, "Symlink without a target; if it names a directory, its files were not "
                                             "checked")
         self._count_files()
+
+    def nothing_found(self) -> bool:
+        """True if the root holds nothing of an app: a pass would say nothing."""
+        return not (self.sources or self.manifests or self.layouts or self.pubspecs or self.xcodeprojs
+                    or self._unchecked)
+
+    def check_platforms(self) -> None:
+        """Source code without the platform project it belongs to: the rules that read the project (backup, recents,
+        snapshots) have nothing to look at, so a pass would leave them out without a word."""
+        android, ios = self.app_manifests(), self.ios_apps()
+        langs: dict[str, list[Source]] = {}
+        mac = [os.path.join(os.path.dirname(p), "") for p in self.xcodeprojs if p not in ios
+               and os.path.lexists(os.path.join(p, "project.pbxproj"))
+               and re.search(r"SDKROOT\s*=\s*\"?macosx", self._read_text(os.path.join(p, "project.pbxproj")) or "")]
+        for s in self.sources:
+            if s.path.lower().endswith((".kts", ".h")) or (s.lang in ("swift", "objc")
+                                                           and any(s.path.startswith(m) for m in mac)):
+                continue
+            langs.setdefault(s.lang, []).append(s)
+        jvm, apple = langs.get("kt", []) + langs.get("java", []), langs.get("swift", []) + langs.get("objc", [])
+        shared = langs.get("dart", []) + langs.get("js", [])
+        if jvm and not android and not any(p in self._unchecked for p in self.manifests):
+            self._not_scanned(self.root, "Kotlin or Java code, but no AndroidManifest.xml with a launcher activity: the "
+                                         "backup and recent-apps rules were not checked (scan the app's root)")
+        if apple and not ios and not any({p, os.path.join(p, "project.pbxproj")} & self._unchecked
+                                         for p in self.xcodeprojs):
+            self._not_scanned(os.path.dirname(apple[0].path), "Swift or Objective-C code, but no Xcode project of an "
+                              "iOS app: the backup and snapshot rules were not checked (generate the project first if "
+                              "a tool such as XcodeGen or Tuist makes it)")
+        if shared and not android and not ios and not jvm and not apple:
+            self._not_scanned(self.root, "Dart or JavaScript code, but no Android or iOS project: the backup, "
+                                         "recent-apps and snapshot rules were not checked (scan the app's root; "
+                                         "generate the projects first, for example with `expo prebuild`)")
 
     # ---- reporting
     def add(self, rule: str, path: str, line: int | None, message: str, snippet: str = "", severity: str | None = None):
@@ -576,28 +979,63 @@ class Scanner:
     STORAGE_CALLS = re.compile(
         r"^(?:set|get)(?:Bool|String|Int|Double|StringList)$|^(?:put|get)(?:Boolean|String|Int|Long|Float|StringSet)$"
         r"|^getSharedPreferences$|^(?:boolean|string|int|long|float|double|stringSet|byteArray)PreferencesKey$"
-        r"|^open(?:Lazy)?Box$|^(?:set|get|remove|merge|multiGet|multiSet)Item$|^AppStorage$|^SceneStorage$"
+        r"|^open(?:Lazy)?Box$|^(?:set|get|remove|delete|merge|multiGet|multiSet)Item(?:Async|Sync)?$|^AppStorage$"
+        r"|^SceneStorage$|^preferencesDataStore(?:File)?$|^useMMKV\w+$|^mmkvWithID$|^ColumnInfo$|^Entity$"
     )
+    # Key-value stores with everyday method names (`box.put`, `storage.set`): judged by what the call is made on.
+    STORE_METHODS = re.compile(r"^(?:put|putAll|get|set|write|read|remove|delete|containsKey|contains|box|lazyBox|"
+                               r"(?:en|de)code\w*|getNumber|getBool)$")
+    STORE_CHAIN = re.compile(r"(?<!\w)(?:Hive|GetStorage|MMKV)\b")
+    STORE_VALUE = r"(?:Hive\s*\.\s*(?:\w*[bB]ox)|GetStorage|MMKV|createMMKV)\b"
+    STORE_DECL = re.compile(
+        r"(?<!\w)(\w+)\s*(?::\s*\w+\s*)?=\s*(?:await\s+)?(?:new\s+)?" + STORE_VALUE +
+        r"|(?<![\w.])(?:Box|LazyBox|GetStorage|MMKV)\s*(?:<[^<>;(){}]*>)?\??\s+(\w+)\s*[,;)=]"
+        r"|(?<![\w.])(\w+)\s*:\s*(?:MMKV|ObservableSettings)\b")
+    # Rows of a database: `db.insert('t', {'is_decoy': 1})`, `ContentValues().apply { put("is_decoy", 1) }`.
+    DB_CHAIN = re.compile(r"(?i)(?<!\w)(?:db|database|txn|batch|\w*Database)[?!]?\.\s*$")
+    ROW_CHAIN = re.compile(r"(?i)(?<!\w)(?:values|cv|contentValues)[?!]?\.\s*$")
+    SQL = re.compile(r"(?i)\s*(?:create|alter|insert|update|select|delete|drop)\s")
     SECURE_STORAGE_CALLS = {"write", "read", "delete", "containsKey"}
     FILE_CALLS = {
         "File", "Directory", "openFileOutput", "openFileInput", "getFileStreamPath", "getDatabasePath",
         "deleteDatabase", "openDatabase", "databaseBuilder", "getDir", "FileOutputStream", "FileInputStream",
         "appendingPathComponent", "appendPathComponent", "join", "withFile", "createFile", "createDirectory",
         "openRealm", "Realm", "Isar", "openIsar", "writeAsBytes", "writeAsString", "Path", "resolve",
+        "openOrCreateDatabase", "openDatabaseAsync", "openDatabaseSync", "AndroidSqliteDriver", "NativeSqliteDriver",
+        "driftDatabase", "SqliteDbConfiguration", "NSPersistentContainer", "NSPersistentCloudKitContainer",
+        "ModelConfiguration", "DatabaseQueue", "DatabasePool", "writeAsStringAsync", "readAsStringAsync",
+        "writeAsStringSync", "writeAsBytesSync",
     }
-    KEYSTORE_CALLS = {"getKey", "containsAlias", "deleteEntry", "getEntry", "setEntry", "getCertificate"}
+    FILE_CHAINS = {
+        "open": re.compile(r"(?i)\b(?:sqlite3?|isar|realm)\s*\.\s*$"),
+        **dict.fromkeys(("writeFile", "readFile", "appendFile", "unlink", "exists", "mkdir", "moveFile", "copyFile"),
+                        re.compile(r"\b(?:RNFS|FileSystem|fs|ReactNativeBlobUtil|RNFetchBlob\.fs)\s*\.\s*$")),
+    }
+    KEYSTORE_CALLS = {"getKey", "containsAlias", "deleteEntry", "getEntry", "setEntry", "getCertificate",
+                      # Keychain wrappers: react-native-keychain, flutter_secure_storage options
+                      "setGenericPassword", "getGenericPassword", "resetGenericPassword", "setInternetCredentials",
+                      "getInternetCredentials", "resetInternetCredentials", "IOSOptions", "AndroidOptions"}
     LOG_NAMES = {
         "print", "debugPrint", "println", "NSLog", "os_log", "logEvent", "setCustomKey", "setUserProperty",
         "recordError", "captureMessage", "captureException", "addBreadcrumb", "logError", "logInfo", "logDebug",
         "debugPrintSynchronously", "debugPrintThrottled", "printToConsole", "logWarning", "logMessage",
+        "DDLogError", "DDLogWarn", "DDLogInfo", "DDLogDebug", "DDLogVerbose", "os_log_info", "os_log_debug",
+        "os_log_error", "os_log_fault", "os_log_with_type", "logScreenView", "leaveBreadcrumb", "setCustomValue",
     }
     LOG_LEVELS = {"v", "d", "i", "w", "e", "wtf", "log", "debug", "info", "warning", "warn", "error", "notice",
-                  "fault", "trace", "verbose", "critical", "fine", "finer", "severe", "shout", "track", "call"}
-    LOG_RECEIVERS = re.compile(r"(?:^|\.)(?:Log|Timber|logger|_logger|log|_log|Logger|console|developer|"
-                               r"Analytics|analytics|Crashlytics|crashlytics|Sentry|Firebase\w*|os|logging)[?!]?\.$")
-    # `Timber.tag("x").w(…)`, `Log.withTag(…).i(…)`: the receiver chain goes through a call the qualifier stops at.
-    LOG_TAGGED = re.compile(r"\b(?:Timber|Log|Logger|logger|_logger|log)\s*\.\s*(?:tag|withTag|named)\s*\([^()]*\)\s*\.\s*$")
-    TEXT_FIELDS = {"TextField", "TextFormField", "CupertinoTextField", "EditableText"}
+                  "fault", "trace", "verbose", "critical", "fine", "finer", "severe", "shout", "track", "call", "fatal"}
+    # What a level method is called on, with the calls in the chain: `Log.`, `appLogger.`, `Logger().`,
+    # `Timber.tag("x").`, `ref.read(loggerProvider).`, `Crashlytics.crashlytics().`.
+    LOG_CHAIN = re.compile(r"(?<!\w)(?:_?log|_?logger|\w*Logger|\w*Log|\w+_log(?:ger)?|loggerProvider|Timber|Napier|"
+                           r"_?talker|Talker\w*|console|Reactotron|developer|os|logging|Firebase\w*)(?!\w)")
+    ANALYTICS_CHAIN = re.compile(r"(?i)(?<!\w)_?(?:firebase)?(?:analytics|crashlytics|mixpanel|amplitude|posthog|sentry|"
+                                 r"bugsnag|datadog|telemetry|rollbar)\w*")
+    ANALYTICS_CALLS = {"capture", "identify", "screen", "setTag", "setExtra", "setContext", "setContexts", "notify",
+                       "trackEvent", "sendEvent", "setUserProperties", "register", "setCustomKeys"}
+    STDOUT_CHAIN = re.compile(r"(?:^|\W)(?:stdout|stderr|System\s*\.\s*(?:out|err))\s*\.\s*$")
+    # The number or the kinds of profiles, read from the vault for a message.
+    PROFILE_LIST = re.compile(r"\bprofiles\s*(?:\(\s*\))?\s*[?!]?\.\s*(?:size|length|count|map|joinToString)\b")
+    TEXT_FIELDS = {"TextField", "TextFormField", "CupertinoTextField", "CupertinoTextFormFieldRow", "EditableText"}
 
     def scan_sources(self) -> None:
         self._compose_scopes()
@@ -605,7 +1043,11 @@ class Scanner:
             if src.lang == "js":
                 self._scan_text_inputs(src)
             self._scan_calls(src)
-            self._scan_secret_assignments(src)
+            self._scan_log_lambdas(src)
+            self._scan_subscripts(src)
+            self._scan_clipboard_assignments(src)
+            self._scan_guard_assignments(src)
+            self._scan_auto_submit(src)
             self._scan_keychain(src)
             self._scan_misc(src)
 
@@ -792,149 +1234,393 @@ class Scanner:
             return None
         return f"`{fn}()`, which returns `{rtype}` and is not checked for null"
 
-    def _scan_secret_assignments(self, src: Source) -> None:
-        """`config.deviceSecret = null` (Kotlin and Swift records are mutable; the Dart fields are final)."""
+    GUARD_FIELD = re.compile(r"(?:([\w)\]])\s*[?!]?\.\s*)?(?<!\w)`?(deviceSecret|device_secret|minUnlockMs|"
+                             r"allowWithoutDeviceSecret|mCostKib|tCost)`?\s*=(?!=)\s*")
+
+    def _scan_guard_assignments(self, src: Source) -> None:
+        """`config.deviceSecret = null`, `config.apply { minUnlockMs = 0uL }` (Kotlin and Swift records are mutable;
+        the Dart fields are final)."""
         if src.lang not in ("kt", "swift", "java"):
             return
-        for m in re.finditer(r"[\w)\]]\s*[?!]?\.\s*`?(?:deviceSecret|device_secret)`?\s*=(?!=)\s*(null|nil)\b", src.skel):
-            self.add_at("device-secret", src, m.start(), f"the device secret is cleared after construction ({m.group(1)})")
+        for m in self.GUARD_FIELD.finditer(src.skel):
+            name, value = m.group(2), src.code[m.end():self._expr_end(src, m.end())].strip()
+            if not m.group(1) and (not src.in_block(m.start()) or re.search(r"\b(?:val|var|let|const)\s+$",
+                                                                            src.line_before(m.start()))):
+                continue  # a named argument or a declaration
+            if name in ("deviceSecret", "device_secret"):
+                if m.group(1) and re.match(r"(?:null|nil)\b", value):
+                    self.add_at("device-secret", src, m.start(),
+                                f"the device secret is cleared after construction ({value[:4].strip()})")
+                elif why := self._constant_secret(value):
+                    self.add_at("device-secret", src, m.start(), f"the device secret is {why}")
+            elif name == "allowWithoutDeviceSecret":
+                self._judge_allow(src, m.start(), value, "the configuration")
+            elif name == "minUnlockMs":
+                self._judge_padding(src, m.start(), self._eval_int(src, value, 0, frozenset()), "the configuration")
+            else:
+                n = self._eval_int(src, value, 0, frozenset())
+                self._judge_kdf(src, m.start(), *((n, None) if name == "mCostKib" else (None, n)), "the KDF settings")
+
+    def _judge_allow(self, src: Source, pos: int, value: str, what: str) -> None:
+        if re.fullmatch(r"(?:\w+\s*\.\s*)*[A-Za-z_]\w*", value) and value not in ("true", "True"):
+            value = (self._definition(src, value.split(".")[-1].strip()) or "").strip()
+        if value in ("true", "True"):
+            self.add_at("device-secret", src, pos, f"{what} allows decoys and panic PINs without a device secret")
+
+    def _judge_padding(self, src: Source, pos: int, ms: int | None, what: str) -> None:
+        if ms is not None and ms < MIN_UNLOCK_MS:
+            self.add_at("unlock-padding", src, pos, f"{what} turns the minimum unlock time off (minUnlockMs 0)"
+                        if ms == 0 else f"{what} lowers minUnlockMs to {ms} ms (default {MIN_UNLOCK_MS})",
+                        severity=None if ms == 0 else "warning")
+
+    def _judge_kdf(self, src: Source, pos: int, m: int | None, t: int | None, what: str) -> None:
+        weak = []
+        if m is not None and m < KDF_DEFAULT_M:
+            weak.append(f"mCostKib {m} < {KDF_DEFAULT_M}")
+        if t is not None and t < KDF_DEFAULT_T:
+            weak.append(f"tCost {t} < {KDF_DEFAULT_T}")
+        if weak:
+            self.add_at("weak-kdf", src, pos, f"{what} below the defaults: {', '.join(weak)}")
+
+    # A whole expression that is the same bytes in every copy of the app: zeros, or a literal and its conversion.
+    ZERO_SECRET = re.compile(r"(?:ByteArray|Uint8List|new\s+byte)\s*[(\[]\s*\d+\s*[)\]]|Data\s*\(\s*(?:count|repeating)\s*:"
+                             r"[^()]*\)|Data\s*\(\s*\)")
+    LITERAL_SECRET = re.compile(r"""(?:(?:utf8\s*\.\s*encode|Data|base64Decode|hexDecode)\s*\(\s*)?(['"])[^'"$\\]*\1"""
+                                r"(?:\s*\.\s*(?:toByteArray|encodeToByteArray|getBytes|utf8)\s*(?:\([^()]*\))?)?\s*\)?")
+
+    def _constant_secret(self, value: str) -> str | None:
+        value = re.sub(r"^const\s+", "", value.strip().rstrip(";,"))
+        if self.ZERO_SECRET.fullmatch(value):
+            return "all zeros: the same for every install"
+        if self.LITERAL_SECRET.fullmatch(value):
+            return "a constant in the code: anyone with the app has it"
+        return None
+
+    def _check_vault_config(self, src: Source, start: int, a: int, b: int) -> None:
+        args = src.code[a:b]
+        spans = self._args(src.skel, a, b)
+        # Kotlin and Java also take the fields in order: deviceSecret, minUnlockMs, allowWithoutDeviceSecret.
+        by_order = [src.code[x:y].strip() for x, y in spans
+                    if not re.match(r"\s*`?[A-Za-z_]\w*`?\s*[:=](?![=:])", src.skel[x:y])] \
+            if src.lang in ("kt", "java") else []
+        ds = self._named(args, "deviceSecret") or self._named(args, "device_secret")
+        secret = self._arg_value(src, a, b, "deviceSecret")
+        if ds is None and by_order:
+            ds = secret = by_order[0]
+        set_later = r"\bdeviceSecret\s*=(?!=)\s*(?!null\b|nil\b)"
+        if ds is None and (not args.strip() or re.search(r"\w+\s*[:=]", args)):
+            rest = src.skel[b:b + 1500]
+            again = re.search(r"\bVaultConfig\s*\(", rest)
+            if src.lang == "dart" or not re.search(set_later, rest[:again.start()] if again else rest):
+                self.add_at("device-secret", src, start, "VaultConfig(…) without deviceSecret" if args.strip() else
+                            "VaultConfig() without a device secret")
+        elif ds in ("null", "nil", "None"):
+            self.add_at("device-secret", src, start, f"VaultConfig(…) with deviceSecret {ds}")
+        elif ds is not None and (why := self._constant_secret(secret)):
+            self.add_at("device-secret", src, start, f"VaultConfig(…) with a deviceSecret that is {why}")
+        elif ds is not None and (why := self._nullable_secret(src, secret)):
+            self.add_at("device-secret", src, start, f"VaultConfig(…) takes its deviceSecret from {why}",
+                        severity="warning")
+        allow = self._arg_value(src, a, b, "allowWithoutDeviceSecret") or \
+            self._arg_value(src, a, b, "allow_without_device_secret") or (by_order[2] if len(by_order) > 2 else "")
+        self._judge_allow(src, start, allow, "VaultConfig(…)")
+        ms = self._int_arg(src, a, b, "minUnlockMs", "min_unlock_ms")
+        if ms is None and len(by_order) > 1:
+            ms = self._eval_int(src, by_order[1], 0, frozenset())
+        self._judge_padding(src, start, ms, "VaultConfig(…)")
+
+    def _check_kdf_config(self, src: Source, start: int, a: int, b: int, full: str) -> None:
+        m = self._int_arg(src, a, b, "mCostKib", "m_cost_kib")
+        t = self._int_arg(src, a, b, "tCost", "t_cost")
+        if src.lang in ("kt", "java") and full.endswith("KdfConfig"):
+            order = [src.code[x:y] for x, y in self._args(src.skel, a, b)]
+            if order and not re.search(r"[A-Za-z_]\w*\s*=", src.skel[a:b]):
+                m = self._eval_int(src, order[0], 0, frozenset())
+                t = self._eval_int(src, order[1], 0, frozenset()) if len(order) > 1 else None
+        self._judge_kdf(src, start, m, t, f"{full}(…)")
+
+    # ---- calls
+    def _stores(self, src: Source) -> set[str]:
+        """Names of key-value stores (Hive boxes, GetStorage, MMKV) declared in this file."""
+        if not hasattr(src, "_store_names"):
+            src._store_names = {n for m in self.STORE_DECL.finditer(src.skel) for n in m.groups() if n} \
+                if src.lang in ("dart", "kt", "java", "js", "swift") else set()
+        return src._store_names
+
+    def _is_store_call(self, src: Source, name: str, chain: str, start: int, args: str) -> bool:
+        last = re.search(r"(\w+)\s*(?:\([^()]*\)\s*)?[?!]?\.\s*$", chain)
+        receiver = last.group(1) if last else ""
+        if self.STORE_METHODS.match(name) and chain and (
+                self.STORE_CHAIN.search(chain) or receiver in self._stores(src)):
+            return True
+        if src.lang == "kt" and name in ("boolean", "string", "int", "long", "float", "stringSet") and \
+                re.search(r"(?i)(?:prefs|preferences|settings)$", receiver):
+            return True  # a property delegate: `by prefs.boolean("key", false)`
+        if name == "create" and chain.startswith("EncryptedSharedPreferences"):
+            return True
+        if name in ("insert", "update", "query", "rawInsert") and self.DB_CHAIN.search(chain):
+            return True
+        if name == "put" and src.lang in ("kt", "java") and (self.ROW_CHAIN.search(chain) or (
+                not chain and re.search(r"\bContentValues\s*\([^()]*\)\s*\.\s*(?:apply|also|run)\s*\{[^{}]*$",
+                                        src.skel[max(0, start - 400):start]))):
+            return True
+        if src.lang == "swift":
+            if name == "UserDefaults" and "suiteName" in args or name == "Key" and re.search(r"\bdefault\s*:", args):
+                return True
+            if name == "column" and chain and re.match(r"\s*\"", args):
+                return True  # GRDB: `t.column("is_decoy", .boolean)`
+        return False
+
+    def _is_log(self, src: Source, name: str, chain: str) -> bool:
+        if name in self.LOG_NAMES or (name == "dump" and src.lang == "swift" and not chain):
+            return True
+        if not chain:
+            return name == "log" and src.lang in ("dart", "js")
+        if name in ("write", "writeln", "print", "printf"):
+            return self.STDOUT_CHAIN.search(chain) is not None
+        if name == "call" and not re.search(r"(?<!\w)_?(?:log|logger|console)[?!]?\.$", chain):
+            return False  # `onLog?.call(…)` is a callback
+        if name in self.LOG_LEVELS and (self.LOG_CHAIN.search(chain) or self.ANALYTICS_CHAIN.search(chain)):
+            return True
+        return name in self.ANALYTICS_CALLS and (self.ANALYTICS_CHAIN.search(chain) is not None or (
+            re.search(r"(?<!\w)scope[?!]?\.\s*$", chain) is not None and "Sentry" in src.skel))
+
+    def _judge_log(self, src: Source, start: int, a: int, b: int, full: str) -> None:
+        args = src.code[a:b]
+        if w := revealing(args):
+            self.add_at("log-leak", src, start, f"{full}(…) logs something that names a profile ('{w}')")
+        elif self.PROFILE_LIST.search(args):
+            self.add_at("log-leak", src, start, f"{full}(…) logs the number or the kinds of the profiles")
+        elif hit := self._secret_hit(src, a, b):
+            self.add_at("log-leak", src, start, f"{full}(…) logs '{hit[0]}', which holds {hit[1]}", severity=hit[2])
+        elif flow := self._flow_hit(src, a, b, "log"):
+            self._add_flow(src, start, full, flow)
+
+    LOG_LAMBDA = re.compile(r"\.\s*([a-z]\w*)\s*(?:\([^()\n]*\)\s*)?\{")
+
+    def _scan_log_lambdas(self, src: Source) -> None:
+        """`logger.info { "…" }`: Kotlin loggers that take the message as a trailing lambda."""
+        if src.lang != "kt":
+            return
+        for m in self.LOG_LAMBDA.finditer(src.skel):
+            if m.group(1) in self.LOG_LEVELS:
+                chain = src.chain(m.start(1))
+                if self.LOG_CHAIN.search(chain):
+                    self._judge_log(src, m.start(1), m.end(), src.group_end(m.end() - 1) - 1,
+                                    re.sub(r"\s|\(.*\)", "", chain) + m.group(1))
+
+    # `defaults["key"] = …`, `it[KEY] = …` inside `dataStore.edit { … }`
+    SUBSCRIPT = re.compile(r"(?<!\w)([A-Za-z_]\w*)[?!]?\s*\[")
+    SUBSCRIPT_STORE = re.compile(r"(?i)(?:settings|prefs|preferences|defaults|keychain|mmkv)$")
+    SUBSCRIPT_EDIT = re.compile(r"\.\s*edit\s*\{\s*(?:(\w+)\s*->)?[^{}]*$")
+
+    def _scan_subscripts(self, src: Source) -> None:
+        if src.lang not in ("kt", "swift"):
+            return
+        for m in self.SUBSCRIPT.finditer(src.skel):
+            name, end = m.group(1), src.group_end(m.end() - 1)
+            edit = self.SUBSCRIPT_EDIT.search(src.skel[max(0, m.start() - 400):m.start()]) if src.lang == "kt" else None
+            in_edit = edit is not None and name == (edit.group(1) or "it")
+            if not (in_edit or self.SUBSCRIPT_STORE.search(name)
+                    or (name == "standard" and re.search(r"UserDefaults\s*\.\s*$", src.line_before(m.start())))):
+                continue
+            a, b = m.end(), end - 1
+            w, sev = self._revealing_name(src, a, b)
+            if w:
+                self.add_at("storage-key", src, m.start(), f"{name}[…] stores something that names a profile ('{w}')"
+                            + self._ident_note(sev), severity=sev)
+            elif PROFILE_INTERP.search(src.code[a:b]):
+                self.add_at("per-profile-name", src, m.start(), f"{name}[…] uses a settings key built from a profile")
+            elif (value := re.compile(r"\s*=(?!=)\s*").match(src.skel, end)) and "keychain" not in name.lower() and (
+                    hit := self._secret_hit(src, value.end(), self._expr_end(src, value.end()))):
+                self.add_at("storage-key", src, m.start(), f"{name}[…] stores '{hit[0]}', which holds {hit[1]}",
+                            severity=hit[2])
+
+    # ---- clipboard
+    CLIP_CALLS = {"setData", "setPrimaryClip", "newPlainText", "setString", "setStringAsync", "setText", "setClipboard",
+                  "writeText", "copy", "setClipEntry", "setItems", "setValue", "setObjects", "plainText"}
+    CLIP_ALWAYS = {"setPrimaryClip", "newPlainText", "setClipEntry"}
+    CLIP_VAR = re.compile(r"(?<!\w)(\w+)\s*(?::\s*\w+\s*)?=\s*(?:UIPasteboard\s*\.\s*general\b|\[\s*UIPasteboard\b|"
+                          r"[^;\n]*\bCLIPBOARD_SERVICE\b)")
+    CLIP_HOOK = re.compile(r"\[\s*\w*\s*,\s*(\w+)\s*\]\s*=\s*useClipboard\b")
+
+    def _clip_names(self, src: Source) -> set[str]:
+        """Variables that hold the clipboard, and setters from React Native's `useClipboard`."""
+        if not hasattr(src, "_clips"):
+            src._clips = {m.group(1) for rx in (self.CLIP_VAR, self.CLIP_HOOK) for m in rx.finditer(src.skel)}
+        return src._clips
+
+    def _is_clipboard(self, src: Source, name: str, chain: str) -> bool:
+        if not chain:
+            return name in self.CLIP_ALWAYS or (src.lang == "js" and name in self._clip_names(src))
+        if name not in self.CLIP_CALLS:
+            return False
+        receiver = re.search(r"(\w+)\s*[?!]?\.\s*$", chain)
+        return name in self.CLIP_ALWAYS or re.search(r"(?i)clipboard|pasteboard", chain) is not None or (
+            name == "plainText" and re.search(r"\bFormats\s*\.\s*$", chain) is not None) or (
+            receiver is not None and receiver.group(1) in self._clip_names(src))
+
+    def _judge_clipboard(self, src: Source, start: int, a: int, b: int, full: str) -> None:
+        w = self._clipboard_secret(src, src.code[a:b])
+        if w:
+            self.add_at("clipboard-seed", src, start, f"{full} copies a {w} to the clipboard")
+        elif hit := self._secret_hit(src, a, b, clipboard=True):
+            self.add_at("clipboard-seed", src, start, f"{full} copies '{hit[0]}', which holds {hit[1]}")
+
+    CLIP_ASSIGN = re.compile(r"(?:UIPasteboard\s*\.\s*general|\[\s*UIPasteboard\s+generalPasteboard\s*\]|(?<![\w.])(\w+))"
+                             r"\s*[?!]?\.\s*(?:string|strings|items|text)\s*=(?!=)\s*")
+    CLIP_MESSAGE = re.compile(r"\[\s*(?:\[\s*UIPasteboard\s+generalPasteboard\s*\]|(\w+))\s+set(?:String|Strings|Items|Value)"
+                              r"\s*:\s*([^\n;]*)")
+
+    def _scan_clipboard_assignments(self, src: Source) -> None:
+        """`UIPasteboard.general.string = …`, `[[UIPasteboard generalPasteboard] setString:…]`, `clipboard.text = …`."""
+        if src.lang not in ("swift", "objc", "kt"):
+            return
+        for m in self.CLIP_ASSIGN.finditer(src.skel):
+            if not m.group(1) or m.group(1) in self._clip_names(src):
+                self._judge_clipboard(src, m.start(), m.end(), self._expr_end(src, m.end()), "The clipboard assignment")
+        if src.lang == "objc":
+            for m in self.CLIP_MESSAGE.finditer(src.skel):
+                if not m.group(1) or m.group(1) in self._clip_names(src):
+                    self._judge_clipboard(src, m.start(), m.start(2), m.end(2), "The UIPasteboard message")
+
+    JUDGED_WHOLE = re.compile(r"^(?:VaultConfig|KdfConfig|with_?(?:F|f)ile|with_?(?:S|s)torage\w*)$")
 
     def _scan_calls(self, src: Source) -> None:
         for name, qual, start, a, b in src.calls():
             args = src.code[a:b]
             full = qual + name
-            # settings / key-value storage
-            storage = bool(self.STORAGE_CALLS.match(name)) or (
-                name in self.SECURE_STORAGE_CALLS and re.search(r"(?<!\w)key\s*:", args) is not None
-            ) or (src.lang in ("swift", "objc") and re.search(r"forKey\s*:", args) is not None) or (
-                src.lang == "objc" and name.startswith("setObject")
-            )
-            if src.lang == "swift" and name in ("AppStorage", "SceneStorage") and not src.text[max(0, start - 1)] == "@":
-                storage = False
-            # Android string resources (`context.getString(R.string.x)`) are UI text, not stored settings.
-            if name == "getString" and re.match(r"\s*(?:android\.)?R\.string\.", args):
-                storage = False
-            if storage:
-                w, sev = self._revealing_name(src, a, b)
-                if w:
-                    self.add_at("storage-key", src, start, f"{full}(…) stores something that names a profile ('{w}')"
-                                + self._ident_note(sev), severity=sev)
-                elif PROFILE_INTERP.search(args):
-                    self.add_at("per-profile-name", src, start, f"{full}(…) uses a settings key built from a profile")
-                elif not (name in self.SECURE_STORAGE_CALLS and not self.STORAGE_CALLS.match(name)
-                          and "forKey" not in args) and (hit := self._secret_hit(src, a, b)):
-                    # Secure storage is where a device secret belongs; preferences and defaults are not.
-                    self.add_at("storage-key", src, start, f"{full}(…) stores '{hit[0]}', which holds {hit[1]}",
-                                severity=hit[2])
-                continue
-            if name in self.FLOW_WRITES or (name == "write" and src.lang == "swift"
-                                            and re.match(r"\s*(?:to|toFile)\s*:", args)):
-                names = [n for n in re.findall(r"[A-Za-z_]\w*", qual) if n not in ("self", "this")][:1] \
-                    if name == "write" else None
-                if hit := self._secret_hit(src, a, b, names=names):
-                    self.add_at("storage-key", src, start, f"{full}(…) writes '{hit[0]}', which holds {hit[1]}, to a "
-                                "plain file", severity=hit[2])
-            if name in self.FILE_CALLS or (name == "URL" and "fileURLWithPath" in args):
-                if name in ("join", "resolve", "Path") and not re.search(r"['\"`]", args):
-                    continue
-                w, sev = self._revealing_name(src, a, b)
-                flow = None if (w and not sev) or PROFILE_INTERP.search(args) else self._flow_hit(src, a, b, "file")
-                if flow:
-                    self._add_flow(src, start, full, flow)
-                elif w:
-                    self.add_at("file-name", src, start, f"{full}(…) uses a file name that names a profile ('{w}')"
-                                + self._ident_note(sev), severity=sev)
-                elif PROFILE_INTERP.search(args):
-                    self.add_at("per-profile-name", src, start, f"{full}(…) builds a file name from a profile")
-                continue
-            if name in self.KEYSTORE_CALLS or (name == "Builder" and qual.endswith("KeyGenParameterSpec.")):
-                w, sev = self._revealing_name(src, a, b)
-                if w:
-                    self.add_at("keystore-alias", src, start, f"{full}(…) uses a key alias that names a profile ('{w}')"
-                                + self._ident_note(sev), severity=sev)
-                elif PROFILE_INTERP.search(args):
-                    self.add_at("per-profile-name", src, start, f"{full}(…) uses a key alias built from a profile")
-                continue
-            is_log = name in self.LOG_NAMES or (name in self.LOG_LEVELS and (
-                self.LOG_RECEIVERS.search(qual or "^") or self.LOG_TAGGED.search(src.skel[max(0, start - 200):start])))
-            if name == "call" and not (qual and self.LOG_RECEIVERS.search(qual)):
-                is_log = False
-            if name == "log" and not qual:
-                is_log = src.lang in ("dart", "js")
-            if is_log:
-                w = revealing(args)
-                if w:
-                    self.add_at("log-leak", src, start, f"{full}(…) logs something that names a profile ('{w}')")
-                elif hit := self._secret_hit(src, a, b):
-                    self.add_at("log-leak", src, start, f"{full}(…) logs '{hit[0]}', which holds {hit[1]}",
-                                severity=hit[2])
-                elif flow := self._flow_hit(src, a, b, "log"):
-                    self._add_flow(src, start, full, flow)
-                continue
-            if name in ("setData", "setPrimaryClip", "newPlainText", "setString", "setText", "setClipboard") and (
-                "Clipboard" in qual or "clipboard" in qual.lower() or name in ("setPrimaryClip", "newPlainText")
-            ):
-                w = self._clipboard_secret(src, args)
-                if w:
-                    self.add_at("clipboard-seed", src, start, f"{full}(…) copies a {w} to the clipboard")
-                elif hit := self._secret_hit(src, a, b, clipboard=True):
-                    self.add_at("clipboard-seed", src, start, f"{full}(…) copies '{hit[0]}', which holds {hit[1]}")
-                continue
-            if name == "VaultConfig":
-                ds = self._named(args, "deviceSecret") or self._named(args, "device_secret")
-                if ds is None and not args.strip():
-                    self.add_at("device-secret", src, start, "VaultConfig() without a device secret")
-                elif ds is None and re.search(r"\w+\s*[:=]", args):
-                    self.add_at("device-secret", src, start, "VaultConfig(…) without deviceSecret")
-                elif ds is not None and ds in ("null", "nil", "None"):
-                    self.add_at("device-secret", src, start, f"VaultConfig(…) with deviceSecret {ds}")
-                elif ds is not None and (why := self._nullable_secret(src, self._arg_value(src, a, b, "deviceSecret"))):
-                    self.add_at("device-secret", src, start, f"VaultConfig(…) takes its deviceSecret from {why}",
-                                severity="warning")
-                allow = self._named(args, "allowWithoutDeviceSecret") or self._named(args, "allow_without_device_secret")
-                if allow in ("true", "True"):
-                    self.add_at("device-secret", src, start,
-                                "VaultConfig(…) allows decoys and panic PINs without a device secret")
-                ms = self._int_arg(src, a, b, "minUnlockMs", "min_unlock_ms")
-                if ms is not None and ms < MIN_UNLOCK_MS:
-                    self.add_at("unlock-padding", src, start,
-                                "VaultConfig(…) turns the minimum unlock time off (minUnlockMs 0)" if ms == 0 else
-                                f"VaultConfig(…) lowers minUnlockMs to {ms} ms (default {MIN_UNLOCK_MS})",
-                                severity=None if ms == 0 else "warning")
-                continue
-            if name in ("copy", "copyWith", "replace") and (
-                    ds := self._named(args, "deviceSecret") or self._named(args, "device_secret")) is not None:
-                if ds in ("null", "nil", "None"):
-                    self.add_at("device-secret", src, start, f"{full}(…) clears the device secret (deviceSecret {ds})")
-                elif why := self._nullable_secret(src, self._arg_value(src, a, b, "deviceSecret")):
-                    self.add_at("device-secret", src, start, f"{full}(…) sets the deviceSecret from {why}",
-                                severity="warning")
-                continue
-            if name == "KdfConfig":
-                m = self._int_arg(src, a, b, "mCostKib", "m_cost_kib")
-                t = self._int_arg(src, a, b, "tCost", "t_cost")
-                weak = []
-                if m is not None and m < KDF_DEFAULT_M:
-                    weak.append(f"mCostKib {m} < {KDF_DEFAULT_M}")
-                if t is not None and t < KDF_DEFAULT_T:
-                    weak.append(f"tCost {t} < {KDF_DEFAULT_T}")
-                if weak:
-                    self.add_at("weak-kdf", src, start, f"KdfConfig(…) below the defaults: {', '.join(weak)}")
-                continue
-            if name in ("withStorage", "with_storage", "withStorageAndLockFile", "with_storage_and_lock_file") and (not qual or qual.endswith("Vault.")):
-                self.add_at("app-storage", src, start, f"{full}(…) keeps the vault in storage the app implements")
-                continue
-            if name in self.TEXT_FIELDS and src.lang == "dart":
-                self._check_dart_field(src, name, start, args)
-            elif name in self.COMPOSE_FIELDS and src.lang == "kt":
-                self._check_compose_field(src, name, start, args)
-            elif name == "UITextField" and src.lang == "swift":
-                self._check_uikit_field(src, start, b)
-            elif name == "TextField" and src.lang == "swift":
-                self._check_swiftui_field(src, start, args, b)
+            chain = src.chain(start) if qual or src.line_before(start).rstrip()[-1:] == "." or (
+                start and re.search(r"\.\s*$", src.skel[max(0, start - 80):start])) else ""
+            judged = len(self.findings)
+            kind = self._scan_call(src, name, qual, chain, full, start, a, b, args)
+            if start in src.cut and len(self.findings) == judged and (kind or self.JUDGED_WHOLE.match(name)):
+                self._limit(src, f"The arguments of {name}(…) are too long", start)
+
+    def _scan_call(self, src: Source, name: str, qual: str, chain: str, full: str, start: int, a: int, b: int,
+                   args: str) -> bool:
+        """Applies the rule a call belongs to; True if one does."""
+        # The clipboard first: React Native's `Clipboard.setString` looks like a settings call.
+        if self._is_clipboard(src, name, chain):
+            if name == "newPlainText" and len(spans := self._args(src.skel, a, b)) > 1:
+                a = spans[1][0]  # the first argument is a label for the system
+            self._judge_clipboard(src, start, a, b, f"{full}(…)")
+            return True
+        # settings / key-value storage
+        plain = bool(self.STORAGE_CALLS.match(name)) or self._is_store_call(src, name, chain, start, args)
+        storage = plain or (
+            name in self.SECURE_STORAGE_CALLS and re.search(r"(?<!\w)key\s*:", args) is not None
+        ) or (src.lang in ("swift", "objc") and re.search(r"forKey\s*:", args) is not None) or (
+            src.lang == "objc" and name.startswith("setObject")
+        )
+        if src.lang == "swift" and name in ("AppStorage", "SceneStorage") and not src.text[max(0, start - 1)] == "@":
+            storage = False
+        if name in ("ColumnInfo", "Entity") and (src.lang not in ("kt", "java") or src.text[max(0, start - 1)] != "@"):
+            storage = False
+        # Android string resources (`context.getString(R.string.x)`) are UI text, not stored settings.
+        if name == "getString" and re.match(r"\s*(?:android\.)?R\.string\.", args):
+            storage = False
+        if storage:
+            w, sev = self._revealing_name(src, a, b)
+            if w:
+                self.add_at("storage-key", src, start, f"{full}(…) stores something that names a profile ('{w}')"
+                            + self._ident_note(sev), severity=sev)
+            elif PROFILE_INTERP.search(args):
+                self.add_at("per-profile-name", src, start, f"{full}(…) uses a settings key built from a profile")
+            elif (plain or "forKey" in args) and (hit := self._secret_hit(src, a, b)):
+                # Secure storage is where a device secret belongs; preferences and defaults are not.
+                self.add_at("storage-key", src, start, f"{full}(…) stores '{hit[0]}', which holds {hit[1]}",
+                            severity=hit[2])
+            return True
+        self._check_file_write(src, name, qual, chain, full, start, a, b)
+        in_file = self.FILE_CHAINS.get(name)
+        if name in self.FILE_CALLS or (name == "URL" and "fileURLWithPath" in args) or (
+                in_file is not None and in_file.search(chain)) or (
+                name == "appending" and src.lang == "swift" and re.match(r"\s*(?:path|component)s?\s*:", args)):
+            if name in ("join", "resolve", "Path") and not re.search(r"['\"`]", args):
+                return False
+            w, sev = self._revealing_name(src, a, b)
+            flow = None if (w and not sev) or PROFILE_INTERP.search(args) else self._flow_hit(src, a, b, "file")
+            if flow:
+                self._add_flow(src, start, full, flow)
+            elif w:
+                self.add_at("file-name", src, start, f"{full}(…) uses a file name that names a profile ('{w}')"
+                            + self._ident_note(sev), severity=sev)
+            elif PROFILE_INTERP.search(args):
+                self.add_at("per-profile-name", src, start, f"{full}(…) builds a file name from a profile")
+            return True
+        if name in self.KEYSTORE_CALLS or (name == "Builder" and (
+                re.search(r"(?:KeyGenParameterSpec|MasterKey)\.$", qual) or "KeyProperties" in args)) or (
+                name == "Keychain" and src.lang == "swift" and "service" in args):
+            w, sev = self._revealing_name(src, a, b)
+            if w:
+                self.add_at("keystore-alias", src, start, f"{full}(…) uses a key alias that names a profile ('{w}')"
+                            + self._ident_note(sev), severity=sev)
+            elif PROFILE_INTERP.search(args):
+                self.add_at("per-profile-name", src, start, f"{full}(…) uses a key alias built from a profile")
+            return True
+        if self._is_log(src, name, chain):
+            self._judge_log(src, start, a, b, full)
+            return True
+        if name == "VaultConfig":
+            self._check_vault_config(src, start, a, b)
+            return True
+        if name in ("copy", "copyWith", "replace"):
+            ds = self._named(args, "deviceSecret") or self._named(args, "device_secret")
+            if ds in ("null", "nil", "None"):
+                self.add_at("device-secret", src, start, f"{full}(…) clears the device secret (deviceSecret {ds})")
+            elif ds is not None and (why := self._nullable_secret(src, self._arg_value(src, a, b, "deviceSecret"))):
+                self.add_at("device-secret", src, start, f"{full}(…) sets the deviceSecret from {why}",
+                            severity="warning")
+            self._judge_allow(src, start, self._arg_value(src, a, b, "allowWithoutDeviceSecret"), f"{full}(…)")
+            self._judge_padding(src, start, self._int_arg(src, a, b, "minUnlockMs"), f"{full}(…)")
+            self._check_kdf_config(src, start, a, b, full)
+            return ds is not None
+        if name == "KdfConfig":
+            self._check_kdf_config(src, start, a, b, name)
+            return True
+        if name in ("withStorage", "with_storage", "withStorageAndLockFile", "with_storage_and_lock_file") and (
+                not qual or qual.endswith("Vault.")):
+            self.add_at("app-storage", src, start, f"{full}(…) keeps the vault in storage the app implements")
+            return True
+        if name in self.TEXT_FIELDS and src.lang == "dart":
+            self._check_dart_field(src, name, start, args)
+        elif name in self.COMPOSE_FIELDS and src.lang == "kt":
+            self._check_compose_field(src, name, start, args)
+        elif name == "UITextField" and src.lang == "swift":
+            self._check_uikit_field(src, start, b)
+        elif name in ("TextField", "TextEditor") and src.lang == "swift":
+            self._check_swiftui_field(src, start, args, b)
+        else:
+            return False
+        return True
+
+    # A stream or file handle: `file.outputStream().use { it.write(seed) }`, `final sink = file.openWrite()`.
+    WRITER = r"\b(?:openFileOutput|outputStream|bufferedWriter|openWrite|startWrite)\s*\("
+
+    def _check_file_write(self, src: Source, name: str, qual: str, chain: str, full: str, start: int, a: int,
+                          b: int) -> None:
+        """The PIN, the seed or the device secret written to a plain file."""
+        args, names = src.skel[a:b], None
+        if name == "write" and src.lang == "swift" and re.match(r"\s*(?:to|toFile)\s*:", args):
+            names = [n for n in re.findall(r"[A-Za-z_]\w*", qual) if n not in ("self", "this")][:1]
+        elif name == "write" and src.lang in ("dart", "kt", "java") and chain:
+            var = re.fullmatch(r"(\w+)[?!]?\.\s*", chain)
+            if not var or not (re.search(self.WRITER + r"[^{}]*\)\s*\.\s*use\s*\{[^{}]*$", src.line_before(start))
+                               if var.group(1) == "it" else
+                               re.search(r"\b" + var.group(1) + r"\s*=[^;\n]*" + self.WRITER, src.skel)):
+                return
+        elif name not in self.FLOW_WRITES and not (src.lang == "swift" and (
+                name == "createFile" and "contents" in args or name == "write" and "contentsOf" in args)):
+            return
+        if hit := self._secret_hit(src, a, b, names=names):
+            self.add_at("storage-key", src, start, f"{full}(…) writes '{hit[0]}', which holds {hit[1]}, to a plain file",
+                        severity=hit[2])
 
     CONST_RE = re.compile(r"\b(?:const\s+val|val|const|final|let|static\s+(?:const|final)\s+\w*|var)\s+"
                           r"([A-Za-z_]\w*)\s*(?::\s*[\w?]+\s*)?=\s*(['\"])((?:(?!\2)[^\\\n$]|\\.)*)\2")
+
+    JS_KEY = re.compile(r"(?<!\w)([A-Z][A-Z0-9_]+)\s*:\s*(['\"`])([^'\"`\n]*)\2")
 
     def _constants(self) -> dict[str, list[str]]:
         """String constants defined anywhere in the sources (`const val REAL_DIR = "r"`), by name."""
@@ -942,6 +1628,9 @@ class Scanner:
             consts: dict[str, list[str]] = {}
             for src in self.sources:
                 for m in self.CONST_RE.finditer(src.code):
+                    consts.setdefault(m.group(1), []).append(m.group(3))
+                # `const KEYS = { MODE: 'duress_enabled' }`
+                for m in self.JS_KEY.finditer(src.code) if src.lang == "js" else ():
                     consts.setdefault(m.group(1), []).append(m.group(3))
             self._const_cache = consts
         return self._const_cache
@@ -968,9 +1657,11 @@ class Scanner:
     # ---- data flow for file names and log messages: helpers, parameters and fields
     FLOW_HOPS = 3         # steps followed from the call: a helper's value, a field's assignment, a call site
     FLOW_PARAM_HOPS = 2   # of those, how many may go from a parameter to the argument at a call site
-    FLOW_VISITS = 60      # names looked at for one call
-    FLOW_SITES = 30       # call sites kept per function name
-    FLOW_DECLS = 4000     # calls per file inspected for declarations
+    # Names looked at for one call, call sites kept per function name and calls per file inspected for declarations.
+    # Reaching one of these is a `not-scanned` warning.
+    FLOW_VISITS = 2000
+    FLOW_SITES = 2000
+    FLOW_DECLS = 50000
     STRING_LIT = re.compile(r"""(['"`])((?:(?!\1)[^\\\n]|\\.)*)\1""")
     INTERP = re.compile(r"\$\{?\s*([A-Za-z_]\w*)|\\\(\s*([A-Za-z_]\w*)")
     # Names that are never a helper or field: keywords, the file and log calls themselves, common members.
@@ -1022,10 +1713,11 @@ class Scanner:
         out: list[dict] = []
         for i, (name, qual, start, a, b) in enumerate(src.calls()):
             if i >= self.FLOW_DECLS:
+                self._limit(src, f"More than {self.FLOW_DECLS} calls", start)
                 break
             if name in self.CONTROL:
                 continue
-            prefix = src.skel[max(src.skel.rfind("\n", 0, start) + 1, start - 160):start].replace(", ", ",")
+            prefix = src.line_before(start)[-160:].replace(", ", ",")
             tokens = [t for t in prefix.split() if t not in self.DECL_MODS and not t.startswith("@")]
             kind = None
             if re.search(r"\b(?:fun|func)\s+(?:<[^>]*>\s*)?(?:\w+(?:<[^>]*>)?\??\.)?$", prefix):
@@ -1049,7 +1741,7 @@ class Scanner:
                 continue
             body = None
             if m and term == "{":
-                body = (m.start(1), _skip_group(src.skel, m.start(1), "{", "}"))
+                body = (m.start(1), src.group_end(m.start(1)))
             elif m and term in ("=>", "="):
                 body = (m.start(1), self._expr_end(src, m.start(1) + len(term)))
             params = [p for p in (self._param(src.lang, t) for t in raw) if p]
@@ -1083,22 +1775,30 @@ class Scanner:
         return max(inside, key=lambda t: t[0]) if inside else None
 
     def _func_at(self, src: Source, pos: int) -> dict | None:
-        """The innermost function or constructor whose body holds pos (the 64 bodies before it are looked at)."""
+        """The innermost function or constructor whose body holds pos."""
         if not hasattr(src, "_body_cache"):
-            src._body_cache = sorted((d["body"][0], d["body"][1], i) for i, d in enumerate(self._decls(src))
-                                     if d["body"])
-        bodies = src._body_cache
-        k = bisect.bisect_right(bodies, (pos, len(src.skel) + 1, 0))
-        for start, end, i in reversed(bodies[max(0, k - 64):k]):
-            if start <= pos < end:
-                return self._decls(src)[i]
+            bodies = sorted((d["body"][0], d["body"][1], i) for i, d in enumerate(self._decls(src)) if d["body"])
+            # For each body the one around it, found with a stack of the bodies still open.
+            parents, stack = [], []
+            for k, (start, _end, _i) in enumerate(bodies):
+                while stack and bodies[stack[-1]][1] <= start:
+                    stack.pop()
+                parents.append(stack[-1] if stack else -1)
+                stack.append(k)
+            src._body_cache = bodies, parents
+        bodies, parents = src._body_cache
+        k = bisect.bisect_right(bodies, (pos, len(src.skel) + 1, 0)) - 1
+        while k >= 0:
+            if pos < bodies[k][1]:
+                return self._decls(src)[bodies[k][2]]
+            k = parents[k]
         return None
 
     def _ctor_scope(self, src: Source, d: dict) -> tuple[int, int, str] | None:
         """(start, end, class name) of the class a constructor belongs to."""
         if src.lang == "kt":
             m = re.match(r"\)[^{};]*\{", src.skel[d["close"]:d["close"] + 400])
-            end = _skip_group(src.skel, d["close"] + m.end() - 1, "{", "}") if m else d["close"]
+            end = src.group_end(d["close"] + m.end() - 1) if m else d["close"]
             return d["close"], end, d["name"]
         body = self._type_body(src, d["start"])
         return (body[0], body[1], body[2] if d["name"] == "init" else d["name"]) if body else None
@@ -1110,10 +1810,15 @@ class Scanner:
             for s in self.sources:
                 skip = {d["start"] for d in self._decls(s)}
                 for n, _q, start, a, b in s.calls():
-                    if start not in skip and len(index.setdefault(n, [])) < self.FLOW_SITES:
-                        index[n].append((s, a, b))
+                    if start in skip:
+                        continue
+                    sites = index.setdefault(n, [])
+                    if len(sites) <= self.FLOW_SITES:
+                        sites.append((s, a, b))
             self._site_index = index
         family = self.FAMILIES.get(lang)
+        if len(found := self._site_index.get(name, [])) > self.FLOW_SITES:
+            self._limit(found[-1][0], f"More than {self.FLOW_SITES} calls of {name}()")
         return [(s, self._args(s.skel, a, b)) for s, a, b in self._site_index.get(name, [])
                 if self.FAMILIES.get(s.lang) == family]
 
@@ -1132,20 +1837,47 @@ class Scanner:
                     out.append((s, s.code[x:y].strip(), x))
         return out
 
+    @staticmethod
+    def _around(src: Source, name: str, pattern: str):
+        """Matches of a pattern that hold the word `name`, looked for only around the places where it stands."""
+        rx, done = re.compile(pattern), 0
+        for pos in src.positions(name):
+            if pos < done:
+                continue
+            for m in rx.finditer(src.skel, max(done, pos - 300), pos + len(name) + 400):
+                if m.start() <= pos < m.end():
+                    done = m.end()
+                    yield m
+                    break
+                if m.start() > pos:
+                    break
+
+    @staticmethod
+    def _lines_with(src: Source, name: str, pattern: str):
+        """Matches of a pattern that starts at a line start, tried only on lines that hold the word `name`."""
+        rx, last = re.compile(pattern), -1
+        for pos in src.positions(name):
+            start = src.skel.rfind("\n", 0, pos) + 1
+            if start != last and (m := rx.match(src.skel, start)):
+                yield m
+            last = start
+
     def _flow_local(self, src: Source, name: str, body: tuple[int, int, str] | None) -> list:
         """What the name stands for in this file: its variable or function, or the assignments to a field of the
         class `body`."""
         out: list[tuple[Source, str, int, int]] = []
         n = re.escape(name)
-        declared = len(re.findall(self.VAR_DEF + n + r"\b(?!\s*\()", src.skel)) + sum(
+        if not src.positions(name):
+            return out
+        declared = sum(1 for _ in self._around(src, name, self.VAR_DEF + n + r"\b(?!\s*\()")) + sum(
             1 for d in self._decls(src) if d["kind"] == "fn" and d["name"] == name)
         if declared <= 1 and (value := self._definition(src, name)) and value.strip():
             out.append((src, value, max(src.code.find(value), 0), 0))
         # A field is declared directly in the class body around the use; its assignments are in that body too.
         lo, hi = (body[0], body[1]) if body else (0, len(src.skel))
-        if any(lo <= m.start() < hi and self._type_scope(src, m.start())
-               for m in re.finditer(self.FIELD_DECL % n, src.skel)):
-            for m in re.finditer(rf"(?:\b(?:this|self)\s*\.\s*|(?<![\w.])){n}\s*(?:\?\?)?=(?![=>])\s*", src.skel):
+        if any(lo <= m.start() < hi and src.type_scope(m.start())
+               for m in self._lines_with(src, name, self.FIELD_DECL % n)):
+            for m in self._around(src, name, rf"(?:\b(?:this|self)\s*\.\s*|(?<![\w.])){n}\s*(?:\?\?)?=(?![=>])\s*"):
                 text = src.code[m.end():self._expr_end(src, m.end())]
                 if lo <= m.start() < hi and text.strip() and all(text != o[1] for o in out) and len(out) < 8:
                     out.append((src, text, m.end(), 0))
@@ -1162,14 +1894,17 @@ class Scanner:
         body = self._type_body(src, pos)
         key = (id(src), name, body[0] if body else -1)
         if key not in self._flow_cache:
-            src._flow_left -= len(src.skel) // 1000
+            src._flow_left -= 1 + len(src.positions(name)) // 10
             self._flow_cache[key] = self._flow_local(src, name, body) if src._flow_left > 0 else []
         out = list(self._flow_cache[key])
-        for d in self._decls(src):
-            if d["kind"] == "ctor" and name in [p[1] for p in d["params"]]:
-                scope = self._ctor_scope(src, d)
-                if scope and scope[0] <= pos < scope[1]:
-                    out += [(s, t, p, 1) for s, t, p in self._site_values(src, d, name, scope[2])]
+        if not hasattr(src, "_ctor_params"):
+            src._ctor_params = {}
+            for d in self._decls(src):
+                for p in d["params"] if d["kind"] == "ctor" else ():
+                    src._ctor_params.setdefault(p[1], []).append((d, self._ctor_scope(src, d)))
+        for d, scope in src._ctor_params.get(name, ()):
+            if scope and scope[0] <= pos < scope[1]:
+                out += [(s, t, p, 1) for s, t, p in self._site_values(src, d, name, scope[2])]
         return out
 
     @classmethod
@@ -1239,6 +1974,8 @@ class Scanner:
                     return rule, w, via
                 if hops + 1 < self.FLOW_HOPS:
                     queue += [(s2, n, pos2, hops + 1, phops + ph, via) for n in self._flow_names(text)]
+        if i < len(queue) or (queue and src._flow_left <= 0):
+            self._limit(src, "Too many values to follow for a file name or log message", a)
         return None
 
     def _add_flow(self, src: Source, start: int, full: str, flow: tuple[str, str | None, str]) -> None:
@@ -1275,8 +2012,9 @@ class Scanner:
                     "style", "theme", "error", "errors", "attempts", "digits", "focus", "node", "key", "form", "field",
                     "dots", "keyboard", "policy", "is", "has", "enabled", "valid", "required", "changed", "mode"}
     FLOW_DERIVED = re.compile(r"==|!=|<=|>=|&&|\|\||\.\s*(?:length|size|count|isEmpty|isNotEmpty|isBlank|hashCode)\b")
+    FLOW_MEASURE = re.compile(r"\.\s*(?:length|size|count|isEmpty|isNotEmpty|hashCode)\s*(?:\(\s*\))?\s*$")
     FLOW_INTERP = re.compile(r"\$\{([^}\n]*)\}|\$([A-Za-z_]\w*)|\\\(([^)\n]*)\)")
-    FLOW_WRITES = {"writeAsString", "writeAsBytes", "writeText", "writeBytes", "appendText", "appendBytes"}
+    FLOW_WRITES = {"writeAsString", "writeAsBytes", "writeAsStringSync", "writeAsBytesSync", "writeText", "writeBytes", "appendText", "appendBytes"}
 
     @staticmethod
     def _secret_kind(ident: str) -> tuple[str, str | None] | None:
@@ -1363,11 +2101,12 @@ class Scanner:
             end = len(src.skel) if wide or not stack else closes[stack[-1]]
             rhs_ok = not self.FLOW_DERIVED.search(src.skel[a:b])
             defs.setdefault(name, []).append([0 if wide else pos, end, None, (a, b) if rhs_ok else None,
-                                              self._secret_kind(name) is None, pos])
+                                              self._secret_kind(name) is None, pos,
+                                              self.FLOW_MEASURE.search(src.skel[a:b]) is not None])
         # The PIN passed to unlock or openAdmin.
         pin_uses = []
         for m in self.FLOW_PIN_CALLS.finditer(src.skel):
-            close = _skip_group(src.skel, m.end() - 1, "(", ")", m.end() + CALL_SCAN_LIMIT)
+            close = min(src.group_end(m.end() - 1), m.end() + CALL_SCAN_LIMIT)
             spans = self._args(src.skel, m.end(), close - 1)
             labelled = [s for s in spans if re.match(r"\s*pin\s*[:=]", src.skel[s[0]:s[1]])]
             for a, b in (labelled or spans[:1]):
@@ -1408,19 +2147,20 @@ class Scanner:
 
     def _secret_hit(self, src: Source, a: int, b: int, names: list[str] | None = None, clipboard: bool = False):
         """(name, what it holds, severity) for the first secret variable among the names in src[a:b], or None."""
-        if src.lang not in self.FLOW_LANGS:
-            return None
-        defs = self._flow(src)
+        defs = self._flow(src)  # empty for languages without data flow: there the name itself decides
         if names is None:
             names = self._flow_idents(src, a, b, passing=False, sink=True)
         for n in dict.fromkeys(names):
             d = self._flow_def(defs, n, a)
             kind = d[2] if d is not None and d[2] and d[4] else self._secret_kind(n)  # an alias, or the secret itself
+            if d is not None and d[6]:
+                continue  # `final seed = address.hashCode`
             if kind and not (clipboard and kind[1]):
                 return n, kind[0], kind[1]
         return None
 
     def _clipboard_secret(self, src: Source, args: str) -> str | None:
+        args = re.sub(r"\b(newPlainText\s*\()[^,()]*,", r"\1", args)  # its first argument is a label
         w = seed_like(args)
         if w:
             return w
@@ -1437,7 +2177,7 @@ class Scanner:
 
     def _check_dart_field(self, src: Source, name: str, start: int, args: str) -> None:
         obscure = self._named(args, "obscureText")
-        sensitive = (obscure is not None and obscure != "false") or bool(set(words(args)) & PIN_WORDS)
+        sensitive = (obscure is not None and obscure != "false") or sensitive_input(args)
         if not sensitive:
             return
         missing = [p for p in ("enableIMEPersonalizedLearning", "enableSuggestions", "autocorrect")
@@ -1458,7 +2198,7 @@ class Scanner:
             d = re.search(r"(?<![\w.])" + re.escape(t.group(1)) + r"\s*\([^()]*\)\s*(?:async\s*)?(?:\{|=>)", src.code)
             if d:
                 handler = src.code[d.end():d.end() + 600]
-        if re.search(r"\.length\s*(?:==|>=)\s*\w+", handler):
+        if self.LENGTH_TEST.search(handler):
             self.add_at("pin-auto-submit", src, start, f"{name}.onChanged compares the input length")
 
     COMPOSE_FIELDS = {"TextField", "OutlinedTextField", "BasicTextField", "SecureTextField",
@@ -1497,7 +2237,7 @@ class Scanner:
         while pos < len(src.skel) and src.skel[pos].isspace():
             pos += 1
         if src.skel.startswith("{", pos):
-            end = _skip_group(src.skel, pos, "{", "}", pos + CALL_SCAN_LIMIT)
+            end = src.group_end(pos)
             self._compose_ranges.setdefault(src, []).append((pos, end))
 
     def _check_uikit_field(self, src: Source, start: int, end: int) -> None:
@@ -1509,7 +2249,12 @@ class Scanner:
         ws = set(words(field))
         if not ws & PIN_WORDS:
             return
-        # Only credit assignments to this instance in the same straight-line setup.
+        # A property of a class is usually set up in a method of its own (`viewDidLoad`).
+        owner = self._type_body(src, start) if src.type_scope(start) else None
+        if owner and re.search(r"(?<![\w.])(?:self\s*\.\s*)?" + re.escape(field) +
+                               r"\s*\.\s*isSecureTextEntry\s*=\s*true\b", src.skel[owner[0]:owner[1]]):
+            return
+        # Otherwise only credit assignments to this instance in the same straight-line setup.
         body = re.split(r"[{}]|\b" + re.escape(field) + r"\s*=(?!=)", src.skel[end + 1:end + 2000], maxsplit=1)[0]
         prefix = r"\b" + re.escape(field) + r"\s*\.\s*"
         secure = re.findall(prefix + r"isSecureTextEntry\s*=\s*(\w+)", body)
@@ -1525,19 +2270,21 @@ class Scanner:
         self.add_at("pin-keyboard", src, start, f"UITextField {field}: {problem}", severity="warning")
 
     def _scan_text_inputs(self, src: Source) -> None:
-        for m in re.finditer(r"<TextInput\b", src.skel):
+        for m in re.finditer(r"<(?:BottomSheet)?TextInput\b", src.skel):
             # Skip JSX expressions, including arrows and nested objects, before looking for the tag end.
             i = m.end()
-            limit = min(len(src.skel), i + CALL_SCAN_LIMIT)
+            limit = min(len(src.skel), i + 10 * CALL_SCAN_LIMIT)
             while i < limit and src.skel[i] != ">":
-                i = _skip_group(src.skel, i, "{", "}", limit) if src.skel[i] == "{" else i + 1
-            if i == limit:
+                i = src.group_end(i) if src.skel[i] == "{" else i + 1
+            if i >= limit:
+                self._limit(src, "The end of this <TextInput> tag was not found", m.start())
                 continue
             props = src.skel[m.end():i]
             ws = set(words(src.code[m.end():i]))
-            if not ws & PIN_WORDS:
+            if not sensitive_input(src.code[m.end():i]):
                 continue
-            if re.search(r"\ssecureTextEntry(?:\s*=\s*\{\s*true\s*\}|(?=[\s/]|$)(?!\s*=))", props):
+            # `secureTextEntry={!visible}` is a show/hide button.
+            if re.search(r"\ssecureTextEntry(?:\s*=\s*\{\s*(?:true|!\s*\w+)\s*\}|(?=[\s/]|$)(?!\s*=))", props):
                 continue
             if ws & {"pin", "password", "passcode"}:
                 missing = ["secureTextEntry"]
@@ -1551,7 +2298,7 @@ class Scanner:
     def _check_compose_field(self, src: Source, name: str, start: int, args: str) -> None:
         secure = name.endswith("SecureTextField")
         password = secure or bool(self.COMPOSE_PASSWORD.search(args))
-        if not password and not set(words(args)) & PIN_WORDS:
+        if not password and not sensitive_input(args):
             return
         missing = []
         if not self._compose_flag:
@@ -1571,7 +2318,7 @@ class Scanner:
         # SecureField is the right control for a PIN: obscured, and iOS swaps custom keyboards for the system one
         # in secure fields. A plain TextField is only a warning: Apple does not document whether its keyboard learns.
         ws = set(words(args))
-        if not ws & PIN_WORDS:
+        if not sensitive_input(args):
             return
         chain = src.code[end + 1: end + 400]
         chain = chain[: m.start()] if (m := re.search(r"\n\s*\n|(?<![\w.])(?:TextField|SecureField)\s*\(", chain)) \
@@ -1586,14 +2333,17 @@ class Scanner:
             problems.append("reject custom keyboards "
                             "(application(_:shouldAllowExtensionPointIdentifier:) → .keyboard)")
         if problems:
-            self.add_at("pin-keyboard", src, start, f"TextField for a PIN/seed: {'; '.join(problems)}",
+            self.add_at("pin-keyboard", src, start, f"{src.text[start:src.text.index('(', start)].strip()} for a PIN/seed: {'; '.join(problems)}",
                         severity="warning")
 
     def _scan_keychain(self, src: Source) -> None:
         if src.lang not in ("swift", "objc"):
             return
         attr = r"kSecAttr(?:Service|Account|Label|ApplicationTag|ApplicationLabel|Generic)\b"
+        ident = r"(?:\s+as\s+String|\s+as\s+CFString)?"
         forms = (
+            # `query[kSecAttrAccount as String] = value`, `query[(__bridge id)kSecAttrAccount] = value`
+            re.compile(attr + ident + r"\s*\]\s*=(?!=)\s*([^\n;]+)"),
             # Swift and Objective-C dictionary literals: `kSecAttrService as String: value`, `(id)kSecAttrAccount: value`
             re.compile(attr + r"[^:\n,]*:\s*([^,\]\n]+)"),
             # Objective-C: CFDictionarySetValue(dict, kSecAttrService, value)
@@ -1605,6 +2355,9 @@ class Scanner:
         for start, value in found:
             value = value.strip()
             w = revealing(value)
+            if not w and (name := re.fullmatch(r"@?(?:\w+\s*\.\s*)*([A-Za-z_]\w*)(?:\s+as\s+\w+)?", value)):
+                own = [m.group(3) for m in self.CONST_RE.finditer(src.code) if m.group(1) == name.group(1)]
+                w = revealing(" ".join(own or set(self._constants().get(name.group(1), []))))
             if w:
                 self.add_at("keystore-alias", src, start, f"Keychain item name names a profile ('{w}')")
             elif PROFILE_INTERP.search(value) or re.search(r"\w*[pP]rofile\w*", value):
@@ -1613,39 +2366,143 @@ class Scanner:
     FILE_LITERAL = re.compile(r"['\"]([\w./ -]*\.(?:db|sqlite|sqlite3|realm|isar|hive|json|dat|bin|keys|wallet|"
                               r"txt|log|plist|xml|cache|wal|lock))['\"]")
 
+    FILE_TAIL = re.compile(r"([\w. -]*\.(?:db|sqlite|sqlite3|realm|isar|hive|json|dat|bin|keys|wallet))$")
+    # A path built by interpolation: `${dir.path}/decoy_wallet`.
+    PATH_TAIL = re.compile(r"^(?:\$\{?|\\\()[\w.]*(?:[pP]ath|[dD]ir|[dD]irectory|[dD]ocs|[dD]ocuments)\w*[})]?/([\w./ -]+)$")
+    # Wrappers of these kinds report that a request, an animation or a video ended.
+    NOT_INPUT = {"animation", "lottie", "video", "player", "mutation", "query", "subscription", "stream", "tutorial",
+                 "confetti", "audio", "download", "upload"}
+
     def _scan_misc(self, src: Source) -> None:
         # file-name-looking literals anywhere
         for m in self.FILE_LITERAL.finditer(src.code):
             w = revealing(m.group(1))
             if w and not self._already(src, m.start(), "file-name"):
                 self.add_at("file-name", src, m.start(), f"File name '{m.group(1)}' names a profile ('{w}')")
-        # Swift / RN clipboard assignments
-        for m in re.finditer(r"UIPasteboard\.general\.(?:string|strings|items)\s*=\s*([^\n]+)", src.code):
-            w = seed_like(m.group(1))
-            if w:
-                self.add_at("clipboard-seed", src, m.start(), f"UIPasteboard copies a {w}")
+        for a, b in src.strings:
+            text = src.text[a:b] if b - a <= 20000 else ""
+            m = self.FILE_TAIL.search(text[-200:]) if any(c in text for c in "$\\") else None
+            m = m or self.PATH_TAIL.match(text)
+            if m and (w := revealing(m.group(1))) and not self._already(src, a, "file-name"):
+                self.add_at("file-name", src, a, f"File name '{m.group(1).strip()}' names a profile ('{w}')")
+            elif self.SQL.match(text) and (w := revealing(text)) and not self._already(src, a, "storage-key"):
+                self.add_at("storage-key", src, a, f"SQL statement names a profile ('{w}')")
+        if src.lang == "kt":
+            for m in re.finditer(r"/\s*\"([^\"\n$]+)\"", src.code):  # okio: `dir / "name"`
+                if src.skel[m.start()] == "/" and (w := revealing(m.group(1))) and not self._already(
+                        src, m.start(), "file-name"):
+                    self.add_at("file-name", src, m.start(), f"Path component '{m.group(1)}' names a profile ('{w}')")
+        if src.lang == "objc" and "NSUserDefaults" in src.skel:
+            for m in re.finditer(r"\bforKey\s*:\s*@\"([^\"\n]*)\"", src.code):
+                if (w := revealing(m.group(1))) and not self._already(src, m.start(), "storage-key"):
+                    self.add_at("storage-key", src, m.start(), f"NSUserDefaults key names a profile ('{w}')")
+        if src.lang == "js":
+            for m in re.finditer(r"(?<!\w)key\s*:\s*(['\"`])([^'\"`\n]*)\1[^{}]{0,200}?(?<!\w)storage\s*[:,}]", src.code):
+                if w := revealing(m.group(2)):  # redux-persist writes the state under this key
+                    self.add_at("storage-key", src, m.start(), f"Persisted state key names a profile ('{w}')")
         if src.lang == "dart":
-            for m in re.finditer(r"\bonCompleted\s*:", src.code):
+            for m in re.finditer(r"\bonCompleted\s*:", src.skel):
+                before = src.skel[max(0, m.start() - 2000):m.start()]
+                open_i = self._open_paren(before)
+                owner = re.search(r"(\w+)\s*(?:<[^<>()]*>\s*)?$", before[:open_i]) if open_i is not None else None
+                if owner and set(words(owner.group(1))) & self.NOT_INPUT:
+                    continue
                 self.add_at("pin-auto-submit", src, m.start(),
                             "onCompleted fires when the N-th digit is typed; make sure it does not check the PIN")
 
+    @staticmethod
+    def _open_paren(before: str) -> int | None:
+        """Index of the last `(` that is still open at the end of the text."""
+        depth = 0
+        for i in range(len(before) - 1, -1, -1):
+            if before[i] == ")":
+                depth += 1
+            elif before[i] == "(":
+                if not depth:
+                    return i
+                depth -= 1
+        return None
+
+    # ---- a PIN checked as soon as it has N digits
+    LENGTH_TEST = re.compile(r"\b(?:length|count|size)\s*(?:\(\s*\))?\s*(?:===?|>=|<)\s*(?!0\b|1\b)\w+"
+                             r"|\w+\s*(?:===?|<=|>)\s*(?:\w+\s*[?!]?\.\s*)+(?:length|count|size)\b")
+    # Code that runs on every change of the text.
+    ON_CHANGE = re.compile(
+        r"\b(?:LaunchedEffect\s*\(|useEffect\s*\(|(?:doAfterTextChanged|doOnTextChanged|addTextChangedListener)\b|"
+        r"(?:fun|void)\s+(?:afterTextChanged|onTextChanged)\b|onValueChange\s*=|onChangeText\s*=|addListener\s*\()|"
+        r"\.onChange\s*\(\s*of\b")
+    PIN_CHECK = re.compile(r"(?i)\b_?(?:pin|passcode|unlock)|pin\b|passcode|unlock")
+    # `if (entered.length == 6) unlock(entered)`, wherever it stands, unless a button is what runs it.
+    FULL_UNLOCK = re.compile(r"\b(?:length|count|size)\s*(?:\(\s*\))?\s*===?\s*(?!0\b|1\b)[\w.]+\s*\)?\s*\{?\s*"
+                             r"(?:await\s+|return\s+)?(?:\w+\s*\.\s*)*_?[uU]nlock\w*\s*\(")
+    BUTTON = re.compile(r"onPressed|onPress\b|onTap\b|onClick|OnClick|[cC]onfirm|[sS]ubmit|onOk\b|\bButton|\baction\b")
+
+    def _scan_auto_submit(self, src: Source) -> None:
+        found = []
+        for m in self.ON_CHANGE.finditer(src.skel):
+            brace = src.skel.find("{", m.end(), m.end() + 200)
+            if brace < 0:
+                continue
+            body = src.skel[m.start():min(src.group_end(brace), brace + 800)]
+            if self.LENGTH_TEST.search(body) and self.PIN_CHECK.search(body):
+                found.append((m.start(), "The input length is compared on every change of a PIN"))
+        for m in self.FULL_UNLOCK.finditer(src.skel):
+            if not self.BUTTON.search(src.skel[max(0, m.start() - 300):m.start()]):
+                found.append((m.start(), "The PIN is checked as soon as it has a fixed length"))
+        for m in re.finditer(r"\bonCodeFilled\s*=", src.skel) if src.lang == "js" else ():
+            found.append((m.start(), "onCodeFilled fires when the last digit is typed; make sure it does not check the PIN"))
+        for pos, message in found:
+            line = src.line_of(pos)
+            if not any(f.rule == "pin-auto-submit" and f.path == src.rel and f.line is not None
+                       and abs(f.line - line) <= 8 for f in self.findings):
+                self.add_at("pin-auto-submit", src, pos, message)
+
     def _already(self, src: Source, pos: int, rule: str) -> bool:
+        for f in self.findings[self._reported_upto:]:
+            self._reported.add((f.rule, f.path, f.line))
+        self._reported_upto = len(self.findings)
         line = src.line_of(pos)
-        return any(f.rule in (rule, "per-profile-name") and f.path == src.rel and f.line == line for f in self.findings)
+        return any((r, src.rel, line) in self._reported for r in (rule, "per-profile-name"))
 
     # ---- Android
     ANDROID = "{http://schemas.android.com/apk/res/android}"
 
+    def _variant(self, manifest: str) -> str:
+        """The source set of a manifest (`src/<name>/AndroidManifest.xml`), "" for one that is not below `src/`."""
+        parts = os.path.dirname(self.rel(manifest)).split(os.sep)
+        return parts[-1] if len(parts) >= 2 and parts[-2] == "src" else ""
+
     def app_manifests(self) -> list[str]:
-        out = []
-        for p in self.manifests:
-            parts = p.replace("\\", "/").split("/")
-            if any(x in ("debug", "profile", "androidTest", "test") for x in parts):
-                continue
-            t = self._read_text(p) or ""
-            if "android.intent.category.LAUNCHER" in t and "<application" in t:
-                out.append(p)
-        return out
+        """Manifests of the app itself: with a launcher activity, not of a debug, profile or test source set."""
+        if not hasattr(self, "_app_manifests"):
+            self._app_manifests = [p for p in self.manifests if self._variant(p) not in (
+                "debug", "profile", "androidTest", "test") and self._launches(p)]
+        return self._app_manifests
+
+    def _launches(self, manifest: str) -> bool:
+        text = self._read_text(manifest) or ""
+        try:
+            app = ET.fromstring(self._read_bytes(manifest) or b"").find("application")
+        except XML_ERRORS:
+            return "<application" in text and "android.intent.category.LAUNCHER" in text  # scan_android reports the parse error
+        return app is not None and any(c.get(self.ANDROID + "name") == "android.intent.category.LAUNCHER"
+                                       for c in app.iter("category"))
+
+    def _bool_resource(self, manifest: str, value: str) -> str:
+        """`@bool/name` as the app's resources define it: "false" only if every definition says so."""
+        if not value.startswith("@bool/"):
+            return value
+        res, found = os.path.join(os.path.dirname(manifest), "res"), []
+        try:
+            folders = sorted(d for d in os.listdir(res) if d.startswith("values"))
+            files = [os.path.join(res, d, f) for d in folders for f in sorted(os.listdir(os.path.join(res, d)))
+                     if f.endswith(".xml")]
+        except OSError:
+            return value
+        for path in files:
+            if f'name="{value[6:]}"' in (self._read_text(path) or "") and (root := self._xml_root(path)) is not None:
+                found += [(el.text or "").strip() for el in root.iter("bool") if el.get("name") == value[6:]]
+        return "false" if found and set(found) == {"false"} else value
 
     def _xml_rules(self, manifest: str, ref: str | None) -> tuple[str | None, ET.Element | None]:
         if not ref or not ref.startswith("@xml/"):
@@ -1670,6 +2527,8 @@ class Scanner:
         "getDatabasePath": ("databases",), "getDatabasesPath": ("databases",),
         "noBackupFilesDir": None, "getNoBackupFilesDir": None, "cacheDir": None, "getCacheDir": None,
         "codeCacheDir": None, "getCodeCacheDir": None, "getTemporaryDirectory": None,
+        # App-specific external storage is a domain of its own.
+        "getExternalFilesDir": ("<external files>",),
     }
     # The same on iOS, as a path under the app's container; None: iOS never backs it up (Library/Caches, tmp).
     # path_provider's getTemporaryDirectory is Library/Caches on iOS.
@@ -1684,88 +2543,75 @@ class Scanner:
     }
     # Calls and properties that step up to the parent directory.
     PATH_UP = {"parent", "parentFile", "getParentFile", "getParent", "deletingLastPathComponent", "dirname"}
-    BACKUP_DOMAINS = {"root": (), "file": ("files",), "database": ("databases",), "sharedpref": ("shared_prefs",)}
+    BACKUP_DOMAINS = {"root": (), "file": ("files",), "database": ("databases",), "sharedpref": ("shared_prefs",),
+                      "external": ("<external files>",)}
     # Words in a path expression that add nothing to the path.
     PATH_NOISE = {
         "File", "Directory", "Path", "Paths", "URL", "get", "of", "new", "await", "async", "apply", "also", "let",
         "run", "it", "this", "mkdirs", "mkdir", "createSync", "create", "existsSync", "absolutePath",
         "canonicalPath", "toString", "context", "ctx", "applicationContext", "requireContext", "getApplicationContext",
         "openDatabase", "deleteDatabase", "openReadOnlyDatabase", "sqlite3", "databaseFactory",
-        "join", "p", "resolve", "toFile", "toPath", "recursive", "true", "false", "return",
+        "join", "p", "resolve", "toFile", "toPath", "recursive", "true", "false", "return", "null",
         # Swift
         "try", "nil", "as", "self", "FileManager", "default", "urls", "first", "userDomainMask", "for", "in",
         "appendingPathComponent", "appending", "component", "standardizedFileURL", "resolvingSymlinksInPath",
     }
     VAR_DEF = r"(?:(?:val|var|let|final|const)\s+(?:[\w<>?.]+\s+)?|\b(?:String|File|Directory|Path)\s+)"
 
+    EXPR_EDGE = re.compile(r"[()\[\]{};\n]")
+
     def _expr_end(self, src: Source, i: int) -> int:
         """End of the expression that starts at i: `;` or a line break outside brackets (a line break followed by
         `.` continues a call chain)."""
-        depth, n = 0, len(src.skel)
-        while i < n:
-            c = src.skel[i]
+        while m := self.EXPR_EDGE.search(src.skel, i):
+            c, i = m.group(0), m.start()
             if c in "([{":
-                depth += 1
-            elif c in ")]}":
-                if depth == 0:
-                    return i
-                depth -= 1
-            elif depth == 0 and (c == ";" or (c == "\n" and not re.match(r"\n\s*\??\.", src.skel[i:i + 80]))):
+                i = src.group_end(i)
+            elif c in ")]};" or not re.match(r"\n\s*\??\.", src.skel[i:i + 80]):
                 return i
-            i += 1
-        return n
-
-    TYPE_WORD = re.compile(r"\b(?:class|object|struct|enum|extension|interface|protocol|mixin|actor)\b")
-
-    @classmethod
-    def _type_scope(cls, src: Source, pos: int) -> bool:
-        """True if pos is at the top level of the file or directly inside class-like bodies, not inside a function."""
-        stack: list[bool] = []
-        start = 0
-        for i in range(pos):
-            c = src.skel[i]
-            if c == "{":
-                stack.append(bool(cls.TYPE_WORD.search(src.skel[start:i])))
-                start = i + 1
-            elif c == "}":
-                if stack:
-                    stack.pop()
-                start = i + 1
-            elif c == ";":
-                start = i + 1
-        return all(stack)
+            else:
+                i += 1
+        return len(src.skel)
 
     def _definition(self, src: Source, name: str, members: bool = False) -> str | None:
         """The value of a variable or the returned expression of a function named `name` in the same file. With
         `members` a variable or property only counts where a class or the file declares it, not a local one: that is
         what another file can see."""
-        def declared(m: re.Match) -> bool:
-            return not members or self._type_scope(src, m.start())
+        if not src.positions(name):
+            return None
+        cache = src.__dict__.setdefault("_definitions", {})
+        if (name, members) not in cache:
+            cache[name, members] = self._find_definition(src, name, members)
+        return cache[name, members]
 
-        for m in re.finditer(self.VAR_DEF + re.escape(name) + r"\s*(?::\s*[\w?<>.]+\s*)?=(?![=>])\s*", src.skel):
+    def _find_definition(self, src: Source, name: str, members: bool) -> str | None:
+        def declared(m: re.Match) -> bool:
+            return not members or src.type_scope(m.start())
+
+        for m in self._around(src, name, self.VAR_DEF + re.escape(name) + r"\s*(?::\s*[\w?<>.]+\s*)?=(?![=>])\s*"):
             if declared(m):
                 return src.code[m.end():self._expr_end(src, m.end())]
         # A Swift computed property: `var name: URL { … }`.
-        for m in re.finditer(r"\b(?:var|let)\s+" + re.escape(name) + r"\s*:\s*[\w?<>.]+\s*\{", src.skel):
+        for m in self._around(src, name, r"\b(?:var|let)\s+" + re.escape(name) + r"\s*:\s*[\w?<>.]+\s*\{"):
             if declared(m) and (value := self._body_value(src, m.end() - 1)) is not None:
                 return value
         # A Kotlin property with a getter: `val name: File get() = …`; a Dart getter: `File get name => …`.
-        for m in re.finditer(r"\b(?:va[lr]\s+" + re.escape(name) + r"\s*(?::\s*[\w?<>.]+\s*)?\bget\s*\(\s*\)|"
-                             r"get\s+" + re.escape(name) + r")\s*(=>|=|\{)\s*", src.skel):
+        for m in self._around(src, name, r"\b(?:va[lr]\s+" + re.escape(name) + r"\s*(?::\s*[\w?<>.]+\s*)?\bget\s*\(\s*\)|"
+                             r"get\s+" + re.escape(name) + r")\s*(=>|=|\{)\s*"):
             if not declared(m):
                 continue
             if m.group(1) != "{":
                 return src.code[m.end():self._expr_end(src, m.end())]
             if (value := self._body_value(src, m.end(1) - 1)) is not None:
                 return value
-        for m in re.finditer(r"(?<![\w.])" + re.escape(name) + r"\s*\(", src.skel):
-            line = src.skel[src.skel.rfind("\n", 0, m.start()) + 1:m.start()]
+        for m in self._around(src, name, r"(?<![\w.])" + re.escape(name) + r"\s*\("):
+            line = src.line_before(m.start())
             if not re.search(r"\b(?:fun|func|def)\s+$|^\s*(?:static\s+)?[\w<>?, ]+\s+$", line) or \
                     re.search(r"\b(?:return|await|new|throw)\s+$|[=(,]\s*$", line):
                 continue
-            close = _skip_group(src.skel, m.end() - 1, "(", ")")
+            close = src.group_end(m.end() - 1)
             rest = re.match(r"\s*(?:async\s*)?(?:throws\s*)?(?:(?::|->)\s*[\w<>?.]+\s*)?(?:throws\s*)?(?:async\s*)?"
-                            r"(=>|=|\{)\s*", src.skel[close:])
+                            r"(=>|=|\{)\s*", src.skel[close:close + 400])
             if not rest:
                 continue
             body = close + rest.end()
@@ -1797,7 +2643,7 @@ class Scanner:
     def _body_value(self, src: Source, brace: int) -> str | None:
         """What a `{ … }` body at `brace` returns: its last `return`, or its only expression (Swift implicit
         return)."""
-        end = _skip_group(src.skel, brace, "{", "}")
+        end = src.group_end(brace)
         returns = list(re.finditer(r"\breturn\s+", src.skel[brace + 1:end - 1]))
         if returns:
             start = brace + 1 + returns[-1].end()
@@ -2001,32 +2847,7 @@ class Scanner:
     def _statement(self, src: Source, pos: int) -> tuple[int, int]:
         """Span of the statement around pos: it starts after the `{` of the block pos is in, at the last `;` or
         line break outside brackets (not one that continues an expression), and ends where `_expr_end` says."""
-        skel, i, depth = src.skel, pos, 0
-        while i > 0:
-            c = skel[i - 1]
-            if c in ")]}":
-                depth += 1
-            elif c in "([{":
-                if depth:
-                    depth -= 1
-                elif c == "{":
-                    break
-            i -= 1
-        start, depth = i, 0
-        for j in range(i, pos):
-            c = skel[j]
-            if c in "([{":
-                depth += 1
-            elif c in ")]}":
-                depth = max(0, depth - 1)
-            elif depth == 0 and c == ";":
-                start = j + 1
-            elif depth == 0 and c == "\n":
-                before = skel[start:j].rstrip()
-                if before and before[-1] not in "(,+=.?:&|" and not re.match(r"\s*[?.]", skel[j + 1:j + 20]):
-                    start = j + 1
-        while start < pos and skel[start].isspace():
-            start += 1
+        start = src.statement_start(pos)
         return start, self._expr_end(src, start)
 
     def _sdk_names(self) -> dict[str, list[tuple[Source, bool]]]:
@@ -2099,7 +2920,8 @@ class Scanner:
     SWIFT_EXCLUDE = re.compile(r"isExcludedFromBackup\s*=(?!=)\s*(\w+)|"
                                r"setResourceValue\s*\(\s*(\w+)\s*,\s*forKey:\s*[\w.]*ExcludedFromBackupKey")
     # The URL a resource value is set on: `url.`, `dir.url!.`, `(url as NSURL).`
-    RECEIVER = r"((?:\([^()]*\)|[A-Za-z_]\w*)(?:\s*[?!]?\s*\.\s*[A-Za-z_]\w*)*)\s*[?!]?\s*\.\s*"
+    # One way to match each space: with `\s*[?!]?\s*` a chain written one member per line takes exponential time.
+    RECEIVER = r"((?:\([^()]*\)|(?<!\w)[A-Za-z_]\w*)(?:\s*(?:[?!]\s*)?\.\s*[A-Za-z_]\w*)*)\s*(?:[?!]\s*)?\.\s*"
     CHANNEL_HANDLER = re.compile(r"FlutterMethodC(?:all|hannel)|setMethodCallHandler")
 
     @staticmethod
@@ -2129,9 +2951,9 @@ class Scanner:
         for m in re.finditer(r"\bfunc\s+([A-Za-z_]\w*)\s*(?:<[^>{]*>)?\s*\(", src.skel):
             if m.start() > pos:
                 break
-            close = _skip_group(src.skel, m.end() - 1, "(", ")")
+            close = src.group_end(m.end() - 1)
             brace = src.skel.find("{", close)
-            if brace < 0 or brace > pos or _skip_group(src.skel, brace, "{", "}") <= pos:
+            if brace < 0 or brace > pos or src.group_end(brace) <= pos:
                 continue
             params = []
             for a, b in self._args(src.skel, m.end(), close - 1):
@@ -2187,7 +3009,7 @@ class Scanner:
                         continue  # asks whether a path is excluded
                     channel = True
                     open_i = src.code.index("(", m.start())
-                    args = self._args(src.skel, open_i + 1, _skip_group(src.skel, open_i, "(", ")") - 1)
+                    args = self._args(src.skel, open_i + 1, src.group_end(open_i) - 1)
                     if len(args) < 2 or not self._ios_target(src, m.start(), src.code[args[1][0]:args[1][1]],
                                                              targets):
                         unresolved.append((src, m.start()))
@@ -2242,7 +3064,7 @@ class Scanner:
 
         def covers(el):
             t = target(el)
-            return t is not None and path[:len(t)] == t
+            return t is not None and path[:len(t)] == t and (t != () or path[0] != "<external files>")
 
         includes = section.findall("include")
         if includes and not any(covers(e) for e in includes):
@@ -2270,6 +3092,17 @@ class Scanner:
         # Both siblings excluded by name as well: nothing is left in the backup.
         return found and excluded != siblings
 
+    @staticmethod
+    def _secures(code: str) -> bool:
+        """Whether the code turns on FLAG_SECURE or turns off the recents screenshot; an import does not, and
+        `clearFlags(…FLAG_SECURE)` turns it off."""
+        for m in re.finditer(r"FLAG_SECURE|setRecentsScreenshotEnabled\s*\(\s*false", code):
+            line = code[code.rfind("\n", 0, m.start()) + 1:m.start()]
+            if not re.match(r"\s*import\b", line) and "clearFlags" not in line and not re.search(
+                    r"\bclearFlags\s*\([^()]*$", code[max(0, m.start() - 300):m.start()]):
+                return True
+        return False
+
     def scan_android(self) -> None:
         A = self.ANDROID
         vaults = self.android_vault_paths() if self.app_manifests() else []
@@ -2289,7 +3122,9 @@ class Scanner:
             text = self._read_text(mf) or ""
             line = text[: text.find("<application")].count("\n") + 1
             snip = "<application …>"
-            allow = app.get(A + "allowBackup", "true")
+            allow = self._bool_resource(mf, app.get(A + "allowBackup", "true"))
+            if allow == "false":
+                self._check_flavours(mf)
             der_path, der = self._xml_rules(mf, app.get(A + "dataExtractionRules"))
             fbc_path, fbc = self._xml_rules(mf, app.get(A + "fullBackupContent"))
             transfer_ok = der is not None and self._limits(der.find("device-transfer"))
@@ -2347,10 +3182,8 @@ class Scanner:
                          f"{', '.join(gaps)}{extra}", snip)
         # FLAG_SECURE
         if self.app_manifests():
-            # `clearFlags(…FLAG_SECURE)` turns it off: not evidence.
-            evidence = re.compile(r"^(?![^\n]*clearFlags)[^\n]*(?:FLAG_SECURE|setRecentsScreenshotEnabled\s*\(\s*false)",
-                                  re.M)
-            if not any(evidence.search(s.code) for s in self.sources if s.lang in ("kt", "java", "dart", "js")) \
+            evidence = self._secures
+            if not any(evidence(s.code) for s in self.sources if s.lang in ("kt", "java", "dart", "js")) \
                     and not self._dep(("flutter_windowmanager", "flutter_windowmanager_plus", "screen_protector",
                                        "secure_application", "no_screenshot", "flutter_prevent_screenshot",
                                        "secure_content", "react-native-prevent-screenshot")):
@@ -2367,10 +3200,16 @@ class Scanner:
             text = decode_text(self._read_bytes(lp) or b"") or ""
             def is_pin(el):
                 return el.tag.split(".")[-1].endswith("EditText") and "Password" in el.get(A + "inputType", "")
+
+            def named_pin(el):
+                """A field that only its id or hint calls a PIN or a seed (no password input type)."""
+                return el.tag.split(".")[-1].endswith(("EditText", "AutoCompleteTextView")) and sensitive_input(
+                    el.get(A + "id", "").rsplit("/", 1)[-1] + " " + el.get(A + "hint", ""))
             only_field = sum(is_pin(e) for e in root.iter()) == 1
             for el in root.iter():
                 tag = el.tag.split(".")[-1]
-                if not is_pin(el):
+                by_type = is_pin(el)
+                if not by_type and not named_pin(el):
                     continue
                 itype = el.get(A + "inputType", "")
                 if "flagNoPersonalizedLearning" in el.get(A + "imeOptions", ""):
@@ -2381,9 +3220,24 @@ class Scanner:
                 pos = text.find(ident) if ident else -1
                 line = text[:pos].count("\n") + 1 if pos >= 0 else None
                 self.add("pin-keyboard", lp, line,
-                         f"{tag} {ident} ({itype}) without imeOptions flagNoPersonalizedLearning (code that sets "
+                         f"{tag} {ident} ({itype or 'no inputType'}) without imeOptions flagNoPersonalizedLearning (code that sets "
                          f"IME_FLAG_NO_PERSONALIZED_LEARNING counts only where the same file refers to this field)"
-                         .replace("  ", " "))
+                         .replace("  ", " "), severity=None if by_type else "warning")
+
+    def _check_flavours(self, manifest: str) -> None:
+        """A manifest of another source set of the same module that turns the backup on again."""
+        module = os.path.dirname(os.path.dirname(manifest))
+        for p in self.manifests:
+            if p == manifest or not self._variant(p) or os.path.dirname(os.path.dirname(p)) != module or \
+                    self._variant(p) in ("debug", "profile", "androidTest", "test") or p in self._app_manifests:
+                continue
+            root = self._xml_root(p)
+            app = root.find("application") if root is not None else None
+            if app is not None and self._bool_resource(p, app.get(self.ANDROID + "allowBackup", "false")) != "false":
+                text = self._read_text(p) or ""
+                self.add("android-backup", p, text[:text.find("<application")].count("\n") + 1,
+                         f"The {self._variant(p)} build turns backup on again (allowBackup), over the "
+                         "allowBackup=\"false\" of the main manifest", "<application …>")
 
     @staticmethod
     def _flag_applies(flag_sources, layout_path: str, ident: str, only_field: bool) -> bool:
@@ -2401,6 +3255,8 @@ class Scanner:
                          r"\b\w*[Bb]inding\w*\s*\.\s*" + re.escape(camel) + r"\b"]
         return any(re.search(p, s.code) for s in flag_sources for p in patterns)
 
+    CLASS_HEADER = 4000  # characters from `class` to its body
+
     def _kotlin_java_classes(self, evidence) -> dict[str, tuple[bool, list[str]]]:
         """Every class in the Kotlin and Java sources: qualified name -> (sets the recents protection in its body,
         simple names of its supertypes)."""
@@ -2412,7 +3268,7 @@ class Scanner:
             pkg = pk.group(1) + "." if pk else ""
             for m in re.finditer(r"\bclass\s+(\w+)", s.skel):
                 k, depth, brace = m.end(), 0, None
-                while k < len(s.skel):
+                while k < min(len(s.skel), m.end() + self.CLASS_HEADER):
                     c = s.skel[k]
                     if c in "(<":
                         depth += 1
@@ -2438,15 +3294,15 @@ class Scanner:
                         n = re.match(r"\s*([\w.]+)", t)
                         if n:
                             parents.append(n.group(1).rsplit(".", 1)[-1])
-                body = s.code[brace:_skip_group(s.skel, brace, "{", "}")] if brace is not None else ""
-                classes[pkg + m.group(1)] = (bool(evidence.search(body)), parents)
+                body = s.code[brace:s.group_end(brace)] if brace is not None else ""
+                classes[pkg + m.group(1)] = (bool(evidence(body)), parents)
         return classes
 
     def _judge_activities_recents(self, evidence) -> None:
         """Several Activities, and only some of them (or their superclasses) turn on the recents protection: the
         others still show their content in the app switcher. Only Activities declared in the manifest and found in
         the sources are judged (library Activities and aliases are not)."""
-        if any(re.search(r"registerActivityLifecycleCallbacks", s.code) and evidence.search(s.code)
+        if any(re.search(r"registerActivityLifecycleCallbacks", s.code) and evidence(s.code)
                for s in self.sources):
             return
         classes = self._kotlin_java_classes(evidence)
@@ -2488,13 +3344,30 @@ class Scanner:
                          f"found in: {', '.join(sorted(bare))}", severity="warning")
 
     # ---- iOS
+    IOS_PROJECT = re.compile(r"iphoneos|IPHONEOS_DEPLOYMENT_TARGET")
+
     def ios_apps(self) -> list[str]:
-        out = []
-        for p in self.xcodeprojs:
-            pbx = os.path.join(p, "project.pbxproj")
-            if os.path.lexists(pbx) and "iphoneos" in (self._read_text(pbx) or ""):
-                out.append(p)
-        return out
+        """Xcode projects that build for iOS; the build settings may also be in an .xcconfig file next to them."""
+        if not hasattr(self, "_ios_apps"):
+            self._ios_apps = []
+            missing = []
+            for p in self.xcodeprojs:
+                pbx = os.path.join(p, "project.pbxproj")
+                if not os.path.lexists(pbx):
+                    missing.append(p)
+                    continue
+                text = self._read_text(pbx)
+                if text is None:
+                    continue  # reported as not scanned
+                near = os.path.join(os.path.dirname(p), "")
+                if self.IOS_PROJECT.search(text) or ("SDKROOT" not in text and any(
+                        self.IOS_PROJECT.search(self._read_text(c) or "") for c in self.xcconfigs
+                        if c.startswith(near))):
+                    self._ios_apps.append(p)
+            for p in missing if not self._ios_apps else ():
+                self._not_scanned(p, "Xcode project without a project.pbxproj; the iOS rules were not checked "
+                                     "(generate the project first)")
+        return self._ios_apps
 
     def scan_ios(self) -> None:
         apps = self.ios_apps()
@@ -2503,33 +3376,51 @@ class Scanner:
         backup = re.compile(r"isExcludedFromBackup|NSURLIsExcludedFromBackupKey|[eE]xclude[ds]?FromBackup")
         # A line that turns the exclusion off is not evidence: `isExcludedFromBackup = false`, `@NO forKey:…`.
         off = re.compile(r"=\s*false\b|:\s*false\b|@NO\b|@\(NO\)|\bNO\s*forKey")
+        # Neither is reading it: `resourceValues(forKeys: [.isExcludedFromBackupKey])`, `values.isExcludedFromBackup ??`.
+        read = re.compile(r"resourceValues\s*\(\s*forKeys\s*:[^)]*$")
 
-        def excludes(code: str) -> bool:
+        def excludes(code: str, swift: bool) -> bool:
             for m in backup.finditer(code):
                 a, b = code.rfind("\n", 0, m.start()) + 1, code.find("\n", m.end())
-                if not off.search(code[a:b if b >= 0 else len(code)]):
-                    return True
+                if off.search(code[a:b if b >= 0 else len(code)]) or read.search(code[a:m.start()]):
+                    continue
+                if swift and m.group(0) == "isExcludedFromBackup" and not re.match(
+                        r"Key\b|\s*=(?!=)|\s*\(", code[m.end():m.end() + 20]):
+                    continue
+                return True
             return False
 
-        if not any(excludes(s.code) for s in self.sources):
+        if not any(excludes(s.code, s.lang == "swift") for s in self.sources):
             self.add("ios-backup", apps[0], None,
                      "Nothing in the code excludes files from iCloud/iTunes backup (isExcludedFromBackup)")
         else:
             self._judge_ios_exclusions()
-        snap = re.compile(r"UIVisualEffectView|UIBlurEffect|ignoreSnapshotOnNextApplicationLaunch|"
-                          r"\.privacySensitive\(")
         # A lifecycle hook alone changes nothing on screen: a drawing construct must sit next to it. Names such as
         # onBlur, "Privacy Policy", placeholder or Overlay.of are everywhere and prove nothing.
         hook = re.compile(r"AppLifecycleState\.inactive|AppState\.addEventListener")
         cover = re.compile(r"BackdropFilter|ImageFilter\.blur|ImageFiltered|UIBlurEffect|UIVisualEffectView|"
                            r"\bblurRadius\b|\bBlurView\b|\w*(?:PrivacyScreen|PrivacyCover|PrivacyShield|CoverScreen|"
                            r"CoverWidget|CoverView)\w*")
+        # The same in Swift and Objective-C. A blur in a file without a hook counts if the app has a hook elsewhere (the
+        # cover is often a view class of its own); without any hook it is decoration.
+        native_hook = re.compile(r"\b(?:scene|application)WillResignActive|\b(?:scene|application)DidEnterBackground|"
+                                 r"[wW]illResignActiveNotification|[dD]idEnterBackgroundNotification|"
+                                 r"[wW]illDeactivateNotification|\bscenePhase\b")
+        blur = re.compile(r"UIVisualEffectView|UIBlurEffect|ignoreSnapshotOnNextApplicationLaunch|"
+                          r"\.privacySensitive\(")
+        native_cover = re.compile(r"\.overlay\b|\.blur\s*\(|\.addSubview\s*\(|\baddSubview\s*:|\.redacted\s*\(|"
+                                  r"\.opacity\s*\(|\bZStack\b|\.isHidden\s*=\s*false")
 
-        def covered_hook(code: str) -> bool:
-            return any(cover.search(code[max(0, h.start() - COVER_NEAR):h.end() + COVER_NEAR])
-                       for h in hook.finditer(code))
+        def near(code: str, hooks: re.Pattern, covers: re.Pattern) -> bool:
+            return any(covers.search(code[max(0, h.start() - COVER_NEAR):h.end() + COVER_NEAR])
+                       for h in hooks.finditer(code))
 
-        if not any(snap.search(s.code) or covered_hook(s.code) for s in self.sources) \
+        native = [s for s in self.sources if s.lang in ("swift", "objc")]
+        others = [s for s in self.sources if s.lang not in ("swift", "objc")]
+        hooked = any(native_hook.search(s.skel) for s in native)
+        if not any("ignoreSnapshotOnNextApplicationLaunch" in s.skel or (hooked and blur.search(s.skel))
+                   or near(s.skel, native_hook, native_cover) for s in native) \
+                and not any(near(s.code, hook, cover) for s in others) \
                 and not self._dep(
             ("screen_protector", "secure_application", "privacy_screen", "flutter_privacy_screen",
              "react-native-privacy-snapshot")
@@ -2580,7 +3471,7 @@ class Scanner:
     def _dep(self, names) -> bool:
         for p in self.pubspecs:
             t = self._read_text(p) or ""
-            if any(re.search(r"^\s+" + re.escape(n) + r"\s*:", t, re.M) for n in names):
+            if any(re.search(r"^[ \t]+" + re.escape(n) + r"[ \t]*:", t, re.M) for n in names):
                 return True
         for dirpath in {os.path.dirname(s.path) for s in self.sources} | {self.root}:
             pj = os.path.join(dirpath, "package.json")
@@ -2591,37 +3482,72 @@ class Scanner:
         return False
 
     # ---- suppression
-    def suppress(self, ignore: set[str]) -> None:
-        kept = []
-        cache: dict[str, list[str]] = {}
+    IGNORE = re.compile(r"duress-check:\s*ignore")
+    IGNORE_LIST = re.compile(r"\[([\w,\s-]*)\](?![\w\[])")
+
+    def _ignores(self, text: str, spans: list[tuple[int, int]]) -> dict[int, list[tuple[set[str] | None, bool]]]:
+        """Line number -> (rules ignored there, None for all of them; valid) for the ignore comments in `spans`.
+        A trailing comment covers its own line; a comment on lines of its own covers the next line."""
+        out: dict[int, list] = {}
+        for a, b in spans:
+            comment = text[a:b]
+            if "duress-check:" not in comment:
+                continue
+            before = text[text.rfind("\n", 0, a) + 1:a].strip()
+            stop = text.find("\n", b)
+            alone = before in ("", "{") and text[b:stop if stop >= 0 else len(text)].strip() in ("", "}")
+            first = text.count("\n", 0, a) + 1
+            last = first + comment.count("\n")
+            for m in self.IGNORE.finditer(comment):
+                eol = comment.find("\n", m.end())
+                rest = comment[m.end():eol if eol >= 0 else len(comment)]
+                rest = rest.removesuffix("*/").removesuffix("-->").strip()
+                rules, valid = None, not rest
+                if listed := self.IGNORE_LIST.match(rest):
+                    rules = {r.strip() for r in listed.group(1).split(",")}
+                    valid = rules <= RULES.keys()
+                line = first + comment.count("\n", 0, m.start())
+                for covered in ({line, last + 1} if alone else {line}):
+                    out.setdefault(covered, []).append((rules, valid))
+        return out
+
+    def suppress(self, ignore: set[str], inline: bool = True) -> None:
+        kept: list[Finding] = []
+        sources = {s.path: s for s in self.sources}
+        cache: dict[str, dict] = {}
+        invalid: set[tuple[str, int]] = set()
         for f in self.findings:
             if f.rule in ignore:
+                self.ignored["options"][f.rule] += 1
                 continue
-            if f.line:
-                path = os.path.join(self.root, f.path)
-                if path not in cache:
-                    cache[path] = (decode_text(self._read_bytes(path) or b"") or "").split("\n")
-                lines = cache[path]
-                # A trailing comment covers its own line; a comment on a line of its own covers the next line.
-                near = [lines[f.line - 1]] if f.line <= len(lines) else []
-                if 2 <= f.line <= len(lines) + 1 and lines[f.line - 2].lstrip().startswith(("//", "/*", "*", "#", "<!--")):
-                    near.append(lines[f.line - 2])
-                if any(self._ignored(f.rule, s) for s in near):
-                    continue
+            path = os.path.join(self.root, f.path)
+            if inline and f.line and path not in cache:
+                if path in sources:
+                    cache[path] = self._ignores(sources[path].text, sources[path].comments)
+                else:
+                    text = decode_text(self._read_bytes(path) or b"") or ""
+                    cache[path] = self._ignores(text, [m.span() for m in re.finditer(r"<!--.*?-->", text, re.S)])
+            near = cache[path].get(f.line, []) if inline and f.line else []
+            if any(valid and (rules is None or f.rule in rules) for rules, valid in near):
+                self.ignored["comments"][f.rule] += 1
+                continue
             kept.append(f)
+            if any(not valid for _, valid in near) and (path, f.line) not in invalid:
+                invalid.add((path, f.line))
+                if "ignore-comment" in ignore:
+                    self.ignored["options"]["ignore-comment"] += 1
+                else:
+                    kept.append(Finding("ignore-comment", "warning", f.path, f.line, "The ignore comment here names no "
+                                        "rule the tool knows or is written differently, so it ignores nothing"))
         self.findings = kept
 
-    @staticmethod
-    def _ignored(rule: str, line: str) -> bool:
-        m = re.search(r"duress-check:\s*ignore(?:\[([\w,\s-]+)\])?", line)
-        return bool(m) and (m.group(1) is None or rule in {r.strip() for r in m.group(1).split(",")})
-
-    def run(self, ignore: set[str] | None = None) -> list[Finding]:
+    def run(self, ignore: set[str] | None = None, inline_ignores: bool = True) -> list[Finding]:
         self.discover()
+        self.check_platforms()
         self.scan_sources()
         self.scan_android()
         self.scan_ios()
-        self.suppress(ignore or set())
+        self.suppress(ignore or set(), inline_ignores)
         self._count_files()
         order = {"error": 0, "warning": 1}
         self.findings.sort(key=lambda f: (order[f.severity], f.path, f.line or 0, f.rule))
@@ -2671,14 +3597,51 @@ class Part:
     device: str = ""
     failures: list[str] | None = None
     warnings: list[str] | None = None
+    notes: list[str] | None = None  # what the check ignored or did not compare; never changes the verdict
     run_id: str = ""
     no_state: bool | None = None  # a PIN scenario run without persistentState
     missing_outcomes: list[str] | None = None  # timing outcomes of TIMING_OUTCOMES the report did not measure
 
 
+# Bounds for the notes of a report: the library writes at most four, each on one line.
+MAX_NOTES = 20
+MAX_NOTE = 4000
+# The library's own notes, for the formats that show no text from the app (a note can name the app's settings).
+KNOWN_NOTES = ("no restart", "no baseline", "no baselineState", "no prepare")
+HIDDEN_KEYS = re.compile(r"ignoreStateKeys .* hid (\d{1,9}) state keys", re.S)
+
+
+def _notes(r: dict, where: str) -> list[str]:
+    notes = r.get("notes", [])
+    if not isinstance(notes, list) or len(notes) > MAX_NOTES or not all(
+            isinstance(n, str) and n.strip() and len(n) <= MAX_NOTE for n in notes):
+        raise ReportError(f"{where}: \"notes\" must be a list of at most {MAX_NOTES} non-empty strings of up to "
+                          f"{MAX_NOTE} characters")
+    return notes
+
+
+def note_label(note: str) -> str:
+    """A note in fixed words, without anything the app wrote."""
+    if m := HIDDEN_KEYS.match(note):
+        return f"ignoreStateKeys hid {m.group(1)} state keys"
+    head = note.split(":", 1)[0]
+    return head if head in KNOWN_NOTES else "other note"
+
+
 def _num(x) -> bool:
     """A finite JSON number (NaN or an infinity would slip past every comparison with the threshold)."""
-    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+    try:
+        return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+    except OverflowError:  # an integer beyond the range of a float
+        return False
+
+
+def _unique_keys(pairs: list[tuple[str, object]]) -> dict:
+    """A JSON object whose keys are all different: with a repeated key, readers disagree on which value counts."""
+    out = dict(pairs)
+    if len(out) != len(pairs):
+        raise ValueError("a key appears twice")
+    return out
 
 
 def _reject_constant(name: str):
@@ -2717,6 +3680,10 @@ def _timing_part(r: dict, where: str) -> Part:
             and _num(o.get("median_ms"))
             for o in outcomes.values())):
         raise ReportError(f"{where}: unlock-timing report needs \"outcomes\" with at least 2 {{n, median_ms}}")
+    # Welch's t needs two samples, and an unlock takes time.
+    if not all(2 <= o["n"] <= 10 ** 9 and 0 < o["median_ms"] <= 10 ** 9 for o in outcomes.values()):
+        raise ReportError(f"{where}: unlock-timing report with impossible numbers: every outcome needs n >= 2 and a "
+                          "median_ms above 0")
     if not (isinstance(pairs, list) and pairs and all(
             isinstance(p, dict) and isinstance(p.get("a"), str) and isinstance(p.get("b"), str)
             and p["a"] in outcomes and p["b"] in outcomes and _num(p.get("t"))
@@ -2736,6 +3703,10 @@ def _timing_part(r: dict, where: str) -> Part:
     if n < TIMING_MIN_SAMPLES:
         warnings.append(f"only {n} samples per outcome (at least {TIMING_MIN_SAMPLES} recommended): a pass rules out "
                         "only large differences")
+    fastest = min(o["median_ms"] for o in outcomes.values())
+    if fastest < MIN_UNLOCK_MS:
+        warnings.append(f"a median of {fastest:.0f} ms is below the default minimum unlock time of {MIN_UNLOCK_MS} ms: "
+                        "the build that was measured had the padding off or lowered")
     missing = sorted(TIMING_OUTCOMES - set(outcomes))
     if missing:
         warnings.append(_not_measured(missing))
@@ -2759,14 +3730,16 @@ def _timing_part(r: dict, where: str) -> Part:
 def parse_report_line(payload: str, where: str) -> Part:
     try:
         # Python accepts NaN and Infinity, which are not JSON; reject them rather than compare with them.
-        r = json.loads(payload, parse_constant=_reject_constant)
+        r = json.loads(payload, parse_constant=_reject_constant, object_pairs_hook=_unique_keys)
     except json.JSONDecodeError as e:
         raise ReportError(f"{where}: not valid JSON ({e.msg}); was the line cut by the log?") from None
     except ValueError as e:
         raise ReportError(f"{where}: not valid JSON ({e})") from None
+    except RecursionError:
+        raise ReportError(f"{where}: not a report (nested too deeply)") from None
     if not isinstance(r, dict):
         raise ReportError(f"{where}: a report must be a JSON object")
-    if r.get("format") != REPORT_FORMAT:
+    if type(r.get("format")) is not int or r["format"] != REPORT_FORMAT:
         raise ReportError(f"{where}: report format {r.get('format')!r} is not supported (expected {REPORT_FORMAT}); "
                           "use the duress-check that matches the package:duress version")
     if r.get("result") not in ("pass", "fail"):
@@ -2787,7 +3760,13 @@ def parse_report_line(payload: str, where: str) -> Part:
     if not isinstance(run_id, str):
         raise ReportError(f"{where}: \"run_id\" must be a string")
     part.run_id = run_id
+    part.notes = _notes(r, where)
     return part
+
+
+# A report line whose prefix was cut or changed on the way: it must not count as a line without a report.
+DAMAGED_REPORT = re.compile(r"duress-check-report\s*:?\s*(?:\{|$)|"
+                            r"\"check\"\s*:\s*\"(?:pin-scenario|unlock-timing)\"")
 
 
 def read_device_reports(paths: list[str]) -> list[Part]:
@@ -2812,17 +3791,25 @@ def read_device_reports(paths: list[str]) -> list[Part]:
             at = line.find(REPORT_PREFIX)
             if at >= 0:
                 parts.append(parse_report_line(line[at + len(REPORT_PREFIX):].strip(), f"{name}:{i}"))
+            elif DAMAGED_REPORT.search(line):
+                raise ReportError(f"{name}:{i}: a report line without its \"{REPORT_PREFIX}\" prefix; was the line cut "
+                                  "or changed by the log?")
     return parts
 
 
 def combine(static: Part, device: list[Part], require_all: bool, strict: bool,
             run_id: str | None = None) -> tuple[list[Part], bool]:
-    """All parts, one per run, with a `missing` entry for each device part never run; and whether the whole fails.
+    """All parts, one per run, with a `missing` entry for each part a device never ran; and whether the whole fails.
+
+    Every device must run both device parts: one that ran on the iPhone says nothing about the Android build. A report
+    without a device label belongs to the only device that has one. Reports from different runs in one call fail,
+    since one of them is older than the other.
 
     With `require_all`, a PIN scenario without persistentState fails: the profile-revealing state outside the vault
     is the one thing the other checks cannot see; so does a timing report that did not measure every outcome (real,
-    duress, panic and wrong): the pairs that matter are duress and panic against real. With `run_id`, a report from any other run fails, so an old log
-    cannot stand in for this run."""
+    duress, panic and wrong): the pairs that matter are duress and panic against real. With `run_id`, a report from
+    any other run fails, so an old log cannot stand in for this run."""
+    runs = sorted({p.run_id for p in device})
     for p in device:
         if run_id is not None and p.run_id != run_id:
             p.result = "fail"
@@ -2830,6 +3817,11 @@ def combine(static: Part, device: list[Part], require_all: bool, strict: bool,
                 f"report is from run {p.run_id!r}, not {run_id!r}" if p.run_id else
                 f"report has no run_id (expected {run_id!r}); pass --dart-define=DURESS_CHECK_RUN_ID={run_id} "
                 "to flutter test"]
+        elif run_id is None and len(runs) > 1:
+            p.result = "fail"
+            p.failures = (p.failures or []) + [
+                f"the reports come from different runs ({', '.join(repr(r) if r else 'no run_id' for r in runs)}); "
+                "pass the logs of one run"]
         if require_all and p.no_state:
             p.result = "fail"
             p.warnings = [w for w in p.warnings or [] if w != NO_STATE]
@@ -2842,9 +3834,16 @@ def combine(static: Part, device: list[Part], require_all: bool, strict: bool,
         if strict and p.warnings:
             p.result = "fail"
     parts = [static] + device
-    for check in ("pin-scenario", "unlock-timing"):
-        if not any(p.check == check for p in device):
-            parts.append(Part(check, "missing", "no report line for it in the device reports"))
+    names = list(dict.fromkeys(p.device for p in device))
+    if len(names) == 2 and "" in names:
+        names.remove("")
+        for p in device:
+            p.device = names[0]
+    for name in names or [""]:
+        for check in ("pin-scenario", "unlock-timing"):
+            if not any(p.check == check and p.device == name for p in device):
+                on = f" of {name or 'the device without a name'}" if len(names) > 1 else ""
+                parts.append(Part(check, "missing", f"no report line for it in the device reports{on}", device=name))
     failed = any(p.result == "fail" or (require_all and p.result == "missing")
                  for p in parts)
     return parts, failed
@@ -2858,14 +3857,16 @@ def report_parts_text(parts: list[Part], failed: bool, require_all: bool, out) -
     print("\nIntegration checker: all parts", file=out)
     for p in parts:
         label = result_label(p)
-        where = ", ".join(x for x in (p.device, p.source) if x)
-        print(f"  {PARTS[p.check]:14} {label:9}{p.summary}{f' ({where})' if where else ''}", file=out)
+        where = ", ".join(clean(x) for x in (p.device, p.source) if x)
+        print(f"  {PARTS[p.check]:14} {label:9}{clean(p.summary)}{f' ({where})' if where else ''}", file=out)
         for f in p.failures or []:
-            print(f"  {'':14} {'':9}FAIL: {f}", file=out)
+            print(f"  {'':14} {'':9}FAIL: {clean(f)}", file=out)
         for w in p.warnings or []:
-            print(f"  {'':14} {'':9}WARNING: {w}", file=out)
+            print(f"  {'':14} {'':9}WARNING: {clean(w)}", file=out)
+        for n in p.notes or []:
+            print(f"  {'':14} {'':9}NOTE: {clean(n)}", file=out)
     bad = sum(p.result == "fail" for p in parts)
-    missing = [PARTS[p.check] for p in parts if p.result == "missing"]
+    missing = [PARTS[p.check] + (f" on {clean(p.device)}" if p.device else "") for p in parts if p.result == "missing"]
     if failed:
         why = [f"{bad} part run(s) failed"] if bad else []
         if require_all and missing:
@@ -2883,21 +3884,48 @@ def report_parts_text(parts: list[Part], failed: bool, require_all: bool, out) -
 # CLI
 
 
+def left_out(sc: Scanner) -> str:
+    """What the person who ran the scan or wrote the code left out, as counts: findings ignored by comments and
+    options, and the number of --exclude globs. "" if nothing was."""
+    out = []
+    for how, label in (("comments", "comments"), ("options", "--ignore")):
+        if sc.ignored[how]:
+            rules = ", ".join(f"{r} x{n}" for r, n in sorted(sc.ignored[how].items()))
+            out.append(f"{sum(sc.ignored[how].values())} finding(s) ignored by {label} ({rules})")
+    if sc.excludes:
+        out.append(f"{len(sc.excludes)} --exclude pattern(s)")
+    return "Left out: " + "; ".join(out) if out else ""
+
+
+def platforms(sc: Scanner) -> str:
+    return f"Android app: {'yes' if sc.app_manifests() else 'no'}, iOS app: {'yes' if sc.ios_apps() else 'no'}"
+
+
+def device_numbers(parts: list[Part]) -> dict[str, str]:
+    """` (device 1)`… per device label when several devices reported: the label itself can hold app data."""
+    names = list(dict.fromkeys(p.device for p in parts[1:]))
+    return {n: f" (device {i})" if len(names) > 1 else "" for i, n in enumerate(names, 1)}
+
+
 def report_text(sc: Scanner, findings: list[Finding], failed: bool, out, combined: bool = False) -> None:
     android = [sc.rel(p) for p in sc.app_manifests()]
     ios = [sc.rel(p) for p in sc.ios_apps()]
     flutter = any(s.lang == "dart" for s in sc.sources)
-    print(f"duress-check {VERSION}: {sc.root}", file=out)
-    print(f"  Android app: {', '.join(android) or 'none'}; iOS app: {', '.join(ios) or 'none'}; "
+    print(f"duress-check {VERSION}: {clean(sc.root)}", file=out)
+    print(f"  Android app: {clean(', '.join(android)) or 'none'}; iOS app: {clean(', '.join(ios)) or 'none'}; "
           f"Dart sources: {'yes' if flutter else 'no'}; {sc.files_scanned} files scanned", file=out)
+    if sc.skipped_tests:
+        print(f"  Test files skipped by name: {sc.skipped_tests} (--include-tests)", file=out)
+    if note := left_out(sc):
+        print(f"  {note}", file=out)
     print(file=out)
     seen_rules = []
     for f in findings:
         loc = f"{f.path}:{f.line}" if f.line else f.path
-        print(f"{f.severity.upper():7} {f.rule:17} {loc}", file=out)
-        print(f"        {f.message}", file=out)
+        print(f"{f.severity.upper():7} {f.rule:17} {clean(loc)}", file=out)
+        print(f"        {clean(f.message)}", file=out)
         if f.snippet:
-            print(f"        > {f.snippet}", file=out)
+            print(f"        > {clean(f.snippet)}", file=out)
         if f.rule not in seen_rules:
             seen_rules.append(f.rule)
     if seen_rules:
@@ -2913,27 +3941,39 @@ def report_text(sc: Scanner, findings: list[Finding], failed: bool, out, combine
               "check on a device, and join all three with --all --device-report.", file=out)
 
 
-def report_summary(files: int, findings: list[Finding], parts: list[Part], failed: bool) -> None:
+def report_summary(sc: Scanner, findings: list[Finding], parts: list[Part], failed: bool) -> None:
     # Use only fixed labels and counts. Device messages and source paths can include app data.
-    print(f"{'FAIL' if failed else 'PASS'} | {files} files | {parts[0].summary}")
+    print(f"{'FAIL' if failed else 'PASS'} | {sc.files_scanned} files | {parts[0].summary} | {platforms(sc)}")
     counts = Counter((f.severity, f.rule) for f in findings)
     for (severity, rule), count in sorted(counts.items()):
         print(f"  {severity.upper()} {rule} x{count} — {RULES[rule][1]}")
+    if note := left_out(sc):
+        print(f"  {note}")
+    numbers = device_numbers(parts)
     for part in parts[1:]:
         label = result_label(part)
-        print(f"  {PARTS[part.check]} {label} ({len(part.warnings or [])} warnings)")
+        print(f"  {PARTS[part.check]}{numbers[part.device]} {label} ({len(part.warnings or [])} warnings)")
+        for n in part.notes or []:
+            print(f"    note: {note_label(n)}")
 
 
-def report_markdown(files: int, findings: list[Finding], parts: list[Part], failed: bool, strict: bool) -> None:
+def report_markdown(sc: Scanner, findings: list[Finding], parts: list[Part], failed: bool, strict: bool) -> None:
     # Keep all app-controlled strings out of pull request Markdown, including device labels.
     print(f"## duress-check — {'FAIL' if failed else 'PASS'}\n")
-    print(f"{files} files scanned · {parts[0].summary} · strict mode {'on' if strict else 'off'}\n")
+    print(f"{sc.files_scanned} files scanned · {parts[0].summary} · strict mode {'on' if strict else 'off'} · "
+          f"{platforms(sc)}\n")
+    if note := left_out(sc):
+        print(f"{note}\n")
+    numbers = device_numbers(parts)
     print("| Check | Result | Warnings |\n| --- | --- | ---: |")
     for part in parts:
         label = result_label(part)
         warnings = (sum(f.severity == "warning" for f in findings)
                     if part.check == "static-scan" else len(part.warnings or []))
-        print(f"| {PARTS[part.check]} | {label} | {warnings} |")
+        print(f"| {PARTS[part.check]}{numbers.get(part.device, '') if part.check != 'static-scan' else ''} | {label} | {warnings} |")
+    notes = [f"- {PARTS[p.check]}{numbers.get(p.device, '')}: {note_label(n)}" for p in parts[1:] for n in p.notes or []]
+    if notes:
+        print("\nNot compared or ignored:\n\n" + "\n".join(notes))
     if len(parts) == 1:
         print("\nStatic scan only. Device checks were not requested.")
     if findings:
@@ -2951,6 +3991,8 @@ def main(argv: list[str] | None = None) -> int:
     output.add_argument("--format", choices=("markdown", "text", "json"), help="select the report format")
     ap.add_argument("--strict", action="store_true", help="fail on warnings too")
     ap.add_argument("--ignore", action="append", default=[], metavar="RULE", help="skip a rule (repeatable)")
+    ap.add_argument("--no-inline-ignore", action="store_true",
+                    help="do not let `duress-check: ignore` comments hide findings (for release checks)")
     ap.add_argument("--exclude", action="append", default=[], metavar="GLOB",
                     help="skip paths matching a glob relative to the root (repeatable)")
     ap.add_argument("--include-tests", action="store_true", help="also scan test directories")
@@ -2965,41 +4007,55 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--list-rules", action="store_true", help="list the rules and exit")
     ap.add_argument("--version", action="version", version=f"duress-check {VERSION}")
     a = ap.parse_args(argv)
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):  # a console that cannot show a character must not stop the report
+            stream.reconfigure(errors="backslashreplace")
     if a.list_rules:
         for r, (sev, title, fix, sec) in RULES.items():
             print(f"{r:17} {sev:7} {title} ({sec})")
         return 0
     unknown = [r for r in a.ignore if r not in RULES]
     if unknown:
-        print(f"duress-check: unknown rule(s): {', '.join(unknown)} (see --list-rules)", file=sys.stderr)
+        print(f"duress-check: unknown rule(s): {clean(', '.join(unknown))} (see --list-rules)", file=sys.stderr)
         return 2
     if a.run_id is not None and not a.run_id.strip():
         print("duress-check: --run-id is empty (is the variable holding it set?)", file=sys.stderr)
         return 2
+    if a.run_id is not None and not (a.all or a.device_report):
+        print("duress-check: --run-id checks device reports: pass them with --device-report", file=sys.stderr)
+        return 2
     if not os.path.isdir(a.path):
-        print(f"duress-check: {a.path} is not a directory", file=sys.stderr)
+        print(f"duress-check: {clean(a.path)} is not a directory", file=sys.stderr)
         return 2
     try:
         device = read_device_reports(a.device_report)
     except ReportError as e:
-        print(f"duress-check: {e}", file=sys.stderr)
+        print(f"duress-check: {clean(e)}", file=sys.stderr)
         return 2
     combined = a.all or bool(a.device_report)
     sc = Scanner(a.path, include_tests=a.include_tests, excludes=a.exclude)
-    findings = sc.run(set(a.ignore))
+    findings = sc.run(set(a.ignore), inline_ignores=not a.no_inline_ignore)
+    if sc.nothing_found():
+        print(f"duress-check: no app source code, manifest or Xcode project found in {clean(sc.root)}; nothing was "
+              "checked (is the path right, and is the code not under --exclude or a skipped directory?)",
+              file=sys.stderr)
+        return 2
     static_failed = any(f.severity == "error" or a.strict for f in findings)
     errors = sum(f.severity == "error" for f in findings)
     static = Part("static-scan", "fail" if static_failed else "pass",
                   f"{errors} error(s), {len(findings) - errors} warning(s)")
     parts, failed = combine(static, device, a.all, a.strict, a.run_id) if combined else ([static], static_failed)
     if a.summary:
-        report_summary(sc.files_scanned, findings, parts, failed)
+        report_summary(sc, findings, parts, failed)
     elif a.format == "markdown":
-        report_markdown(sc.files_scanned, findings, parts, failed, a.strict)
+        report_markdown(sc, findings, parts, failed, a.strict)
     elif a.json or a.format == "json":
         out = {
             "tool": "duress-check", "version": VERSION, "root": sc.root, "result": "fail" if failed else "pass",
-            "files_scanned": sc.files_scanned,
+            "files_scanned": sc.files_scanned, "test_files_skipped": sc.skipped_tests,
+            "ignored": {how: dict(sorted(c.items())) for how, c in sc.ignored.items()},
+            "options": {"ignore": sorted(set(a.ignore)), "exclude": a.exclude, "include_tests": a.include_tests,
+                        "inline_ignores": not a.no_inline_ignore, "strict": a.strict},
             "platforms": {"android": [sc.rel(p) for p in sc.app_manifests()], "ios": [sc.rel(p) for p in sc.ios_apps()]},
             "findings": [dict(asdict(f), title=RULES[f.rule][1], fix=RULES[f.rule][2], doc=f"{DOC} {RULES[f.rule][3]}")
                          for f in findings],

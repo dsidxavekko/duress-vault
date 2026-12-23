@@ -11,9 +11,14 @@ import subprocess
 import sys
 
 
+REPO = Path(__file__).resolve().parents[1]
+
+
 def probe(*command):
+    """The output of a command run in the repository (where rustup picks the toolchain for the build), "" if it fails."""
     try:
-        p = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=15)
+        p = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8",
+                           errors="replace", timeout=15, cwd=REPO)
         return p.stdout.strip() if p.returncode == 0 else ""
     except (OSError, subprocess.TimeoutExpired):
         return ""
@@ -50,14 +55,25 @@ def android_paths(env=None):
     return sdk, ndk
 
 
+def has_target(target):
+    """Whether the rustc on PATH has the standard library of a target. `rustup target list` answers for rustup's
+    toolchain, which can be another one."""
+    libs = probe("rustc", "--print", "target-libdir", "--target", target).splitlines()
+    return bool(libs) and any(Path(libs[-1]).glob("libstd-*"))
+
+
 def checks(platforms):
     yield "Python >= 3.10", sys.version_info >= (3, 10)
-    yield "Rust >= 1.89", version_ok(probe("rustc", "--version"), "rustc", (1, 89))
+    rustc = probe("rustc", "--version")
+    if "android" in platforms:
+        # `File::lock` always fails on Android before Rust 1.98, so the library could not open a vault file.
+        yield "Rust >= 1.98 (Android)", version_ok(rustc, "rustc", (1, 98))
+    else:
+        yield "Rust >= 1.89", version_ok(rustc, "rustc", (1, 89))
     yield "Cargo >= 1.89", version_ok(probe("cargo", "--version"), "cargo", (1, 89))
     yield "Git", bool(probe("git", "--version"))
     if "dart" in platforms:
         yield "Dart >= 3.10", version_ok(probe("dart", "--version"), "Dart SDK version:", (3, 10))
-    targets = probe("rustup", "target", "list", "--installed").split() if platforms & {"android", "ios"} else []
     if "android" in platforms:
         home = os.environ.get("JAVA_HOME")
         java = str(Path(home) / "bin/javac") if home else "javac"
@@ -65,15 +81,15 @@ def checks(platforms):
         sdk, ndk = android_paths()
         yield "Android SDK 36 (ANDROID_HOME)", (Path(sdk) / "platforms/android-36/android.jar").is_file()
         yield "Android NDK", ndk is not None
-        yield "cargo-ndk", bool(probe("cargo", "ndk", "--version"))
+        yield "cargo-ndk >= 4.1", version_ok(probe("cargo", "ndk", "--version"), "cargo-ndk", (4, 1))
         for target in ("aarch64-linux-android", "armv7-linux-androideabi", "x86_64-linux-android"):
-            yield f"Rust target {target}", target in targets
+            yield f"Rust target {target}", has_target(target)
     if "ios" in platforms:
         yield "Xcode", bool(probe("xcodebuild", "-version"))
         for sdk in ("iphoneos", "iphonesimulator"):
             yield f"Apple SDK {sdk}", bool(probe("xcrun", "--sdk", sdk, "--show-sdk-version"))
         for target in ("aarch64-apple-ios", "aarch64-apple-ios-sim", "x86_64-apple-ios"):
-            yield f"Rust target {target}", target in targets
+            yield f"Rust target {target}", has_target(target)
 
 
 def remedy(label):
@@ -84,13 +100,14 @@ def remedy(label):
     return {
         "Python >= 3.10": "Run this command with Python 3.10 or newer.",
         "Rust >= 1.89": "Install Rust 1.89 or newer with rustup.",
+        "Rust >= 1.98 (Android)": "Install Rust 1.98 or newer with rustup: older versions cannot lock files on Android.",
         "Cargo >= 1.89": "Update the Rust toolchain and put its Cargo binary on PATH.",
         "Git": "Install Git and add it to PATH.",
         "Dart >= 3.10": "Install Dart 3.10 or newer and add its bin directory to PATH.",
         "JDK >= 21": "Install JDK 21 or newer and set JAVA_HOME to its root.",
         "Android SDK 36 (ANDROID_HOME)": "Install Android SDK Platform 36 and set ANDROID_HOME.",
         "Android NDK": "Install the side-by-side NDK or set ANDROID_NDK_HOME to the NDK root.",
-        "cargo-ndk": "Run cargo install cargo-ndk --version 4.1.2 --locked.",
+        "cargo-ndk >= 4.1": "Run cargo install cargo-ndk --version 4.1.2 --locked.",
         "Xcode": "Install Xcode on macOS and select it with xcode-select.",
     }[label]
 
