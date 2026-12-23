@@ -112,12 +112,16 @@ alpha.10 support v1 only. Use disposable test data. See the [format description]
 | --- | --- |
 | `Admin.upgradeToV2()` | Migrates the whole vault in one atomic replacement. An up-to-date v2 handle needs no further write. |
 | `Session.upgradeToV2()` | Same migration after a primary unlock. A v1 decoy gets `InvalidPin`. |
-| `Session.changePin(newPin)` | Changes the PIN of the session's profile on v2. See [below](#pin-changes-from-a-session). |
+| `Session.changePin(newPin)` | Changes the PIN that opened the session, on v2. See [below](#pin-changes-from-a-session). |
 | `vaultV2FileLen()` | Returns 16,929 bytes. Custom storage must accept both lengths during rollout. |
 | `maxSessionRotations()` | Returns 5: how many `Session.changePin` calls a v2 vault accepts between two primary unlocks. |
 
-Upgrade every reader first and verify recovery backups. With the primary PIN, open an admin handle,
-call `upgradeToV2()`, close existing handles and unlock again. A normal unlock never migrates a file.
+In an app, call `upgradeToV2()` only on the admin handle that `create` returned, for every new vault. Do not offer an
+upgrade of an existing v1 vault and show no feature that needs v2 on one: it would work in a wallet without decoys and
+fail in a decoy. Such a vault moves to v2 by a reset and restore.
+
+To test the migration itself, upgrade every reader first and verify recovery backups. With the primary PIN, open an
+admin handle, call `upgradeToV2()`, close existing handles and unlock again. A normal unlock never migrates a file.
 After rotation, discard old handles. A changed envelope can cause `InvalidPin` on a stale handle.
 On a storage error, reopen and check the persisted state before retrying. Never reset on that error.
 A v2 file written by an earlier build of this preview (16,925 bytes) is `Corrupt`; start from a new test vault.
@@ -131,13 +135,14 @@ A v2 file written by an earlier build of this preview (16,925 bytes) is `Corrupt
   stored before the PIN is compared, so a `PinInUse` refusal counts as much as a success. After the fifth, every
   session gets `PinChangeLimit` and nothing is written.
 - Only a successful `unlock` or `openAdmin` with the primary PIN resets the count. Decoy, panic and wrong PINs do not.
-  After a panic there is no primary left, so once the attempts are used the decoy PIN can no longer change; it keeps
-  unlocking.
+  After a panic there is no primary left, so once the attempts are used no PIN can change any more; the decoy and
+  panic PINs keep unlocking.
 - The call takes at least `minUnlockMs`. It does not change the failed-attempt counter and never wipes anything.
 - `Admin` PIN changes are neither counted nor limited.
 - A primary session's change also replaces the profile's data key. A decoy or panic session's change keeps it: see
   [the limits](SPEC.md#experimental-v2-profile-pin-rotation).
-- A panic PIN's session is the decoy's session and changes the decoy PIN. The panic PIN keeps opening the decoy.
+- The PIN that changes is always the one that was typed. After a panic PIN that is the panic PIN: it stops working,
+  the new PIN opens the same decoy, and the decoy's own PIN stays as it is.
 
 For the screen your app shows, see [INTEGRATION.md §3](INTEGRATION.md#3-ui-behaviour-r14).
 

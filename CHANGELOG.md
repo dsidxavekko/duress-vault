@@ -75,9 +75,10 @@ primary session; ordinary unlocks never change the format ([SPEC §10.3](docs/SP
 - Added explicit one-way migration from v1 to v2 and PIN changes through a primary or decoy session.
   Creation still writes v1. Before testing migration, update every reader and allow 16,929 bytes in
   custom storage. Released packages through alpha.10 cannot reopen v2. See the [API notes](docs/API.md#experimental-v2).
-- v2: a panic session is now the session of the decoy it opens. It rotates the decoy PIN, returns the decoy's result
-  from `upgrade_to_v2` and checks its envelope on saves, so no call tells the two apart (except PINs of slots the
-  panic wiped, which only someone who knows them can test). `upgrade_to_v2` of a vault with decoys requires a device
+- v2: a panic session holds the profile of the decoy it opens. `change_pin` replaces the PIN that was typed, so the old
+  panic PIN is refused afterwards and the decoy's own PIN stays; the session returns the decoy's result from
+  `upgrade_to_v2` and checks its envelopes on saves, so no call tells the two apart (except PINs of slots the panic
+  wiped, which only someone who knows them can test). `upgrade_to_v2` of a vault with decoys requires a device
   secret. `change_pin` rejects an empty PIN before touching storage and runs Argon2id outside the storage lock;
   `upgrade_to_v2` refreshes the migrating session's profile. `open_admin` rejects an empty PIN like `unlock`.
   `FileStorage` refuses a path without a file name and a non-regular file at the vault path (a FIFO no longer blocks
@@ -92,6 +93,8 @@ primary session; ordinary unlocks never change the format ([SPEC §10.3](docs/SP
   panic session's change keeps it, as does an admin change while a damaged panic slot exists.
 - v2: the file now holds the count of session changes and is 16,929 bytes. Files written by earlier builds of this
   preview (16,925 bytes) no longer open (`Corrupt`); create a new test vault.
+- v2: the migration also rewrites free slots, an `Admin` handle holding another profile's session can no longer change
+  or test PINs, and `check_storage` stores files of both lengths, so a storage limited to the v1 size fails it.
 
 ### Project
 

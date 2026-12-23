@@ -158,7 +158,8 @@ fn a_storage_that_writes_in_place_fails_whole_files_while_writing() {
         let half = b.len() / 2;
         {
             let mut d = d.lock().unwrap();
-            let file = d.get_or_insert_with(|| vec![0; b.len()]);
+            let file = d.get_or_insert_with(Vec::new);
+            file.resize(b.len(), 0);
             file[..half].copy_from_slice(&b[..half]);
         }
         std::thread::sleep(Duration::from_micros(200));

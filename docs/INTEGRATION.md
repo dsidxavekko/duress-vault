@@ -208,7 +208,8 @@ profile is open (A5, out of scope).
   `addDecoy`, `addPanic` and every PIN change. Likewise keep `KdfConfig` and `minUnlockMs` at their defaults unless
   you measured (`docs/API.md`, "What the library leaves to the app").
 - **"Change PIN" in every profile (v2 preview).** If any profile offers it through `Session.changePin`, every profile
-  must offer it, with the same screens. Show one message for every refusal (`PinInUse` and `PinChangeLimit`), in
+  must offer it, with the same screens. Offer it only in vaults that were migrated right after creation; a v1 vault,
+  whatever PIN was typed, shows no such entry. Show one message for every refusal (`PinInUse` and `PinChangeLimit`), in
   every profile, for example "This PIN cannot be used now". Never say that a limit was reached or why, never show a
   remaining count, and do not tell the user to unlock with another PIN. The limit is 5 changes between two primary
   unlocks, shared by all profiles, so do not call it on your own (for example to test a PIN). See
@@ -241,6 +242,9 @@ profile is open (A5, out of scope).
   arrive while a decoy is open.
 
 ### Testing the experimental v2 migration
+
+This checks the migration call. An app migrates only new vaults, right after `create` (see
+[API.md](API.md#experimental-v2)); a later upgrade would work without decoys and fail in a decoy.
 
 Use disposable data and matching [preview builds](API.md#experimental-v2). Check that all app
 processes and storage adapters accept both file sizes before requesting the one-way upgrade.

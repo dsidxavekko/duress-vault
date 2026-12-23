@@ -368,7 +368,9 @@ indexes), and re-encryption of the opened slot plus the outer layer on every wri
 
 ## Experimental v2 profile PIN rotation
 
-The default writer still creates v1. After verifying recovery backups and upgrading every reader,
+The default writer still creates v1. An application that wants v2 migrates **every new vault right after creating it**,
+before the user sees it, and leaves existing v1 files as v1 until a reset and restore: only the primary session can
+migrate, so an upgrade offered later, or a feature that needs v2 shown on a v1 file, answers differently in a decoy. After verifying recovery backups and upgrading every reader,
 call `Session::upgrade_to_v2` on a primary unlock (or use the Admin binding). This is an explicit,
 one-way migration. A v1 decoy cannot migrate the primary directory. Older readers reject v2.
 Use a device secret. The preview has not been independently reviewed. Migrating a primary-only vault works
@@ -396,7 +398,7 @@ build of this preview, is `Corrupt`; there is no compatibility code for it.
 
 Migration validates and decodes referenced slots, replaces all keys and panic references, sets `session_rotations`
 to 0 and stores once under the storage lock. Profile storage keys, settings, IDs, counters and KDF parameters
-survive. Unlock scans all envelopes and payloads, using a dummy payload key for envelope misses.
+survive. Free slots get fresh random bytes, so that no slot is the same in the v1 and the v2 file. Unlock scans all envelopes and payloads, using a dummy payload key for envelope misses.
 Derive it with HKDF-SHA-256 from the candidate slot key, no salt, ASCII info
 `duress/v2/missed-envelope`, output length 32 bytes. A matching
 envelope with an invalid payload is corruption.
@@ -417,17 +419,19 @@ envelope with an invalid payload is corruption.
    write. A decoy or panic PIN, a wrong PIN and an auto-wipe leave the value as it is. PIN changes through the admin
    view already require the primary PIN and are neither counted nor limited.
 
-A panic session is the session of the decoy it opens (R7): it carries the decoy's envelope as stored after the
-wipe, so a PIN change rotates the decoy PIN (the panic PIN keeps opening the decoy, the wiped primary stays
-wiped), `upgrade_to_v2` on a v2 file returns the same result as for the decoy, and saves check the envelope like a
-decoy's do, except for PINs of slots the panic wiped, which only someone who already knows them can test.
-Refusing only the panic session would show an observer which PIN was entered.
+A panic session holds the profile of the decoy it opens (R7), and a PIN change replaces **the PIN that was typed**, as
+in every other session: the new PIN goes into the envelope of the panic slot, the old one gets `InvalidPin`, the
+decoy's own PIN stays and the wiped primary stays wiped. A typed PIN that kept working after "Change PIN" would show
+that it was not an ordinary one, and so would a refusal. The session carries the envelopes of both slots as stored
+after the wipe and is stale once either changes. `upgrade_to_v2` on a v2 file returns the same result as for the
+decoy. The results of its calls equal a decoy session's except for PINs of slots the panic wiped, which only someone
+who already knows them can test.
 
 **What the limit does not hide.** An observer who knows this design, holds the decoy PIN and uses up the 5 changes
-can see that locking the app and unlocking with that PIN again does not restore them, which suggests that it is not
-the primary PIN. That is the price of closing an unlimited oracle. At most 5 guesses are possible between two primary
-unlocks. After a panic there is no primary left to reset the count: once the 5 changes are used, the decoy PIN can no
-longer change, and it keeps unlocking. Someone who can write the file (§9) can also restore an older copy, and without a device secret can set the
+can see that locking the app and unlocking with that PIN again does not restore them. That proves that it is not the
+primary PIN, because a primary unlock always restores them. It is the price of closing an unlimited oracle. At most 5 guesses are possible between two primary
+unlocks. After a panic there is no primary left to reset the count: once the 5 changes are used, no PIN can
+change any more, and the decoy and panic PINs keep unlocking. Someone who can write the file (§9) can also restore an older copy, and without a device secret can set the
 counter directly.
 
 **Data keys on a PIN change.**

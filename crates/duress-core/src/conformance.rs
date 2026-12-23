@@ -20,7 +20,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::crypto;
-use crate::format::FILE_LEN;
+use crate::format::{FILE_LEN, V2_FILE_LEN};
 use crate::{CreateOptions, Error, KdfParams, Profile, Storage, Vault, VaultOptions};
 
 /// How one check ended.
@@ -95,8 +95,15 @@ fn skipped(name: &'static str, why: &str) -> Check {
     Check { name, outcome: Outcome::Skipped, detail: why.into() }
 }
 
+/// Both sizes a vault file can have: the storage has to keep the larger one too, or a migration loses the vault.
+const LENGTHS: [usize; 2] = [FILE_LEN, V2_FILE_LEN];
+
 fn random_file() -> Vec<u8> {
-    let mut b = vec![0u8; FILE_LEN];
+    random_bytes(FILE_LEN)
+}
+
+fn random_bytes(len: usize) -> Vec<u8> {
+    let mut b = vec![0u8; len];
     crypto::random_bytes(&mut b);
     b
 }
@@ -135,16 +142,20 @@ fn starts_empty(s: &dyn Storage) -> Check {
 }
 
 fn round_trip(s: &dyn Storage) -> Check {
-    let file = random_file();
-    check("round_trip", s.store(&file).map_err(|e| io("store", e)).and_then(|()| expect("load", s.load(), &file)))
+    let result = LENGTHS.into_iter().try_for_each(|len| {
+        let file = random_bytes(len);
+        s.store(&file).map_err(|e| io("store", e))?;
+        expect("load", s.load(), &file)
+    });
+    check("round_trip", result)
 }
 
 /// Byte values that text encodings, string types and line-ending conversions damage.
 fn binary_safe(s: &dyn Storage) -> Check {
-    let cycle = |bytes: &[u8]| bytes.iter().copied().cycle().take(FILE_LEN).collect::<Vec<u8>>();
+    let cycle = |bytes: &[u8]| bytes.iter().copied().cycle().take(V2_FILE_LEN).collect::<Vec<u8>>();
     let patterns = [
-        ("all zero bytes", vec![0; FILE_LEN]),
-        ("all 0xFF bytes", vec![0xFF; FILE_LEN]),
+        ("all zero bytes", vec![0; V2_FILE_LEN]),
+        ("all 0xFF bytes", vec![0xFF; V2_FILE_LEN]),
         ("every byte value in turn", cycle(&(0..=255).collect::<Vec<u8>>())),
         ("text-like bytes with CR, LF, NUL and invalid UTF-8", cycle(b"a\r\nb\n\0\xC3\x28\xFE")),
     ];
@@ -156,9 +167,10 @@ fn binary_safe(s: &dyn Storage) -> Check {
 }
 
 fn replaces(s: &dyn Storage) -> Check {
-    let files = [random_file(), random_file()];
-    let result = (0..10).try_for_each(|i| {
-        let file = &files[i % 2];
+    // Growing, shrinking and replacing by the same length.
+    let files = [FILE_LEN, V2_FILE_LEN, V2_FILE_LEN, FILE_LEN].map(random_bytes);
+    let result = (0..12).try_for_each(|i| {
+        let file = &files[i % files.len()];
         s.store(file).map_err(|e| io("store", e))?;
         expect("load after replacing the bytes", s.load(), file)
     });

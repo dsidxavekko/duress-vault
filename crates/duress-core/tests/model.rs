@@ -48,7 +48,7 @@ enum Op {
     },
     /// v2 only (needs `op_v2`): migrate from the primary session.
     Upgrade,
-    /// A real or decoy session rotates its own PIN; `Session::change_pin` on v2, refused on v1.
+    /// A session of any kind replaces the PIN that opened it; `Session::change_pin` on v2, refused on v1.
     Rotate {
         pin: usize,
         new: usize,
@@ -214,18 +214,22 @@ fn run_with(ops: Vec<Op>, v2_at_start: bool) -> std::result::Result<(), TestCase
             Op::Rotate { pin: p, new } => {
                 let (p, new) = (pin(p), pin(new));
                 let opens_real = m.primary_alive && p == m.primary_pin;
-                let opens_decoy = m.profiles.values().any(|e| matches!(e, Entry::Decoy { pin, .. } if *pin == p));
-                if !opens_real && !opens_decoy {
-                    continue;
-                }
-                let mut s = v.unlock(p.as_bytes()).unwrap();
+                let got = v.unlock(p.as_bytes());
+                let mut s = match m.unlock(&p) {
+                    Expect::Opens(_) => got.unwrap(),
+                    Expect::Invalid => {
+                        prop_assert!(matches!(got, Err(Error::InvalidPin)));
+                        continue;
+                    }
+                    Expect::Corrupt => {
+                        prop_assert!(matches!(got, Err(Error::Corrupt)));
+                        continue;
+                    }
+                };
                 let got = s.change_pin(new.as_bytes());
                 if !upgraded {
                     prop_assert!(matches!(got, Err(Error::InvalidArgument(_))), "v1 has no PIN envelopes");
                     continue;
-                }
-                if opens_real {
-                    m.rotations = 0;
                 }
                 if m.rotations >= MAX_SESSION_ROTATIONS {
                     prop_assert!(matches!(got, Err(Error::PinChangeLimit)));
@@ -243,7 +247,9 @@ fn run_with(ops: Vec<Op>, v2_at_start: bool) -> std::result::Result<(), TestCase
                     // The session rewrote the primary envelope: the old admin handle is stale, so reopen it.
                     admin = v.open_admin(new.as_bytes()).unwrap();
                     m.rotations = 0;
-                } else if let Some(Entry::Decoy { pin, .. }) = m.profiles.values_mut().find(|e| Model::pin_of(e) == p) {
+                } else if let Some(Entry::Decoy { pin, .. } | Entry::Panic { pin, .. }) =
+                    m.profiles.values_mut().find(|e| Model::pin_of(e) == p)
+                {
                     *pin = new;
                 }
             }

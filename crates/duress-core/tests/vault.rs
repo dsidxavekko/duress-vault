@@ -925,13 +925,35 @@ fn v2_rotation_preserves_admin_panic_settings_and_blob_keys() {
     assert!(v.open_admin(b"new").is_ok());
     let mut panic = v.unlock(PANIC).unwrap();
     assert_eq!(panic.secret(), b"decoy");
-    // A panic session is the decoy's session: it rotates the decoy PIN like the decoy does (R7).
+    // The PIN that was typed is the one that changes, as in every other session; the decoy's own PIN stays.
     panic.change_pin(b"another").unwrap();
     assert!(v.unlock(b"new").is_err());
-    assert!(v.unlock(b"8642").is_err());
+    assert!(matches!(v.unlock(PANIC), Err(Error::InvalidPin)));
     assert_eq!(secret(&v, b"another").unwrap(), "decoy");
-    assert_eq!(secret(&v, PANIC).unwrap(), "decoy");
+    assert_eq!(secret(&v, b"8642").unwrap(), "decoy");
     assert!(v.open_admin(b"new").is_err());
+}
+
+/// Whatever kind of PIN opened the session, "Change PIN" replaces exactly that PIN: a typed PIN that kept working
+/// would show that it was a panic PIN.
+#[test]
+fn v2_change_pin_replaces_the_pin_that_was_typed() {
+    for (typed, opens) in [(PRIMARY, "real"), (DECOY, "decoy"), (PANIC, "decoy")] {
+        let (v, _, _) = setup();
+        v.open_admin(PRIMARY).unwrap().session_mut().upgrade_to_v2().unwrap();
+        let mut session = v.unlock(typed).unwrap();
+        let mut other = v.unlock(typed).unwrap();
+        session.change_pin(b"2468").unwrap();
+        assert!(matches!(v.unlock(typed), Err(Error::InvalidPin)), "{typed:?} still opens the vault");
+        assert_eq!(secret(&v, b"2468").unwrap(), opens);
+        // The session that changed the PIN keeps working and can change it again; an older one is refused.
+        session.set_settings(b"after").unwrap();
+        session.change_pin(b"8642").unwrap();
+        assert!(matches!(v.unlock(b"2468"), Err(Error::InvalidPin)));
+        assert_eq!(v.unlock(b"8642").unwrap().settings(), b"after");
+        assert!(matches!(other.change_pin(b"9999"), Err(Error::InvalidPin)));
+        assert!(matches!(other.set_settings(b"late"), Err(Error::InvalidPin)));
+    }
 }
 
 /// What an observer can learn from a session's calls: the same on a v2 decoy and on the panic session that opens it,
@@ -1168,4 +1190,38 @@ fn upgrade_with_decoys_needs_a_device_secret_but_a_primary_only_vault_does_not()
     let solo = Vault::new(MemoryStorage::new(), strict());
     let mut admin = solo.create(fast(), PRIMARY, p("real")).unwrap();
     admin.session_mut().upgrade_to_v2().unwrap();
+}
+
+/// `Admin::session_mut` lets a caller put another session into the handle. A decoy's session there must not become an
+/// uncounted way to test PINs.
+#[test]
+fn v2_admin_with_a_decoy_session_tells_nothing_about_other_pins() {
+    let (v, _, _) = setup();
+    let mut admin = v.open_admin(PRIMARY).unwrap();
+    admin.session_mut().upgrade_to_v2().unwrap();
+    for typed in [DECOY, PANIC] {
+        *admin.session_mut() = v.unlock(typed).unwrap();
+        for guess in [PRIMARY, DECOY, PANIC, b"2468"] {
+            assert!(matches!(admin.change_pin(PinTarget::Primary, guess), Err(Error::Corrupt)), "{guess:?}");
+        }
+    }
+    assert_eq!(secret(&v, DECOY).unwrap(), "decoy");
+}
+
+/// A storage sized for v1 files only loses a vault that is migrated: the conformance check has to find it.
+#[test]
+fn conformance_finds_a_storage_that_cannot_hold_a_v2_file() {
+    struct Short(MemoryStorage);
+    impl Storage for Short {
+        fn load(&self) -> io::Result<Option<Vec<u8>>> {
+            self.0.load()
+        }
+        fn store(&self, bytes: &[u8]) -> io::Result<()> {
+            self.0.store(&bytes[..bytes.len().min(FILE_LEN)])
+        }
+    }
+    use duress_core::conformance::{check_storage, Outcome};
+    let checks = check_storage(Arc::new(Short(MemoryStorage::new())), None, false);
+    let failed: Vec<_> = checks.iter().filter(|c| c.outcome == Outcome::Failed).map(|c| c.name).collect();
+    assert_eq!(failed, ["round_trip", "binary_safe", "replaces"], "{checks:?}");
 }
