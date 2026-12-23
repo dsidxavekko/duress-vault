@@ -3500,7 +3500,8 @@ class Scanner:
             last = first + comment.count("\n")
             for m in self.IGNORE.finditer(comment):
                 eol = comment.find("\n", m.end())
-                rest = re.sub(r"\s*(?:\*/|-->)$", "", comment[m.end():eol if eol >= 0 else len(comment)]).strip()
+                rest = comment[m.end():eol if eol >= 0 else len(comment)]
+                rest = rest.removesuffix("*/").removesuffix("-->").strip()
                 rules, valid = None, not rest
                 if listed := self.IGNORE_LIST.match(rest):
                     rules = {r.strip() for r in listed.group(1).split(",")}
