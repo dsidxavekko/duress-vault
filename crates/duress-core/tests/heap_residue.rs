@@ -51,7 +51,7 @@ const D: [u8; 32] = *b"device-secret-device-secret-0123";
 const KDF: KdfParams = KdfParams { m_cost_kib: 8, t_cost: 1, p_cost: 1 };
 
 fn hkdf32(ikm: &[u8], salt: Option<&[u8]>, info: &[u8]) -> [u8; 32] {
-    let mut out = [0u8; 32];
+    let mut out = <[u8; 32]>::default();
     Hkdf::<Sha256>::new(salt, ikm).expand(info, &mut out).unwrap();
     out
 }

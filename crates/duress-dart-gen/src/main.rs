@@ -294,9 +294,14 @@ fn apply(out: &Utf8Path, patches: &[Patch], what: &str) -> anyhow::Result<()> {
 }
 
 /// Non-overlapping byte ranges of `text` that equal `pattern` once all whitespace is ignored, each starting at a
-/// token boundary.
+/// token boundary. A comma right before `)` is ignored too, in both: `dart format` adds and removes it.
 fn find_ignoring_whitespace(text: &str, pattern: &str) -> Vec<(usize, usize)> {
-    let pat: Vec<u8> = pattern.bytes().filter(|c| !c.is_ascii_whitespace()).collect();
+    fn ignored(s: &[u8], i: usize) -> bool {
+        let next = || s[i + 1..].iter().find(|c| !c.is_ascii_whitespace());
+        s[i].is_ascii_whitespace() || (s[i] == b',' && next() == Some(&b')'))
+    }
+    let p = pattern.as_bytes();
+    let pat: Vec<u8> = (0..p.len()).filter(|&i| !ignored(p, i)).map(|i| p[i]).collect();
     let t = text.as_bytes();
     let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
     let mut out = Vec::new();
@@ -305,7 +310,7 @@ fn find_ignoring_whitespace(text: &str, pattern: &str) -> Vec<(usize, usize)> {
         if t[i] == pat[0] && (i == 0 || !word(t[i - 1]) || !word(pat[0])) {
             let (mut j, mut k) = (i, 0);
             while k < pat.len() && j < t.len() {
-                if t[j].is_ascii_whitespace() {
+                if ignored(t, j) {
                     j += 1;
                 } else if t[j] == pat[k] {
                     j += 1;
@@ -384,6 +389,9 @@ mod tests {
             find("a return toRustBuffer(buf); b return toRustBuffer(buf);", "return toRustBuffer(buf);").len(),
             2
         );
+        assert_eq!(find("init( table, ); check();", "init(table);").len(), 1);
+        assert_eq!(find("init(table);", "init(\n  table,\n);").len(), 1);
+        assert!(find("init(table, other);", "init(table);").is_empty());
         assert!(find("xreturn toRustBuffer(buf);", "return toRustBuffer(buf);").is_empty());
         assert!(find("calloc.free(other);", "calloc.free(frameData);").is_empty());
     }
