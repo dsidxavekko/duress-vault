@@ -128,11 +128,13 @@ Future<void> restartApp(WidgetTester t) async {
   await pumpUntil(t, find.byKey(const Key('pinField')));
 }
 
-/// Keys of [appState] that the system writes on its own schedule, whatever the app does: shader caches, launch
-/// pictures, saved window state, and AndroidX ProfileInstaller's marker, which appears a few seconds after the first
-/// launch. For `ignoreStateKeys`, so that the report names what they hid.
+/// Keys of [appState] that the system or the Flutter engine writes on its own schedule, whatever the app does: shader
+/// caches (Impeller on Vulkan saves its own a few seconds after the first launch), launch pictures, saved window state,
+/// and AndroidX ProfileInstaller's marker, which appears a few seconds after the first launch. For `ignoreStateKeys`,
+/// so that the report names what they hid.
 const systemStateKeys = [
   '*/code_cache/com.android.*',
+  '*/code_cache/flutter.impeller.vkcache',
   '*/files/profileInstalled',
   '*/files/profileinstaller_*',
   '/Library/Caches/com.apple.*',

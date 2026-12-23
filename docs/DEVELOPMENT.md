@@ -640,6 +640,26 @@ does not let the test start the demo activity (`MIUILOG- Permission Denied Activ
 starts`) even with the "display pop-up windows while running in the background" permission. So the demo e2e test
 was skipped on that phone.
 
+### Phone checks, 2026-12-23
+
+`main` @ `bbf2855`, on real phones. The demo ran with the shader-cache fix of #80. Library tests are `DuressInstrumentedTest`; the
+latency benchmark also passed on every phone. Timing: `duress-check --strict --all`, 30 attempts per outcome, limit 4.5.
+
+| Device | System and build | Library tests | PIN scenario | Unlock timing, largest \|t\| | Medians |
+| --- | --- | --- | --- | --- | --- |
+| Google Pixel 10 Pro | Android 17, CP4A.261205.008.B3 | 14/14 | 16/16 | 1.50 | 895–906 ms |
+| Xiaomi Redmi Note 11 | Android 16, LineageOS 23.2-20260923-UNOFFICIAL-spes | 14/14 | 16/16 | 2.31 | 927–957 ms |
+| Nothing Phone 2a Plus | Android 16, B4.1-260928-1201 | 14/14 | 16/16 | 1.52 | 897–901 ms |
+| Xiaomi Redmi Note 12 | Android 15, HyperOS OS2.0.210.0.VMGMIXM | 14/14 | not run¹ | not run¹ | |
+
+Not covered: a real iPhone, and the demo on the Redmi Note 12. Traps met on the way:
+
+- **The screen must stay on.** With the screen off the timing test stops with "no result within 30 s" and has no result. Starting apps does not
+  restart the screen timeout; `adb shell input keyevent KEYCODE_WAKEUP` right before the test does.
+- **A demo that hangs at "loading"** may have no network access. LineageOS can block it per app, an update keeps that rule, and then the
+  Dart VM service cannot bind to 127.0.0.1 (`Could not start Dart VM service` in logcat). Uninstall the demo first.
+- **Gradle can print `BUILD SUCCESSFUL` when no test ran**, for example after HyperOS refused the install. Check the number of tests.
+
 ## Bugs found and fixed
 
 - **KDF parameters from the header** (`ff4e59f`): `8 * p_cost` overflowed (a panic in debug builds) and there were no
