@@ -35,7 +35,7 @@ unsafe impl<A: GlobalAlloc> GlobalAlloc for WipeOnFree<A> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::alloc::System;
+    use std::alloc::{handle_alloc_error, System};
     use std::cell::RefCell;
 
     thread_local! {
@@ -68,7 +68,9 @@ mod tests {
         let layout = Layout::from_size_align(64, 8).unwrap();
         unsafe {
             let p = a.alloc(layout);
-            assert!(!p.is_null());
+            if p.is_null() {
+                handle_alloc_error(layout);
+            }
             std::ptr::write_bytes(p, 0xA5, 64);
             a.dealloc(p, layout);
         }
@@ -81,10 +83,14 @@ mod tests {
         let layout = Layout::from_size_align(16, 8).unwrap();
         unsafe {
             let p = a.alloc(layout);
-            assert!(!p.is_null());
+            if p.is_null() {
+                handle_alloc_error(layout);
+            }
             std::ptr::write_bytes(p, 0x5A, 16);
             let q = a.realloc(p, layout, 4096);
-            assert!(!q.is_null());
+            if q.is_null() {
+                handle_alloc_error(layout);
+            }
             let bigger = Layout::from_size_align(4096, 8).unwrap();
             assert_eq!(std::slice::from_raw_parts(q, 16), &[0x5A; 16], "contents must move");
             assert_eq!(take_freed(), vec![vec![0u8; 16]], "old block wiped");
