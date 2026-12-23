@@ -1,4 +1,6 @@
 """Smoke test of the generated Python bindings. Run: scripts/gen-bindings.sh && python3 tests/python/test_bindings.py"""
+import contextlib
+import io
 import os
 import sys
 import tempfile
@@ -106,6 +108,18 @@ class Bindings(unittest.TestCase):
         self.assertEqual(d.bip85_mnemonic_bytes_from_seed(seed, 12, 1), d.bip85_mnemonic_from_seed(seed, 12, 1).encode())
         self.assertTrue(d.heap_wiping_enabled())
 
+    def test_wiped_vault_refuses_calls_but_not_its_open_session(self):
+        s = self.v.unlock(b"1379")
+        self.v.wipe()
+        with self.assertRaises(d.DuressError.Wiped):
+            self.v.unlock(b"1379")
+        self.assertEqual(bytes(s.profile().secret), b"decoy")
+
+    def test_device_secret_of_zeros_is_refused(self):
+        v = d.Vault.with_storage(MemStorage(), d.VaultConfig(device_secret=bytes(32), min_unlock_ms=0))
+        with self.assertRaises(d.DuressError.InvalidArgument):
+            v.create(FAST, b"1", prof("x"))
+
     def test_min_unlock(self):
         v = d.Vault.with_storage(MemStorage(), d.VaultConfig(device_secret=None, min_unlock_ms=100))
         v.create(FAST, b"1", prof("x"))
@@ -158,6 +172,48 @@ class LockFileStorage(unittest.TestCase):
             self.assertTrue(done.wait(10))
             t.join()
             self.assertEqual(errors, [])
+
+
+class EscapingErrors(unittest.TestCase):
+    """The generated code catches `Exception` only. Anything else that ends a callback is reported to nobody, and must
+    not count as a stored vault."""
+
+    class Storage(MemStorage):
+        escape = None
+
+        def store(self, b):
+            if self.escape:
+                raise self.escape("no answer to Rust")
+            super().store(b)
+
+    def test_create_and_panic_fail_when_store_is_cut_off(self):
+        for error in (KeyboardInterrupt, SystemExit, GeneratorExit):
+            with self.subTest(error.__name__), contextlib.redirect_stderr(io.StringIO()):
+                st = self.Storage()
+                v = d.Vault.with_storage(st, CFG)
+                st.escape = error
+                with self.assertRaises(d.DuressError.Io):
+                    v.create(FAST, b"482915", prof("real"))
+                st.escape = None
+                admin = v.create(FAST, b"482915", prof("real"))
+                admin.add_panic(b"0000", admin.add_decoy(b"1379", prof("decoy")), [])
+                st.escape = error
+                with self.assertRaises(d.DuressError.Io):
+                    v.unlock(b"0000")
+                st.escape = None
+                self.assertEqual(bytes(v.unlock(b"482915").profile().secret), b"real")
+
+
+class TextForms(unittest.TestCase):
+    def test_printing_shows_no_secrets(self):
+        profile = d.Profile(secret=b"abandon ability", settings=b"{}")
+        config = d.VaultConfig(device_secret=b"\x07" * 32, min_unlock_ms=0)
+        for shown in (str(profile), f"{profile}", repr(profile), str(config), repr(config), str([profile, config])):
+            self.assertNotIn("abandon", shown)
+            self.assertNotIn("\\x07", shown)
+            self.assertNotIn("7, 7", shown)
+        self.assertEqual(str(profile), "Profile(secret: 15 bytes, settings: 2 bytes)")
+        self.assertIn("device_secret: 32 bytes", str(config))
 
 
 class StorageChecks(unittest.TestCase):

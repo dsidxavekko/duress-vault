@@ -6,16 +6,19 @@
 //! are **not** zeroed by the library: wipe them in the app when done (`docs/INTEGRATION.md`).
 //!
 //! `Session.wipe()` and `Admin.wipe()` wipe the Rust side of an open profile at once, instead of whenever the
-//! foreign runtime finalises the object.
+//! foreign runtime finalises the object. `Vault.wipe()` does the same for the keys derived from the device secret.
 
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::fmt;
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::Duration;
 
 use duress_core as core;
 use duress_core::{PinTarget, ProfileId};
+use zeroize::Zeroizing;
 
 uniffi::setup_scaffolding!();
 
+mod dart_isolates;
 pub mod wipe_alloc;
 
 // Behind the default `wipe-alloc` feature: a binary can have only one global allocator (see Cargo.toml).
@@ -45,13 +48,16 @@ pub enum DuressError {
     UnknownProfile,
     #[error("profile is opened by a panic PIN")]
     InUse,
+    /// A newer version of the app wrote the vault. Nothing is damaged: ask the user to update, never offer a reset.
+    #[error("vault was written by a newer version; update the app")]
+    UnsupportedVersion,
     #[error("invalid argument: {msg}")]
     InvalidArgument { msg: String },
     #[error("key derivation failed")]
     Kdf,
     #[error("storage error: {msg}")]
     Io { msg: String },
-    #[error("the session or admin handle was wiped")]
+    #[error("the handle was wiped")]
     Wiped,
 }
 
@@ -68,6 +74,7 @@ impl From<core::Error> for DuressError {
             E::NoFreeSlot => Self::NoFreeSlot,
             E::UnknownProfile => Self::UnknownProfile,
             E::InUse => Self::InUse,
+            E::UnsupportedVersion => Self::UnsupportedVersion,
             E::InvalidArgument(m) => Self::InvalidArgument { msg: m.to_string() },
             E::Kdf => Self::Kdf,
             E::Io(e) => Self::Io { msg: e.to_string() },
@@ -92,49 +99,82 @@ impl From<uniffi::UnexpectedUniFFICallbackError> for StorageError {
 }
 
 /// Storage implemented on the platform side (e.g. Android file API, iOS file protection classes).
-/// `store` must replace the bytes atomically. Within this process the library serialises every vault on such
-/// storage (all `Vault.withStorage` vaults share one lock, so several `Vault` objects, threads or isolates on the
-/// same storage cannot lose an update). It takes no cross-process lock: if more than one process can open the vault,
-/// serialise writers yourself, or use `Vault.withFile(path, config)`, which does. `load` and `store` must not call
+/// `store` must replace the bytes atomically, and `load` must return them as soon as `store` has returned: the
+/// library reads every write back and fails with `Io` if the storage did not keep it. Within this process the
+/// library serialises every vault on such storage (all `Vault.withStorage` vaults share one lock, so several `Vault`
+/// objects or threads on the same storage cannot lose an update). It takes no cross-process lock: if more than one
+/// process can open the vault, use `Vault.withStorageAndLockFile` in all of them. `load` and `store` must not call
 /// back into a vault.
+///
+/// Dart: such a vault, its sessions and its admin handles belong to the isolate that created them and cannot be sent
+/// to another one. An isolate that needs the vault builds its own `Vault.withStorage` on the same location; several
+/// isolates may do so at the same time.
 #[uniffi::export(with_foreign)]
 pub trait VaultStorage: Send + Sync {
     fn load(&self) -> std::result::Result<Option<Vec<u8>>, StorageError>;
     fn store(&self, bytes: Vec<u8>) -> std::result::Result<(), StorageError>;
 }
 
-/// The app's storage, and the lock file shared with other processes if the app named one.
-struct ForeignStorage(Arc<dyn VaultStorage>, Option<core::LockFile>);
+/// The app's storage.
+struct ForeignStorage {
+    app: Arc<dyn VaultStorage>,
+    /// The lock file shared with other processes, if the app named one.
+    lock_file: Option<core::LockFile>,
+    /// Read every write back. Off only for [`check_storage`], which compares the bytes itself and says what differs.
+    read_back: bool,
+}
+
+impl ForeignStorage {
+    fn new(app: Arc<dyn VaultStorage>, lock_file: Option<core::LockFile>) -> Self {
+        Self { app, lock_file, read_back: true }
+    }
+}
 
 /// One lock for every foreign storage in the process: two `withStorage` vaults on the same foreign object cannot be
 /// recognised as such, so all of them are serialised together. Apps rarely have more than one vault.
 static FOREIGN_LOCK: std::sync::LazyLock<core::InProcessLock> = std::sync::LazyLock::new(core::InProcessLock::new);
 
 impl core::Storage for ForeignStorage {
-    /// With a lock file, its file lock alone: it excludes other processes and other vaults in this one (as for
-    /// `with_file`), so taking `FOREIGN_LOCK` as well would add nothing.
+    /// The lock of this process first, then the file lock: a vault named with a lock file and one named without it can
+    /// share a storage, and only the first lock keeps those two apart.
     fn lock(&self) -> std::io::Result<core::StorageLock> {
-        match &self.1 {
-            Some(file) => file.acquire(),
-            None => Ok(FOREIGN_LOCK.acquire()),
+        let here = FOREIGN_LOCK.acquire();
+        match &self.lock_file {
+            Some(file) => Ok(here.and(file.acquire()?)),
+            None => Ok(here),
         }
     }
 
     fn load(&self) -> std::io::Result<Option<Vec<u8>>> {
-        self.0.load().map_err(std::io::Error::other)
+        self.app.load().map_err(std::io::Error::other)
     }
 
     fn store(&self, bytes: &[u8]) -> std::io::Result<()> {
-        self.0.store(bytes.to_vec()).map_err(std::io::Error::other)
+        self.app.store(bytes.to_vec()).map_err(std::io::Error::other)?;
+        // A callback that ends in something the generated code does not catch (a Java `Error`, a Python
+        // `BaseException`) reports nothing, and nothing reported looks like success. The read comes after every
+        // write, whatever the PIN was, so the number of storage calls still says nothing about the outcome.
+        if self.read_back && self.load()?.as_deref() != Some(bytes) {
+            return Err(std::io::Error::other("the storage did not keep what was stored"));
+        }
+        Ok(())
     }
 }
 
 // ---------------------------------------------------------------- records
 
+/// Its text form (`toString()`, `print`, `str()`) shows sizes only, never the contents.
 #[derive(uniffi::Record)]
+#[uniffi::export(Display)]
 pub struct Profile {
     pub secret: Vec<u8>,
     pub settings: Vec<u8>,
+}
+
+impl fmt::Display for Profile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Profile(secret: {} bytes, settings: {} bytes)", self.secret.len(), self.settings.len())
+    }
 }
 
 impl From<Profile> for core::Profile {
@@ -149,9 +189,13 @@ impl From<core::Profile> for Profile {
     }
 }
 
+/// Its text form (`toString()`, `print`, `str()`) never shows the device secret.
 #[derive(uniffi::Record)]
+#[uniffi::export(Display)]
 pub struct VaultConfig {
-    /// 32 bytes from hardware-backed storage; `None` allows offline brute force of a copied file.
+    /// 32 bytes from hardware-backed storage; `None` allows offline brute force of a copied file. With 32 zero
+    /// bytes, which usually mean that fetching the secret failed, `create` is refused, and so are
+    /// `addDecoy` and `addPanic` unless `allow_without_device_secret` is set.
     #[uniffi(default = None)]
     pub device_secret: Option<Vec<u8>>,
     #[uniffi(default = 750)]
@@ -161,6 +205,21 @@ pub struct VaultConfig {
     /// hardware-backed storage only.
     #[uniffi(default = false)]
     pub allow_without_device_secret: bool,
+}
+
+impl fmt::Display for VaultConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("VaultConfig(device_secret: ")?;
+        match &self.device_secret {
+            Some(d) => write!(f, "{} bytes", d.len())?,
+            None => f.write_str("none")?,
+        }
+        write!(
+            f,
+            ", min_unlock_ms: {}, allow_without_device_secret: {})",
+            self.min_unlock_ms, self.allow_without_device_secret
+        )
+    }
 }
 
 #[derive(uniffi::Record)]
@@ -195,7 +254,8 @@ pub struct ProfileInfo {
 }
 
 fn options(config: VaultConfig) -> Result<core::VaultOptions> {
-    let device_secret = match config.device_secret {
+    // Wipes the incoming copy on every path, the length error included.
+    let device_secret = match config.device_secret.map(Zeroizing::new) {
         None => None,
         Some(v) => Some(
             <[u8; 32]>::try_from(v.as_slice())
@@ -221,7 +281,24 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 #[derive(uniffi::Object)]
 pub struct Vault {
-    inner: core::Vault,
+    /// `None` after `wipe()`. A call takes its own reference and does not hold the lock while it runs.
+    inner: RwLock<Option<Arc<core::Vault>>>,
+}
+
+impl Vault {
+    fn build(storage: impl core::Storage + 'static, config: VaultConfig) -> Result<Arc<Self>> {
+        let options = options(config)?;
+        let inner = RwLock::new(Some(Arc::new(core::Vault::new(storage, options))));
+        Ok(Arc::new(Self { inner }))
+    }
+
+    fn open(&self) -> Result<Arc<core::Vault>> {
+        self.inner.read().unwrap_or_else(|e| e.into_inner()).clone().ok_or(DuressError::Wiped)
+    }
+
+    fn admin(&self, admin: core::Admin) -> Arc<Admin> {
+        Arc::new(Admin { inner: Mutex::new(Some(admin)) })
+    }
 }
 
 #[uniffi::export]
@@ -229,13 +306,13 @@ impl Vault {
     /// Vault stored in a single file. Choose a neutral file name.
     #[uniffi::constructor]
     pub fn with_file(path: String, config: VaultConfig) -> Result<Arc<Self>> {
-        Ok(Arc::new(Self { inner: core::Vault::new(core::FileStorage::new(path), options(config)?) }))
+        Self::build(core::FileStorage::new(path), config)
     }
 
     /// Vault stored by the app's own storage implementation.
     #[uniffi::constructor]
     pub fn with_storage(storage: Arc<dyn VaultStorage>, config: VaultConfig) -> Result<Arc<Self>> {
-        Ok(Arc::new(Self { inner: core::Vault::new(ForeignStorage(storage, None), options(config)?) }))
+        Self::build(ForeignStorage::new(storage, None), config)
     }
 
     /// Vault stored by the app's own storage, which more than one process can reach (an app and its extension, a
@@ -247,15 +324,17 @@ impl Vault {
         lock_path: String,
         config: VaultConfig,
     ) -> Result<Arc<Self>> {
-        let lock = Some(core::LockFile::new(lock_path));
-        Ok(Arc::new(Self { inner: core::Vault::new(ForeignStorage(storage, lock), options(config)?) }))
+        Self::build(ForeignStorage::new(storage, Some(core::LockFile::new(lock_path))), config)
     }
 
     pub fn is_initialized(&self) -> Result<bool> {
-        Ok(self.inner.is_initialized()?)
+        Ok(self.open()?.is_initialized()?)
     }
 
     pub fn create(&self, config: CreateConfig, primary_pin: Vec<u8>, profile: Profile) -> Result<Arc<Admin>> {
+        // Take over the secrets first, here and in every method below, so that they are wiped on every path.
+        let primary_pin = Zeroizing::new(primary_pin);
+        let profile = core::Profile::from(profile);
         let opts = core::CreateOptions {
             kdf: core::KdfParams {
                 m_cost_kib: config.kdf.m_cost_kib,
@@ -264,25 +343,50 @@ impl Vault {
             },
             max_attempts: config.max_attempts,
         };
-        let admin = self.inner.create(opts, &primary_pin, profile.into())?;
-        Ok(Arc::new(Admin { inner: Mutex::new(Some(admin)) }))
+        let admin = self.open()?.create(opts, &primary_pin, profile)?;
+        Ok(self.admin(admin))
     }
 
     /// Opens whichever profile the PIN belongs to; the session does not reveal which kind.
     pub fn unlock(&self, pin: Vec<u8>) -> Result<Arc<Session>> {
-        Ok(Arc::new(Session { inner: Mutex::new(Some(self.inner.unlock(&pin)?)) }))
+        let pin = Zeroizing::new(pin);
+        Ok(Arc::new(Session { inner: Mutex::new(Some(self.open()?.unlock(&pin)?)) }))
     }
 
     /// Profile management; only the primary PIN succeeds.
     pub fn open_admin(&self, pin: Vec<u8>) -> Result<Arc<Admin>> {
-        Ok(Arc::new(Admin { inner: Mutex::new(Some(self.inner.open_admin(&pin)?)) }))
+        let pin = Zeroizing::new(pin);
+        let admin = self.open()?.open_admin(&pin)?;
+        Ok(self.admin(admin))
+    }
+
+    /// Deletes the vault file, whatever state it is in, and keeps the lock file; `create` then works again. Needs no
+    /// PIN: ask for one, and for a confirmed backup, in the app. A vault that does not exist is not an error. Only for
+    /// `withFile`: with the app's own storage it fails with `Io`, and the app deletes the bytes itself.
+    pub fn delete(&self) -> Result<()> {
+        Ok(self.open()?.delete()?)
+    }
+
+    /// Drops this vault's hold on the keys derived from the device secret; every later call fails with `Wiped`.
+    /// Wiping twice is harmless and the stored vault is not touched. Sessions and admin handles opened from this
+    /// vault need the same keys and keep working: the keys leave memory when those are wiped too. Call it when the
+    /// app locks, and build a new `Vault` for the next unlock. It does not wait: a call that is still running on
+    /// another thread finishes first and then lets go of the keys.
+    pub fn wipe(&self) {
+        *self.inner.write().unwrap_or_else(|e| e.into_inner()) = None;
     }
 }
 
 // ---------------------------------------------------------------- session
 
-/// `Some` until `wipe()`; dropping the core value wipes its key and profile.
+/// `Some` until [`wipe`]; dropping the core value wipes its key and profile.
 type Handle<T> = Mutex<Option<T>>;
+
+/// Drops the value where it lies. `take()` would move it out first and wipe only the moved copy: an optimised build
+/// then leaves the keys readable in the handle until the foreign side frees it.
+fn wipe<T>(h: &Handle<T>) {
+    *lock(h) = None;
+}
 
 fn open<T, R>(h: &Handle<T>, f: impl FnOnce(&mut T) -> Result<R>) -> Result<R> {
     match lock(h).as_mut() {
@@ -315,23 +419,29 @@ impl Session {
     }
 
     pub fn save(&self, profile: Profile) -> Result<()> {
-        open(&self.inner, |s| Ok(s.save(profile.into())?))
+        let profile = core::Profile::from(profile);
+        open(&self.inner, |s| Ok(s.save(profile)?))
     }
 
     /// Saves only if no other session or handle has saved this profile since this session last read or wrote it.
     /// `false`: nothing was written and `profile()` now returns the stored profile; merge and call again.
     pub fn save_if_unchanged(&self, profile: Profile) -> Result<bool> {
-        open(&self.inner, |s| Ok(s.save_if_unchanged(profile.into())?))
+        let profile = core::Profile::from(profile);
+        open(&self.inner, |s| Ok(s.save_if_unchanged(profile)?))
     }
 
     pub fn set_settings(&self, settings: Vec<u8>) -> Result<()> {
-        open(&self.inner, |s| Ok(s.set_settings(settings)?))
+        let mut settings = Zeroizing::new(settings);
+        open(&self.inner, |s| Ok(s.set_settings(std::mem::take(&mut *settings))?))
     }
 
-    /// Wipes this session's key and profile on the Rust side now; every later call fails with `Wiped`. Closing
+    /// Wipes this session's key and profile on the Rust side now; every later call fails with `Wiped`. Wiping
     /// twice is harmless. Copies the app already received (`profile()`, keys) are the app's to wipe.
+    ///
+    /// If another thread is inside a call on this handle, `wipe()` waits for it: up to about `min_unlock_ms` (750 ms
+    /// by default) or one key derivation, whichever is longer. Do not call it on the UI thread while such a call runs.
     pub fn wipe(&self) {
-        lock(&self.inner).take();
+        wipe(&self.inner);
     }
 }
 
@@ -350,12 +460,14 @@ impl Admin {
     }
 
     pub fn save(&self, profile: Profile) -> Result<()> {
-        open(&self.inner, |a| Ok(a.session_mut().save(profile.into())?))
+        let profile = core::Profile::from(profile);
+        open(&self.inner, |a| Ok(a.session_mut().save(profile)?))
     }
 
     /// As `Session.save_if_unchanged`, for the primary profile.
     pub fn save_if_unchanged(&self, profile: Profile) -> Result<bool> {
-        open(&self.inner, |a| Ok(a.session_mut().save_if_unchanged(profile.into())?))
+        let profile = core::Profile::from(profile);
+        open(&self.inner, |a| Ok(a.session_mut().save_if_unchanged(profile)?))
     }
 
     pub fn blob_key(&self) -> Result<Vec<u8>> {
@@ -383,10 +495,13 @@ impl Admin {
     }
 
     pub fn add_decoy(&self, pin: Vec<u8>, profile: Profile) -> Result<u32> {
-        open(&self.inner, |a| Ok(a.add_decoy(&pin, profile.into())?.to_raw().into()))
+        let pin = Zeroizing::new(pin);
+        let profile = core::Profile::from(profile);
+        open(&self.inner, |a| Ok(a.add_decoy(&pin, profile)?.to_raw().into()))
     }
 
     pub fn add_panic(&self, pin: Vec<u8>, opens: u32, also_wipe: Vec<u32>) -> Result<u32> {
+        let pin = Zeroizing::new(pin);
         let wipe = also_wipe.into_iter().map(id).collect::<Result<Vec<_>>>()?;
         let opens = id(opens)?;
         open(&self.inner, |a| Ok(a.add_panic(&pin, opens, &wipe)?.to_raw().into()))
@@ -398,8 +513,15 @@ impl Admin {
     }
 
     pub fn update_decoy(&self, profile_id: u32, profile: Profile) -> Result<()> {
+        let profile = core::Profile::from(profile);
         let pid = id(profile_id)?;
-        open(&self.inner, |a| Ok(a.update_decoy(pid, profile.into())?))
+        open(&self.inner, |a| Ok(a.update_decoy(pid, profile)?))
+    }
+
+    /// `Session.blob_name` of a decoy, without its PIN: compute the names of its files before `remove`.
+    pub fn blob_name_of(&self, profile_id: u32, logical: String) -> Result<String> {
+        let pid = id(profile_id)?;
+        open(&self.inner, |a| Ok(a.blob_name(pid, &logical)?))
     }
 
     pub fn remove(&self, profile_id: u32) -> Result<()> {
@@ -408,10 +530,12 @@ impl Admin {
     }
 
     pub fn change_primary_pin(&self, new_pin: Vec<u8>) -> Result<()> {
+        let new_pin = Zeroizing::new(new_pin);
         open(&self.inner, |a| Ok(a.change_pin(PinTarget::Primary, &new_pin)?))
     }
 
     pub fn change_profile_pin(&self, profile_id: u32, new_pin: Vec<u8>) -> Result<()> {
+        let new_pin = Zeroizing::new(new_pin);
         let pid = id(profile_id)?;
         open(&self.inner, |a| Ok(a.change_pin(PinTarget::Profile(pid), &new_pin)?))
     }
@@ -421,9 +545,10 @@ impl Admin {
     }
 
     /// Wipes the primary profile, its key and the vault directory on the Rust side now; every later call fails with
-    /// `Wiped`. Wiping twice is harmless.
+    /// `Wiped`. Wiping twice is harmless. Waits for a call that another thread is running on this handle, as
+    /// `Session.wipe()` does.
     pub fn wipe(&self) {
-        lock(&self.inner).take();
+        wipe(&self.inner);
     }
 }
 
@@ -433,6 +558,7 @@ impl Admin {
 /// wiped in any of the bound languages: prefer [`bip85_mnemonic_bytes_from_seed`] and wipe its result.
 #[uniffi::export]
 pub fn bip85_mnemonic_from_seed(seed: Vec<u8>, words: u32, index: u32) -> Result<String> {
+    let seed = Zeroizing::new(seed);
     Ok(core::bip85::derive_bip39_from_seed(&seed, words, index)?.to_string())
 }
 
@@ -440,7 +566,8 @@ pub fn bip85_mnemonic_from_seed(seed: Vec<u8>, words: u32, index: u32) -> Result
 /// wipe when done.
 #[uniffi::export]
 pub fn bip85_mnemonic_bytes_from_seed(seed: Vec<u8>, words: u32, index: u32) -> Result<Vec<u8>> {
-    let phrase = zeroize::Zeroizing::new(core::bip85::derive_bip39_from_seed(&seed, words, index)?.to_string());
+    let seed = Zeroizing::new(seed);
+    let phrase = core::bip85::derive_bip39_from_seed(&seed, words, index)?;
     Ok(phrase.as_bytes().to_vec())
 }
 
@@ -500,7 +627,7 @@ pub struct StorageCheck {
 /// the storage already holds anything it writes nothing and returns one failed check. With `lock_path`, the checks
 /// use the lock file as `Vault.withStorageAndLockFile` would. `threads` lets one check call `load` and `store` from
 /// two other threads at once, to see that a load never returns a half-written file. The Dart bindings have no
-/// `threads` parameter and always pass `false`: a Dart callback called from another thread aborts the process.
+/// `threads` parameter and always pass `false`: a Dart callback runs only on its isolate's own thread.
 #[uniffi::export]
 pub fn check_storage(
     storage: Arc<dyn VaultStorage>,
@@ -509,7 +636,8 @@ pub fn check_storage(
     threads: bool,
 ) -> Vec<StorageCheck> {
     let wrap = |s: Arc<dyn VaultStorage>| -> Arc<dyn core::Storage> {
-        Arc::new(ForeignStorage(s, lock_path.as_ref().map(core::LockFile::new)))
+        let lock_file = lock_path.as_ref().map(core::LockFile::new);
+        Arc::new(ForeignStorage { read_back: false, ..ForeignStorage::new(s, lock_file) })
     };
     core::conformance::check_storage(wrap(storage), reopen.map(wrap), threads)
         .into_iter()

@@ -3,8 +3,8 @@
 //! Generates the Dart bindings with uniffi-dart, then patches the output: restores the string interpolation that
 //! uniffi-dart's templates lose (see [`fix_interpolation`]), runs the UniFFI contract-version and API checksum checks
 //! before the first call into Rust (see [`INIT_PATCHES`]), keeps `checkStorage` on the isolate's thread (see
-//! [`THREAD_PATCHES`]), and zeroes the scratch copies the generated code makes of
-//! arguments on their way to Rust (see [`wipe_scratch`]).
+//! [`THREAD_PATCHES`]), keeps every handle and storage callback in its isolate (see [`ISOLATE_PATCHES`]), and zeroes
+//! the scratch copies the generated code makes of arguments on their way to Rust (see [`wipe_scratch`]).
 
 use camino::{Utf8Path, Utf8PathBuf};
 
@@ -27,6 +27,7 @@ fn main() -> anyhow::Result<()> {
     }
     apply(&out, INIT_PATCHES, "the initialization patch")?;
     apply(&out, THREAD_PATCHES, "the storage-check patch")?;
+    apply(&out, ISOLATE_PATCHES, "the isolate patch")?;
     wipe_scratch(&out)
 }
 
@@ -123,12 +124,6 @@ const PATCHES: &[Patch] = &[
         from: "} finally { calloc.free(frameData); }",
         to: "} finally {\n    frameData.asTypedList(length).fillRange(0, length, 0);\n    calloc.free(frameData);\n  }",
     },
-    // The Dart buffer each record, sequence or byte-array argument is serialized into before that copy.
-    Patch {
-        file: "duress_ffi.dart",
-        from: "return toRustBuffer(buf);",
-        to: "try {\n      return toRustBuffer(buf);\n    } finally {\n      buf.fillRange(0, buf.length, 0);\n    }",
-    },
     // The UTF-8 copy of a `String` argument (blob names, file paths) before `toRustBuffer` copies it again.
     Patch {
         file: "uniffi_runtime.dart",
@@ -166,17 +161,17 @@ const INIT_PATCHES: &[Patch] = &[
     Patch {
         file: "uniffi_runtime.dart",
         from: "import \"package:ffi/ffi.dart\";",
-        to: "import \"package:ffi/ffi.dart\";\n\nimport \"duress_ffi.dart\" show ensureInitialized;",
+        to: "import \"package:ffi/ffi.dart\";\n\nimport \"duress_ffi.dart\" show ensureInitialized, uniffiEnterIsolate;",
     },
     Patch {
         file: "uniffi_runtime.dart",
         from: "final status = calloc<RustCallStatus>(); try { final result = callback(status);",
-        to: "ensureInitialized();\n  final status = calloc<RustCallStatus>();\n  try {\n    final result = callback(status);",
+        to: "ensureInitialized();\n  uniffiEnterIsolate();\n  final status = calloc<RustCallStatus>();\n  try {\n    final result = callback(status);",
     },
     Patch {
         file: "uniffi_runtime.dart",
         from: "final status = calloc<RustCallStatus>(); try { final rawResult = ffiCall(status);",
-        to: "ensureInitialized();\n  final status = calloc<RustCallStatus>();\n  try {\n    final rawResult = ffiCall(status);",
+        to: "ensureInitialized();\n  uniffiEnterIsolate();\n  final status = calloc<RustCallStatus>();\n  try {\n    final rawResult = ffiCall(status);",
     },
 ];
 
@@ -189,12 +184,93 @@ const THREAD_PATCHES: &[Patch] = &[Patch {
     to: "required String? lockPath,\n}) {\n  // Dart callbacks must run on the isolate's own thread (see duress-dart-gen).\n  const threads = false;",
 }];
 
+/// Dart callbacks and native handles belong to one isolate. UniFFI's callback table is shared by the whole process, so
+/// a second isolate with its own `VaultStorage` would replace the first one's callbacks, and the next call into the
+/// first storage would abort the process. Here every isolate gets a number, its storage handles carry it, its table
+/// goes to the router in `duress-ffi` (`dart_isolates.rs`) instead of UniFFI, and every call into Rust says first
+/// which isolate it comes from.
+///
+/// `Finalizable` makes the runtime refuse to send a `Vault`, `Session` or `Admin` to another isolate: the copy would
+/// share the native object, which the first isolate frees as soon as it collects its own.
+const ISOLATE_PATCHES: &[Patch] = &[
+    Patch {
+        file: "duress_ffi.dart",
+        from: "bool _uniffiInitialized = false;",
+        to: "@Native<Uint32 Function()>(assetId: _uniffiAssetId)\nexternal int duress_ffi_dart_new_isolate();\n\n@Native<Void Function(Uint32, Pointer<UniffiVTableCallbackInterfaceVaultStorage>)>(\n  assetId: _uniffiAssetId,\n)\nexternal void duress_ffi_dart_enter(\n  int isolate,\n  Pointer<UniffiVTableCallbackInterfaceVaultStorage> callbacks,\n);\n\nfinal int _uniffiIsolate = duress_ffi_dart_new_isolate();\nPointer<UniffiVTableCallbackInterfaceVaultStorage> _uniffiCallbacks = nullptr;\n\n/// Tells the native library which isolate the next call comes from. Runs on its own before every call into Rust.\nvoid uniffiEnterIsolate() {\n  duress_ffi_dart_enter(_uniffiIsolate, _uniffiCallbacks);\n}\n\nbool _uniffiInitialized = false;",
+    },
+    Patch {
+        file: "duress_ffi.dart",
+        from: "rustCall((status) { uniffi_duress_ffi_fn_init_callback_vtable_vaultstorage(vaultStorageVTable); checkCallStatus(NullRustCallStatusErrorHandler(), status); });",
+        to: "_uniffiCallbacks = vaultStorageVTable;\n  uniffiEnterIsolate();",
+    },
+    Patch {
+        file: "duress_ffi.dart",
+        from: "static final _handleMap = UniffiHandleMap<VaultStorage>();",
+        to: "static final _handleMap = UniffiHandleMap<VaultStorage>(\n    _uniffiIsolate << 32,\n  );",
+    },
+    Patch {
+        file: "uniffi_runtime.dart",
+        from: "final Map<int, T> _map = {}; int _counter = 1;",
+        to: "final Map<int, T> _map = {};\n  int _counter;\n  UniffiHandleMap([int base = 0]) : _counter = base + 1;",
+    },
+    // `dispose()` calls Rust without `rustCall`.
+    Patch {
+        file: "duress_ffi.dart",
+        from: "final status = calloc<RustCallStatus>(); _uniffiDisposed = true;",
+        to: "uniffiEnterIsolate();\n    final status = calloc<RustCallStatus>();\n    _uniffiDisposed = true;",
+    },
+    Patch {
+        file: "duress_ffi.dart",
+        from: "class Admin implements AdminInterface {",
+        to: "class Admin implements AdminInterface, Finalizable {",
+    },
+    Patch {
+        file: "duress_ffi.dart",
+        from: "class Session implements SessionInterface {",
+        to: "class Session implements SessionInterface, Finalizable {",
+    },
+    Patch {
+        file: "duress_ffi.dart",
+        from: "class Vault implements VaultInterface {",
+        to: "class Vault implements VaultInterface, Finalizable {",
+    },
+];
+
 /// Zeroes the scratch buffers the generated Dart code fills with arguments before handing them to Rust. On the
 /// Rust side the zeroing allocator wipes the copies (`duress-ffi`'s `wipe_alloc`), but these belong to the Dart
 /// side: the native block from `calloc` would otherwise go back to the C heap intact, out of the app's reach. Fails
 /// if uniffi-dart no longer generates the expected code, so a generator update cannot drop the wiping silently.
 fn wipe_scratch(out: &Utf8Path) -> anyhow::Result<()> {
-    apply(out, PATCHES, "the wiping patch")
+    apply(out, PATCHES, "the wiping patch")?;
+    let path = out.join("duress_ffi.dart");
+    let wiped = wipe_lowering(&std::fs::read_to_string(&path)?).map_err(|e| anyhow::anyhow!("{path}: {e}"))?;
+    Ok(std::fs::write(&path, wiped)?)
+}
+
+/// Zeroes the Dart buffer that each record, sequence or byte-array argument is serialized into before
+/// `toRustBuffer` copies it. The `try` starts right after the buffer is made, not after it is filled: a field that
+/// cannot be converted (a negative number for an unsigned one) throws while the fields before it, the device secret
+/// among them, are already in the buffer.
+fn wipe_lowering(src: &str) -> anyhow::Result<String> {
+    let made = find_ignoring_whitespace(src, "final buf = Uint8List(");
+    let returned = find_ignoring_whitespace(src, "return toRustBuffer(buf);");
+    anyhow::ensure!(!returned.is_empty(), "generated code changed: no argument buffer is copied to Rust");
+    let mut out = String::with_capacity(src.len() + returned.len() * 80);
+    let mut at = 0;
+    for (from, to) in returned {
+        let start = made.iter().map(|m| m.1).rfind(|&end| end <= from && end > at);
+        let filled = start.and_then(|s| src[s..from].find(';').map(|k| s + k + 1));
+        let Some(filled) = filled.filter(|&f| !src[f..from].contains("static ")) else {
+            anyhow::bail!("generated code changed: cannot find where the buffer copied at byte {from} is made");
+        };
+        out.push_str(&src[at..filled]);
+        out.push_str("\n    try {");
+        out.push_str(&src[filled..to]);
+        out.push_str("\n    } finally {\n      buf.fillRange(0, buf.length, 0);\n    }");
+        at = to;
+    }
+    out.push_str(&src[at..]);
+    Ok(out)
 }
 
 /// Applies `patches` in order. Each must match at least once, so a uniffi-dart update cannot drop one silently.
@@ -218,9 +294,14 @@ fn apply(out: &Utf8Path, patches: &[Patch], what: &str) -> anyhow::Result<()> {
 }
 
 /// Non-overlapping byte ranges of `text` that equal `pattern` once all whitespace is ignored, each starting at a
-/// token boundary.
+/// token boundary. A comma right before `)` is ignored too, in both: `dart format` adds and removes it.
 fn find_ignoring_whitespace(text: &str, pattern: &str) -> Vec<(usize, usize)> {
-    let pat: Vec<u8> = pattern.bytes().filter(|c| !c.is_ascii_whitespace()).collect();
+    fn ignored(s: &[u8], i: usize) -> bool {
+        let next = || s[i + 1..].iter().find(|c| !c.is_ascii_whitespace());
+        s[i].is_ascii_whitespace() || (s[i] == b',' && next() == Some(&b')'))
+    }
+    let p = pattern.as_bytes();
+    let pat: Vec<u8> = (0..p.len()).filter(|&i| !ignored(p, i)).map(|i| p[i]).collect();
     let t = text.as_bytes();
     let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
     let mut out = Vec::new();
@@ -229,7 +310,7 @@ fn find_ignoring_whitespace(text: &str, pattern: &str) -> Vec<(usize, usize)> {
         if t[i] == pat[0] && (i == 0 || !word(t[i - 1]) || !word(pat[0])) {
             let (mut j, mut k) = (i, 0);
             while k < pat.len() && j < t.len() {
-                if t[j].is_ascii_whitespace() {
+                if ignored(t, j) {
                     j += 1;
                 } else if t[j] == pat[k] {
                     j += 1;
@@ -251,7 +332,24 @@ fn find_ignoring_whitespace(text: &str, pattern: &str) -> Vec<(usize, usize)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{find_ignoring_whitespace as find, fix_interpolation};
+    use super::{find_ignoring_whitespace as find, fix_interpolation, wipe_lowering};
+
+    #[test]
+    fn argument_buffers_are_wiped_even_if_filling_them_throws() {
+        let one = "static B lower(P v) { final buf = Uint8List(size(v)); write(v, buf); return toRustBuffer(buf); }";
+        let wiped = wipe_lowering(&format!("{one} {one}")).unwrap();
+        let order = ["Uint8List(size(v));", "try {", "write(v, buf);", "toRustBuffer(buf);", "finally", "fillRange"];
+        let (first, second) = wiped.split_at(wiped.rfind("static").unwrap());
+        for body in [first, second] {
+            let at: Vec<_> = order.iter().map(|t| body.find(t).unwrap()).collect();
+            assert!(at.is_sorted(), "{body}");
+        }
+        // Nothing to patch, or a buffer that comes from elsewhere: the generator stops.
+        assert!(wipe_lowering("static B lower(P v) { return other(v); }").is_err());
+        assert!(wipe_lowering("static B lower(B buf) { return toRustBuffer(buf); }").is_err());
+        let elsewhere = "final buf = Uint8List(1); } static B lower(B buf) { return toRustBuffer(buf); }";
+        assert!(wipe_lowering(elsewhere).is_err());
+    }
 
     #[test]
     fn restores_interpolation_holes() {
@@ -291,6 +389,9 @@ mod tests {
             find("a return toRustBuffer(buf); b return toRustBuffer(buf);", "return toRustBuffer(buf);").len(),
             2
         );
+        assert_eq!(find("init( table, ); check();", "init(table);").len(), 1);
+        assert_eq!(find("init(table);", "init(\n  table,\n);").len(), 1);
+        assert!(find("init(table, other);", "init(table);").is_empty());
         assert!(find("xreturn toRustBuffer(buf);", "return toRustBuffer(buf);").is_empty());
         assert!(find("calloc.free(other);", "calloc.free(frameData);").is_empty());
     }

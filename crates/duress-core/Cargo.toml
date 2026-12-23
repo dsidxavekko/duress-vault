@@ -23,6 +23,7 @@ chacha20poly1305 = "0.10"
 hkdf = "0.12"
 hmac = "0.12"
 sha2 = "0.10"
+subtle = "2.6"
 rand_core = { version = "0.6", features = ["getrandom"] }
 zeroize = { version = "1", features = ["derive"] }
 thiserror = "2"
@@ -45,3 +46,8 @@ serde_json = "1"
 [[example]]
 name = "gen_vectors"
 required-features = ["insecure-test-rng"]
+
+# `Error::UnsupportedVersion` is a deliberate break after 0.1.0-alpha.10 (see CHANGELOG). Remove this when
+# scripts/check-api.sh compares with a release that has it.
+[package.metadata.cargo-semver-checks.lints]
+enum_variant_added = "allow"

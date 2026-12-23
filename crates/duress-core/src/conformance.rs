@@ -52,8 +52,9 @@ const CONCURRENT_WRITES: usize = 200;
 /// Runs every check on `storage`, which must be empty, and returns one [`Check`] per check, in order.
 ///
 /// `reopen` is a second instance on the same location (as the app would create after a restart, or in another
-/// part of the app): it shows that data reaches the location and is not only kept in the instance. Without it that
-/// check is skipped.
+/// part of the app): it shows that data reaches the location and is not only kept in the instance. The checks with
+/// threads read and take the second lock through it, because a lock or monitor that belongs to one instance does not
+/// protect the location. Without it the first check is skipped and the others see one instance only.
 ///
 /// With `threads`, one check calls `load` on one thread while another thread calls `store`, to see that a reader
 /// never gets a half-written file. Pass `false` when `load` and `store` must not be called from other threads (a
@@ -76,11 +77,11 @@ pub fn check_storage(storage: Arc<dyn Storage>, reopen: Option<Arc<dyn Storage>>
         None => skipped("same_location", "no second instance was given"),
     });
     checks.push(if threads {
-        whole_files_while_writing(&storage)
+        whole_files_while_writing(&storage, reopen.as_ref().unwrap_or(&storage))
     } else {
         skipped("whole_files_while_writing", "threads were not allowed")
     });
-    checks.push(lock_excludes(&storage));
+    checks.push(lock_excludes(&storage, reopen.as_ref()));
     checks
 }
 
@@ -176,7 +177,8 @@ fn same_location(a: &dyn Storage, b: &dyn Storage) -> Check {
     check("same_location", result)
 }
 
-fn whole_files_while_writing(s: &Arc<dyn Storage>) -> Check {
+/// Writes through `s` and reads through `reader`, the second instance if there is one.
+fn whole_files_while_writing(s: &Arc<dyn Storage>, reader: &Arc<dyn Storage>) -> Check {
     let files = Arc::new([random_file(), random_file()]);
     if let Err(e) = s.store(&files[0]) {
         return check("whole_files_while_writing", Err(io("store", e)));
@@ -195,7 +197,7 @@ fn whole_files_while_writing(s: &Arc<dyn Storage>) -> Check {
     loop {
         let finished = done_rx.try_recv().is_ok();
         reads += 1;
-        match s.load() {
+        match reader.load() {
             Ok(Some(b)) if b == files[0] || b == files[1] => {}
             Ok(Some(b)) => {
                 problem = Some(format!(
@@ -231,14 +233,35 @@ fn whole_files_while_writing(s: &Arc<dyn Storage>) -> Check {
     c
 }
 
-fn lock_excludes(s: &Arc<dyn Storage>) -> Check {
+/// The lock must exclude a second holder in the same instance and in a second one. No lock at all is a warning (one
+/// `Vault` needs none), but a lock that only its own instance sees looks like protection and is not.
+fn lock_excludes(s: &Arc<dyn Storage>, reopen: Option<&Arc<dyn Storage>>) -> Check {
+    let same = second_lock_waits(s, s);
+    match reopen {
+        Some(other) if same.outcome == Outcome::Passed => {
+            let mut across = second_lock_waits(s, other);
+            if across.outcome == Outcome::Warning {
+                across.outcome = Outcome::Failed;
+                across.detail =
+                    "the lock excludes only within one instance: a second instance on the same location got \
+                                 it while the first held it. Share one InProcessLock between the instances, or use \
+                                 LockFile"
+                        .into();
+            }
+            across
+        }
+        _ => same,
+    }
+}
+
+fn second_lock_waits(s: &Arc<dyn Storage>, other: &Arc<dyn Storage>) -> Check {
     const NAME: &str = "lock_excludes";
     let first = match s.lock() {
         Ok(l) => l,
         Err(e) => return check(NAME, Err(io("lock", e))),
     };
     let (tx, rx) = mpsc::channel();
-    let other = s.clone();
+    let other = other.clone();
     // Detached: if the lock is never released, the thread stays blocked rather than this check hanging.
     std::thread::spawn(move || {
         let second = other.lock();
