@@ -9,7 +9,8 @@ let package = Package(
     products: [.library(name: "Duress", targets: ["Duress"])],
     targets: [
         .binaryTarget(name: "DuressFFI", path: "DuressFFI.xcframework"),
-        .target(name: "Duress", dependencies: ["DuressFFI"]),
+        // The privacy manifest: the library reads metadata of the vault file (fstat), and Apple asks for the reason.
+        .target(name: "Duress", dependencies: ["DuressFFI"], resources: [.process("PrivacyInfo.xcprivacy")]),
         .testTarget(name: "DuressTests", dependencies: ["Duress"]),
     ]
 )

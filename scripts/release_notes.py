@@ -40,7 +40,16 @@ def render(changelog: str, tag: str, repository: str, preview: str | None = None
 | `SHA256SUMS` | SHA-256 of the files above. |
 | `duress-vault-{version}.intoto.jsonl` | Signed build provenance (Sigstore bundle) for the three packages. |
 
-Verify: `shasum -a 256 -c SHA256SUMS` and `gh attestation verify <file> --repo {repository}` (offline: add `--bundle duress-vault-{version}.intoto.jsonl`).
+Verify the files. The last two commands also check that a file belongs to {tag} and not to another release:
+
+```bash
+shasum -a 256 -c SHA256SUMS
+gh release verify-asset {tag} <file> --repo {repository}
+gh attestation verify <file> --repo {repository} --source-ref refs/tags/v{version} \\
+  --signer-workflow {repository}/.github/workflows/release.yml
+```
+
+Offline: add `--bundle duress-vault-{version}.intoto.jsonl` to `gh attestation verify`.
 
 How to integrate: [docs/INTEGRATION.md]({base}/docs/INTEGRATION.md).
 File format: [docs/SPEC.md]({base}/docs/SPEC.md) (v0.1 draft).

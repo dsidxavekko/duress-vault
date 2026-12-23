@@ -27,11 +27,11 @@ tools/duress doctor --platform android --platform dart
 tools/duress doctor --platform ios
 ```
 
-The first command checks Python 3.10+, Rust and Cargo 1.89+, and Git. Platform options add checks.
+The first command checks Python 3.10+, Rust and Cargo 1.89+ (1.98+ for Android), and Git. Platform options add checks.
 
 | Option | Additional checks | If a check fails |
 | --- | --- | --- |
-| `android` | JDK 21+, Android SDK 36, NDK, cargo-ndk and three Rust targets | Check `JAVA_HOME`, `ANDROID_HOME` and any `ANDROID_NDK_HOME` override. Verify that the selected SDK contains `platforms/android-36/android.jar`. |
+| `android` | JDK 21+, Android SDK 36, NDK, cargo-ndk 4.1+, Rust 1.98+ and three Rust targets | Check `JAVA_HOME`, `ANDROID_HOME` and any `ANDROID_NDK_HOME` override. Verify that the selected SDK contains `platforms/android-36/android.jar`. |
 | `ios` | Xcode, device and simulator SDKs, three Apple Rust targets | Use a Mac with full Xcode. Check the selected developer directory and available simulator runtimes. |
 | `dart` | Dart 3.10+ | Run `dart --version` in the same shell as the build. |
 | `all` | All three groups | Choose narrower options on hosts that build only one platform. |
@@ -109,7 +109,7 @@ python3 -I tools/duress-check/duress_check.py --strict --all \
 
 A static-only pass leaves device behavior untested. With `--all`, the scenario must compare persistent
 state and the timing report must cover all four outcomes. Multiple reports are evaluated separately.
-A failed run still fails the combined check even if another device passes.
+A failed run still fails the combined check even if another device passes. Each device needs both the scenario and the timing report, and all lines must come from one run.
 See [warnings and missing runs](../tools/duress-check/README.md#interpret-warnings-and-missing-runs)
 for the difference between a strict failure and a missing measurement.
 

@@ -69,10 +69,13 @@ Future<String> vaultPath() async {
 Future<void> resetDemo() async {
   final path = await vaultPath();
   final files = SetupFiles(path)..discardDraft();
-  // The vault and a temporary file left by an interrupted write.
-  for (final name in [path, '$path.tmp']) {
-    final f = File(name);
-    if (f.existsSync()) f.deleteSync();
+  // Waits for a running operation and also removes a temporary file left by an interrupted write. Needs no secret.
+  // duress-check: ignore[device-secret]
+  final vault = Vault.withFile(path: path, config: VaultConfig());
+  try {
+    vault.delete();
+  } finally {
+    vault.dispose();
   }
   if (files.state != SetupState.empty) {
     throw const FileSystemException('vault files are still there');
@@ -180,7 +183,13 @@ Future<void> _setup(String path, Map<String, String> v) => _withSecret(
 class UnlockOutcome {
   final WalletView? wallet; // null: wrong PIN
   final bool unreadable; // the file cannot be opened on this device (other device secret, or damaged)
-  const UnlockOutcome(this.wallet, {this.unreadable = false});
+  final bool
+  newer; // a newer version of the app wrote the file; nothing is damaged
+  const UnlockOutcome(
+    this.wallet, {
+    this.unreadable = false,
+    this.newer = false,
+  });
 }
 
 /// Opens whichever profile the PIN belongs to. Never says which kind of profile was opened.
@@ -214,6 +223,8 @@ Future<UnlockOutcome> _unlock(String path, String pin) => _withSecret(
       return const UnlockOutcome(null);
     } on CorruptDuressException {
       return const UnlockOutcome(null, unreadable: true);
+    } on UnsupportedVersionDuressException {
+      return const UnlockOutcome(null, newer: true);
     } finally {
       vault?.dispose();
       _wipe([secret, pinBytes]);
@@ -470,6 +481,9 @@ class _RootState extends State<Root> {
           setState(() {
             _open = r.wallet;
             _unreadable = r.unreadable;
+            if (r.newer) {
+              _loadError = 'A newer version of this app wrote this vault. Update the app. Nothing has been deleted.';
+            }
           });
         }
         return r.wallet != null;

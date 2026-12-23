@@ -6,6 +6,14 @@ android {
     namespace = "io.duress.consumer"
     compileSdk = 36
     defaultConfig { minSdk = 24 }
+    // Shrunk without Android's default rules (see rules.pro): the ones inside the AAR must be enough on their own.
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            proguardFiles("rules.pro")
+        }
+    }
+    lint { checkReleaseBuilds = false }
 }
 
 dependencies {
