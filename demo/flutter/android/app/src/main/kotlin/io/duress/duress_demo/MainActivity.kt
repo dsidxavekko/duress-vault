@@ -1,15 +1,16 @@
 package io.duress.duress_demo
 
-import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.os.Build
 import android.os.Bundle
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.File
 import java.security.KeyStore
 import java.security.ProviderException
 import javax.crypto.KeyGenerator
@@ -33,8 +34,21 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "duress/device").setMethodCallHandler { call, result ->
             when (call.method) {
+                // Two error codes: "missing" means that the key is gone, every other error may pass and must not cost the
+                // user the vault. The argument is the vault file's path; without it no key may be generated.
                 "deviceSecret" -> try {
-                    result.success(DeviceSecret.get(applicationContext))
+                    val path = requireNotNull(call.arguments as? String) { "vault path expected" }
+                    result.success(DeviceSecret.get(File(path)))
+                } catch (e: DeviceKeyMissing) {
+                    result.error("device_secret_missing", e.message, null)
+                } catch (e: KeyPermanentlyInvalidatedException) {
+                    result.error("device_secret_missing", e.message, null)
+                } catch (e: Exception) {
+                    result.error("device_secret", e.message, null)
+                }
+                "deleteDeviceSecret" -> try {
+                    DeviceSecret.delete()
+                    result.success(null)
                 } catch (e: Exception) {
                     result.error("device_secret", e.message, null)
                 }
@@ -43,6 +57,8 @@ class MainActivity : FlutterActivity() {
         }
     }
 }
+
+class DeviceKeyMissing : Exception("a vault exists, but its device key was not found")
 
 /**
  * 32-byte device secret for the vault (docs/INTEGRATION.md §1): HMAC-SHA256 over a fixed label with a
@@ -53,17 +69,30 @@ object DeviceSecret {
     private val LABEL = "duress/v1/device-secret".toByteArray()
 
     /**
-     * Synchronized: generating a key under an alias that already exists replaces it, so two first calls at once
-     * (background threads, several Flutter isolates) could each generate, and a vault created in between would be
-     * sealed to a key that no longer exists. The HMAC is taken from whatever key is in the Keystore afterwards.
+     * Generates a key only while [vaultFile] does not exist: generating under an alias that already exists replaces the
+     * key, and every PIN of an existing vault would then return Corrupt. Only [DeviceKeyMissing] and
+     * [KeyPermanentlyInvalidatedException] mean that the key is gone. Any other exception may pass: keep the file, and
+     * let the user try again or restart the phone.
+     *
+     * Synchronized: two first calls at once (background threads, several Flutter isolates) could each generate, and a
+     * vault created in between would be sealed to a key that no longer exists. The HMAC is taken from whatever key is
+     * in the Keystore afterwards.
      */
     @Synchronized
-    fun get(@Suppress("UNUSED_PARAMETER") context: Context): ByteArray {
+    fun get(vaultFile: File): ByteArray {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        if (!ks.containsAlias(ALIAS)) generate()
+        // Not containsAlias(): it also returns false when the Keystore call itself failed.
+        if (ks.getKey(ALIAS, null) == null) {
+            if (vaultFile.exists()) throw DeviceKeyMissing()
+            generate()
+        }
         val mac = Mac.getInstance("HmacSHA256").apply { init(ks.getKey(ALIAS, null)) }
         return mac.doFinal(LABEL)
     }
+
+    /** Only after the last vault file is gone: no copy of it can be opened afterwards. */
+    @Synchronized
+    fun delete() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(ALIAS)
 
     private fun generate() {
         // No setUserAuthenticationRequired: such a key dies with the screen lock and every profile with it.

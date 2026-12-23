@@ -11,6 +11,13 @@ const pins = {
   'wrong': '999999',
 };
 
+const wallets = {
+  'real': 'Savings',
+  'duress': 'Everyday',
+  'panic': 'Everyday',
+  'wrong': null,
+};
+
 /// A fake monotonic clock in microseconds, advanced explicitly by the fake app.
 class FakeClock {
   int micros = 0;
@@ -26,11 +33,17 @@ class FakeApp {
     int jitterSeed = 42,
     this.resetMs = 0,
     this.prepareMs = 0,
+    this.resetRestores = true,
   }) : _jitter = Random(jitterSeed);
 
   final clock = FakeClock();
   final Map<String, double> extra;
   final double resetMs, prepareMs;
+
+  /// Bug when false: `reset` leaves the vault as the last panic left it.
+  final bool resetRestores;
+  bool realExists = true;
+  String? open;
   final Random _jitter;
   final calls = <String>[];
   final unlockedLabels = <String>[];
@@ -40,6 +53,8 @@ class FakeApp {
 
   Future<void> reset() async {
     calls.add('reset');
+    if (resetRestores) realExists = true;
+    open = null;
     clock.advanceMs(resetMs);
   }
 
@@ -52,11 +67,18 @@ class FakeApp {
     calls.add('unlock:$pin');
     final label = labelOf[pin]!;
     unlockedLabels.add(label);
+    if (label == 'panic') realExists = false;
+    final rejected = label == 'real' && !realExists;
+    open = rejected ? null : wallets[label];
     // Uniform jitter in [-5, +5) ms.
     clock.advanceMs(
-      base + (extra[label] ?? 0) + (_jitter.nextDouble() * 10 - 5),
+      base +
+          (rejected ? 0 : extra[label] ?? 0) +
+          (_jitter.nextDouble() * 10 - 5),
     );
   }
+
+  Future<String?> shown() async => open;
 
   Future<TimingReport> measure({
     int samples = 30,
@@ -66,6 +88,8 @@ class FakeApp {
     pins: pins,
     reset: reset,
     unlock: unlock,
+    shown: shown,
+    expected: wallets,
     prepare: withPrepare ? prepare : null,
     samples: samples,
     seed: seed,
@@ -425,6 +449,8 @@ void main() {
         pins: pins,
         reset: app.reset,
         unlock: app.unlock,
+        shown: app.shown,
+        expected: wallets,
         samples: 4,
         clockMicros: app.clock.call,
         onSample: (label, index, total, ms) => (seen[label] ??= []).add(ms),
@@ -441,6 +467,8 @@ void main() {
         pins: pins,
         reset: app.reset,
         unlock: app.unlock,
+        shown: app.shown,
+        expected: wallets,
         samples: 6,
         clockMicros: app.clock.call,
         onSample: (label, index, total, ms) {
@@ -460,6 +488,8 @@ void main() {
         pins: {'a': '1', 'b': '2'},
         reset: () async {},
         unlock: (pin) => Future.delayed(const Duration(milliseconds: 2)),
+        shown: () async => null,
+        expected: {'a': null, 'b': null},
         samples: 2,
       );
       for (final xs in report.millis.values) {
@@ -469,15 +499,56 @@ void main() {
       }
     });
 
+    test('a reset that does not restore the vault is an error', () async {
+      // The real wallet takes 400 ms longer; after the first panic every "real" sample would time a rejected PIN.
+      final app = FakeApp(extra: {'real': 400}, resetRestores: false);
+      await expectLater(
+        app.measure(),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            allOf(
+              contains('(real) showed a rejection, expected "Savings"'),
+              isNot(contains(pins['real']!)),
+            ),
+          ),
+        ),
+      );
+    });
+
+    test('says when typing is part of the measured time', () async {
+      final without = await FakeApp().measure(samples: 2);
+      expect(without.notes, [startsWith('no prepare: ')]);
+      expect(without.format(), contains('NOTE  no prepare: '));
+      expect(without.toJson()['notes'], without.notes);
+      final report = await FakeApp().measure(samples: 2, withPrepare: true);
+      expect(report.notes, isEmpty);
+      expect(report.toJson(), isNot(contains('notes')));
+    });
+
     group('argument errors', () {
-      Future<TimingReport> run(Map<String, String> pins, {int samples = 2}) =>
-          measureUnlockTiming(
-            pins: pins,
-            reset: () async {},
-            unlock: (_) async {},
-            samples: samples,
-            clockMicros: () => 0,
-          );
+      Future<TimingReport> run(
+        Map<String, String> pins, {
+        int samples = 2,
+        Map<String, String?>? expected,
+      }) => measureUnlockTiming(
+        pins: pins,
+        reset: () async {},
+        unlock: (_) async {},
+        shown: () async => null,
+        expected: expected ?? {for (final label in pins.keys) label: null},
+        samples: samples,
+        clockMicros: () => 0,
+      );
+
+      test('expected needs the labels of pins', () {
+        expect(run(pins, expected: {'real': 'Savings'}), throwsArgumentError);
+        expect(
+          run({'a': '1', 'b': '2'}, expected: {'a': null, 'c': null}),
+          throwsArgumentError,
+        );
+      });
 
       test(
         'one outcome',

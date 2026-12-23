@@ -73,19 +73,61 @@ but the user must restore from the seed backup). So:
 - Never delete the alias on an error. A `KeyPermanentlyInvalidatedException` or `UnrecoverableKeyException` means
   the vault is lost on this device: show the restore flow, do not create a new key over the old file.
 
-**iOS.** A P-256 key in the Secure Enclave; the secret is ECDH with a fixed application public key, then HKDF:
+**iOS.** A P-256 key in the Secure Enclave; the secret is ECDH with a fixed point, then HKDF:
 
 ```swift
-// enclaveKey is created once and persisted via its dataRepresentation (in the Keychain);
-// appPublicKey is an application constant.
-let shared = try enclaveKey.sharedSecretFromKeyAgreement(with: appPublicKey)
+// enclaveKey is created once and persisted via its dataRepresentation (in the Keychain).
+// appPoint is the constant below. Nobody may know its private half.
+let peer = try P256.KeyAgreement.PublicKey(x963Representation: appPoint)
+let shared = try enclaveKey.sharedSecretFromKeyAgreement(with: peer)
 let deviceSecret = shared.hkdfDerivedSymmetricKey(
     using: SHA256.self, salt: Data(), sharedInfo: Data("duress/v1/device-secret".utf8), outputByteCount: 32
 ).withUnsafeBytes { Data($0) }
 ```
 
+**The private half of `appPoint` must not exist.** ECDH gives the same result from either side, and the public half of
+`enclaveKey` lies in clear inside its `dataRepresentation`. Whoever knows the private half of the fixed point can
+compute the device secret from a copy of the Keychain item, without the enclave, and guess the PIN on another computer.
+So do not generate a key pair for it, not even one whose private half you intend to throw away. Use this point, whose
+x coordinate is a hash (uncompressed, 65 bytes in hex):
+
+```text
+04
+f6cd380406dca562f273d1048e6f1d2802ba6ba58c22b2442a388fd4dda55d12
+daca801b4cb5f0c94ac1e1fc7c6f813d391bc567d0763be24a5278cbc375117c
+```
+
+To reproduce it: for `i` = 0, 1, 2, … compute `x = SHA-256("duress/v1/device-secret/app-point" || i)`, where the label
+is ASCII without a terminator, `i` is one raw byte and `x` is read as a big-endian number. Take the first `x` below the
+field prime `p` for which `x³ − 3x + b` is a square modulo `p` (`b` and `p` are the P-256 constants), and of the two
+roots the even `y`. `i` = 0 gives no point; `i` = 1 gives the one above. The first line of this check prints its `x`,
+and OpenSSL then restores the even `y` and validates the point:
+
+```bash
+x=$(printf 'duress/v1/device-secret/app-point\001' | openssl dgst -sha256 -r | cut -d' ' -f1); echo "$x"
+printf '3039301306072a8648ce3d020106082a8648ce3d03010703220002%s' "$x" | xxd -r -p |
+  openssl pkey -pubin -inform DER -pubcheck -noout -text -ec_conv_form uncompressed
+```
+
+> [!WARNING]
+> **If you copied this recipe from 0.1.0-alpha.10 or earlier**, check your fixed key. The demo used one whose private
+> half is a published constant (`0x2a` repeated 32 times), and this guide did not say that the private half must be
+> unknown. With such a key the vault file and the Keychain item together are enough to guess the PIN off the phone.
+> The new point changes the device secret, and the library cannot re-key a vault, so:
+>
+> - Store the new enclave key under a new Keychain account (the demo uses `se2` instead of `se`). Do not reuse the old
+>   key, and do not overwrite or delete the old item during the update.
+> - The old vault file then returns `Corrupt` for every PIN. Do not show that as a wrong PIN, and do not create a new
+>   vault over the file. If the file is there and only the old account exists, say before asking for a PIN that the
+>   wallet has to be restored after this update. The message is the same for every user of the old version, so it says
+>   nothing about decoys.
+> - The user creates a new vault from the seed backup and sets up any decoys and panic PINs again. Delete the old file
+>   and the old Keychain item only after the user has confirmed having the backup and the new vault works.
+> - A copy of the old file and item taken earlier can still be attacked. If that may have happened, the funds belong
+>   in a wallet with a new seed.
+
 A simpler and weaker option is 32 random bytes in the Keychain with `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`
-(not included in backups and not moved to another device).
+(not included in backups and not moved to another device). Whoever extracts that item from the phone has the secret.
 
 Create either item once, under a lock (`NSLock`), and never overwrite it: if `SecItemAdd` returns
 `errSecDuplicateItem`, another caller stored one first, so load and use that one and drop the new key or bytes.

@@ -103,7 +103,8 @@ A 32-byte secret from hardware-backed storage, the same for every profile. Witho
 brute-forced offline. Use the recipes in [INTEGRATION.md §1](INTEGRATION.md#1-device-secret-r13): an HMAC key in the
 Android Keystore (StrongBox when available), or a Secure Enclave key on iOS. Both are wired into the demo
 (`demo/flutter/android/.../MainActivity.kt`, `demo/flutter/ios/Runner/AppDelegate.swift`), which Flutter apps can
-copy as is (method channel `duress/device`, method `deviceSecret`).
+copy as is (method channel `duress/device`, method `deviceSecret`). An iOS app that copied the recipe from
+0.1.0-alpha.10 or earlier has to replace it; the steps are in the same section.
 
 If the key is lost (app reinstalled, device reset), the vault cannot be opened any more and the user restores from
 the seed backup — exactly as after a panic.
