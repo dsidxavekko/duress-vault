@@ -14,12 +14,13 @@
 //! returned phrase are `Zeroizing`, and the intermediate `bip39::Mnemonic` wipes its word indices when dropped (the
 //! crate's `zeroize` feature). What this cannot reach, all of it short-lived: the intermediate keys and HMAC-SHA512
 //! states inside `bitcoin`'s `new_master`/`derive_priv`, the HMAC-SHA512 state of `hmac_sha512` (the `hmac`
-//! crate does not wipe it; the tag is wiped), the buffers `Mnemonic::to_string` grows while it builds the phrase,
-//! and by-value stack temporaries the compiler makes when values move. Heap copies are covered by `duress-ffi`'s
-//! `wipe_alloc` in FFI builds only: a Rust app that calls this module directly gets no such cover. Stack residue is
+//! crate does not wipe it; the tag is wiped), and by-value stack temporaries the compiler makes when values move. The
+//! phrase is written into a buffer of its full size, so no part of it stays behind in a smaller one. Stack residue is
 //! the usual caveat (see `docs/INTEGRATION.md` §2). The 64-byte seed passed to [`derive_bip39_from_seed`] is
 //! borrowed, so wiping it is the caller's job. Through the bindings, `bip85MnemonicBytesFromSeed` returns the phrase as
 //! bytes the app can wipe; `bip85MnemonicFromSeed` returns a plain string, which no bound language can wipe.
+
+use std::fmt::Write;
 
 use bitcoin::bip32::{ChildNumber, Xpriv};
 use bitcoin::secp256k1::Secp256k1;
@@ -32,6 +33,8 @@ const BIP85_PURPOSE: u32 = 83696968;
 const BIP39_APP: u32 = 39;
 const ENGLISH: u32 = 0;
 const ENTROPY_KEY: &[u8] = b"bip-entropy-from-k";
+/// 24 English words of at most 8 letters, each with a space.
+const MAX_PHRASE_LEN: usize = 24 * 9;
 
 /// Raw BIP-85 entropy (64 bytes) at `m/83696968'/{path}'` (all indices hardened).
 pub fn derive_entropy(master: &Xpriv, path: &[u32]) -> Result<Zeroizing<[u8; 64]>> {
@@ -56,7 +59,10 @@ pub fn derive_bip39(master: &Xpriv, words: u32, index: u32) -> Result<Zeroizing<
     };
     let entropy = derive_entropy(master, &[BIP39_APP, ENGLISH, words, index])?;
     let m = bip39::Mnemonic::from_entropy(&entropy[..len]).map_err(|_| Error::InvalidArgument("bad entropy"))?;
-    Ok(Zeroizing::new(m.to_string()))
+    // `to_string` would grow its buffer and free each smaller one with most of the phrase in it.
+    let mut phrase = Zeroizing::new(String::with_capacity(MAX_PHRASE_LEN));
+    write!(phrase, "{m}").expect("writing to a string cannot fail");
+    Ok(phrase)
 }
 
 /// Same as [`derive_bip39`], starting from a BIP-39 seed (the 64 bytes from mnemonic + passphrase).

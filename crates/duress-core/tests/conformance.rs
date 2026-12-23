@@ -220,3 +220,50 @@ fn file_storage_with_a_lock_file_excludes_across_instances() {
         check_storage(Arc::new(Two(FileStorage::new(&path))), Some(Arc::new(Two(FileStorage::new(&path)))), true);
     assert_clean(&checks);
 }
+
+/// Two instances on one location whose `store` writes in place behind a monitor that belongs to the instance (a
+/// `@Synchronized` method, a Swift actor): only a read through the other instance can see the half-written file.
+#[test]
+fn an_in_place_storage_behind_a_per_instance_monitor_fails_whole_files_while_writing() {
+    struct Monitored {
+        data: Arc<Bytes>,
+        monitor: Mutex<()>,
+        lock: InProcessLock,
+    }
+    impl Storage for Monitored {
+        fn load(&self) -> io::Result<Option<Vec<u8>>> {
+            let _m = self.monitor.lock().unwrap();
+            plain_load(&self.data)
+        }
+        fn store(&self, b: &[u8]) -> io::Result<()> {
+            let _m = self.monitor.lock().unwrap();
+            let half = b.len() / 2;
+            self.data.lock().unwrap().get_or_insert_with(|| vec![0; b.len()])[..half].copy_from_slice(&b[..half]);
+            std::thread::sleep(Duration::from_micros(200));
+            self.data.lock().unwrap().as_mut().unwrap()[half..].copy_from_slice(&b[half..]);
+            Ok(())
+        }
+        fn lock(&self) -> io::Result<StorageLock> {
+            Ok(self.lock.acquire())
+        }
+    }
+    let (data, lock) = (Arc::<Bytes>::default(), InProcessLock::new());
+    let make = || Arc::new(Monitored { data: data.clone(), monitor: Mutex::new(()), lock: lock.clone() });
+    let checks = check_storage(make(), Some(make()), true);
+    assert_eq!(outcome(&checks, "same_location"), Outcome::Passed);
+    assert_eq!(outcome(&checks, "whole_files_while_writing"), Outcome::Failed);
+}
+
+/// A lock that belongs to the instance instead of the location lets a second instance write at the same time.
+#[test]
+fn a_lock_that_covers_only_one_instance_fails_lock_excludes() {
+    let data = Arc::<Bytes>::default();
+    let make = || {
+        let mut fake = Fake::new(plain_load, plain_store);
+        fake.data = data.clone();
+        Arc::new(fake)
+    };
+    let checks = check_storage(make(), Some(make()), true);
+    assert_eq!(outcome(&checks, "same_location"), Outcome::Passed);
+    assert_eq!(outcome(&checks, "lock_excludes"), Outcome::Failed);
+}

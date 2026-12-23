@@ -1,6 +1,6 @@
 // Behaviour that duress-dart-gen patches into the generated bindings (crates/duress-dart-gen/src/main.rs):
 // the automatic ABI check before the first call into Rust, string interpolation in generated messages, and the
-// zeroing of the UTF-8 copies of String arguments.
+// zeroing of the scratch copies of arguments. isolates_test.dart covers the isolate patches.
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
@@ -141,6 +141,31 @@ void main() {
         functionBody(runtime, 'static int write(String value'),
         contains('list.fillRange(0, length, 0);'),
       );
+    });
+  });
+
+  group('argument buffers', () {
+    test('are wiped even if a field cannot be converted', () {
+      // The device secret is in the buffer already when the number after it is refused.
+      expect(
+        () => FfiConverterVaultConfig.lower(
+          VaultConfig(deviceSecret: Uint8List(32), minUnlockMs: -1),
+        ),
+        throwsArgumentError,
+      );
+      final buffers = RegExp(
+        r'final buf = Uint8List\([^;]*;([^}]*?)return toRustBuffer\(buf\);([^}]*\}[^}]*)\}',
+      ).allMatches(bindings).toList();
+      expect(
+        buffers.length,
+        'return toRustBuffer(buf);'.allMatches(bindings).length,
+      );
+      expect(buffers, isNotEmpty);
+      for (final m in buffers) {
+        expect(m[1]!.trimLeft(), startsWith('try {'));
+        expect(m[1], contains('write('));
+        expect(m[2], contains('buf.fillRange(0, buf.length, 0);'));
+      }
     });
   });
 }

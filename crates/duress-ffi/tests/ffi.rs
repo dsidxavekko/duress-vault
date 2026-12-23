@@ -340,6 +340,44 @@ fn wrong_pins(v: &Vault, tag: u32) {
     }
 }
 
+/// One vault names a lock file and the other does not. Both are in this process, so neither may lose the other's count.
+#[test]
+fn vaults_with_and_without_a_lock_file_count_every_attempt() {
+    const PER_THREAD: usize = 12;
+    let dir = tempfile::tempdir().unwrap();
+    let lock = dir.path().join("c7.lock").to_string_lossy().into_owned();
+    let st = Arc::new(MemStorage::default());
+    let plain = Vault::with_storage(st.clone(), cfg()).unwrap();
+    let locked = Vault::with_storage_and_lock_file(st, lock, cfg()).unwrap();
+    let create = CreateConfig { max_attempts: (2 * PER_THREAD) as u32, ..FAST() };
+    plain.create(create, b"482915".to_vec(), prof("real")).unwrap();
+    std::thread::scope(|s| {
+        for (tag, v) in [(1, &plain), (2, &locked)] {
+            s.spawn(move || {
+                for i in 0..PER_THREAD {
+                    let pin = format!("9{tag}{i:04}").into_bytes();
+                    assert!(matches!(v.unlock(pin), Err(DuressError::InvalidPin)));
+                }
+            });
+        }
+    });
+    assert!(matches!(secret(&plain, b"482915"), Err(DuressError::InvalidPin)), "the last wrong PIN must auto-wipe");
+}
+
+#[test]
+fn a_file_vault_can_be_deleted_and_created_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let v = Vault::with_file(dir.path().join("c7").to_string_lossy().into_owned(), cfg()).unwrap();
+    v.delete().unwrap();
+    v.create(FAST(), b"482915".to_vec(), prof("real")).unwrap();
+    v.delete().unwrap();
+    assert!(!v.is_initialized().unwrap());
+    v.create(FAST(), b"482915".to_vec(), prof("new")).unwrap();
+    assert_eq!(secret(&v, b"482915").unwrap(), b"new");
+    let (_, foreign, _, _) = setup();
+    assert!(matches!(foreign.delete(), Err(DuressError::Io { .. })));
+}
+
 /// Two processes on one foreign storage with a shared lock file count every failed attempt, so auto-wipe fires
 /// exactly on time. Without the lock file (plain `with_storage`) they interleave read–change–write and lose
 /// counted attempts.
@@ -379,6 +417,138 @@ fn lock_file_is_empty_and_never_a_symlink() {
         assert!(matches!(shared_vault(other.path()).unlock(b"482915".to_vec()), Err(DuressError::Io { .. })));
         assert!(!dir.path().join("elsewhere").exists());
     }
+}
+
+/// A storage whose `store` reports success and may keep nothing, as a callback does that ends in an error the generated
+/// code cannot catch. Counts its calls.
+#[derive(Default)]
+struct ForgetfulStorage {
+    data: Mutex<Option<Vec<u8>>>,
+    forget: Mutex<bool>,
+    calls: Mutex<(u32, u32)>,
+}
+
+impl VaultStorage for ForgetfulStorage {
+    fn load(&self) -> Result<Option<Vec<u8>>, StorageError> {
+        self.calls.lock().unwrap().0 += 1;
+        Ok(self.data.lock().unwrap().clone())
+    }
+
+    fn store(&self, bytes: Vec<u8>) -> Result<(), StorageError> {
+        self.calls.lock().unwrap().1 += 1;
+        if !*self.forget.lock().unwrap() {
+            *self.data.lock().unwrap() = Some(bytes);
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn a_store_that_kept_nothing_is_an_error() {
+    let st = Arc::new(ForgetfulStorage::default());
+    let v = Vault::with_storage(st.clone(), cfg()).unwrap();
+    *st.forget.lock().unwrap() = true;
+    assert!(matches!(v.create(FAST(), b"482915".to_vec(), prof("real")), Err(DuressError::Io { .. })));
+    *st.forget.lock().unwrap() = false;
+    let admin = v.create(FAST(), b"482915".to_vec(), prof("real")).unwrap();
+    let decoy = admin.add_decoy(b"1379".to_vec(), prof("decoy")).unwrap();
+    admin.add_panic(b"0000".to_vec(), decoy, vec![]).unwrap();
+
+    // The wipe did not reach the storage, so the panic PIN must not open the decoy as if it had.
+    *st.forget.lock().unwrap() = true;
+    assert!(matches!(secret(&v, b"0000"), Err(DuressError::Io { .. })));
+    assert!(matches!(admin.save(prof("real-2")), Err(DuressError::Io { .. })));
+    *st.forget.lock().unwrap() = false;
+    assert_eq!(secret(&v, b"482915").unwrap(), b"real");
+}
+
+/// The read after each write must not become a sign of what the PIN was.
+#[test]
+fn every_pin_makes_the_same_storage_calls() {
+    let st = Arc::new(ForgetfulStorage::default());
+    let v = Vault::with_storage(st.clone(), cfg()).unwrap();
+    let admin = v.create(FAST(), b"482915".to_vec(), prof("real")).unwrap();
+    let decoy = admin.add_decoy(b"1379".to_vec(), prof("decoy")).unwrap();
+    admin.add_panic(b"0000".to_vec(), decoy, vec![]).unwrap();
+    for pin in [&b"482915"[..], b"1379", b"9999", b"0000", b"482915"] {
+        *st.calls.lock().unwrap() = (0, 0);
+        let _ = v.unlock(pin.to_vec());
+        assert_eq!(*st.calls.lock().unwrap(), (3, 2), "loads and stores for {pin:?}");
+    }
+}
+
+/// Where `needle` lies in the memory of the object itself (not in what it points to).
+fn find_inline<T>(object: &Arc<T>, needle: &[u8]) -> Option<usize> {
+    let start = Arc::as_ptr(object).cast::<u8>();
+    // SAFETY: the object is alive and every byte read lies inside it.
+    let bytes: Vec<u8> = (0..std::mem::size_of::<T>()).map(|i| unsafe { start.add(i).read_volatile() }).collect();
+    bytes.windows(needle.len()).position(|w| w == needle)
+}
+
+/// Meaningful in an optimised build only (`cargo test --release`): there, moving a value out of the handle before
+/// dropping it leaves the original bytes in place, which a debug build does not show.
+#[test]
+fn wipe_leaves_no_key_in_the_handle() {
+    let (_, v, _, _) = setup();
+    let session = v.unlock(b"482915".to_vec()).unwrap();
+    let admin = v.open_admin(b"482915".to_vec()).unwrap();
+    let key = session.storage_key().unwrap();
+    assert!(find_inline(&session, &key).is_some(), "the key is no longer inline: this test checks nothing");
+    assert!(find_inline(&admin, &key).is_some(), "the key is no longer inline: this test checks nothing");
+    session.wipe();
+    admin.wipe();
+    assert_eq!(find_inline(&session, &key), None);
+    assert_eq!(find_inline(&admin, &key), None);
+}
+
+#[test]
+fn a_wiped_vault_refuses_every_call_but_not_its_open_handles() {
+    let (st, v, _, _) = setup();
+    let session = v.unlock(b"1379".to_vec()).unwrap();
+    let admin = v.open_admin(b"482915".to_vec()).unwrap();
+    v.wipe();
+    v.wipe();
+    assert!(matches!(v.is_initialized(), Err(DuressError::Wiped)));
+    assert!(matches!(v.unlock(b"1379".to_vec()), Err(DuressError::Wiped)));
+    assert!(matches!(v.open_admin(b"482915".to_vec()), Err(DuressError::Wiped)));
+    assert!(matches!(v.create(FAST(), b"111111".to_vec(), prof("x")), Err(DuressError::Wiped)));
+
+    session.save(prof("decoy-2")).unwrap();
+    assert_eq!(admin.profiles().unwrap().len(), 2);
+    let again = Vault::with_storage(st.clone(), cfg()).unwrap();
+    assert_eq!(secret(&again, b"1379").unwrap(), b"decoy-2");
+
+    // Nothing of the vault is left once its handles are gone too: the storage it owned is released.
+    drop(again);
+    session.wipe();
+    admin.wipe();
+    assert_eq!(Arc::strong_count(&st), 1);
+}
+
+/// What a failed key fetch leaves behind is not a device secret: nothing new is built on it.
+#[test]
+fn a_device_secret_of_zeros_is_refused() {
+    let zeros =
+        |allow| VaultConfig { device_secret: Some(vec![0; 32]), min_unlock_ms: 0, allow_without_device_secret: allow };
+    for allow in [false, true] {
+        let st = Arc::new(MemStorage::default());
+        let v = Vault::with_storage(st.clone(), zeros(allow)).unwrap();
+        let refused = v.create(FAST(), b"482915".to_vec(), prof("real"));
+        assert!(matches!(refused, Err(DuressError::InvalidArgument { .. })));
+        assert!(st.data.lock().unwrap().is_none());
+    }
+}
+
+#[test]
+fn text_forms_show_no_secrets() {
+    let profile = Profile { secret: b"abandon".to_vec(), settings: b"{}".to_vec() };
+    assert_eq!(profile.to_string(), "Profile(secret: 7 bytes, settings: 2 bytes)");
+    let config = |d| VaultConfig { device_secret: d, min_unlock_ms: 750, allow_without_device_secret: false };
+    assert_eq!(
+        config(Some(vec![7; 32])).to_string(),
+        "VaultConfig(device_secret: 32 bytes, min_unlock_ms: 750, allow_without_device_secret: false)"
+    );
+    assert!(config(None).to_string().starts_with("VaultConfig(device_secret: none,"));
 }
 
 fn outcomes(checks: &[StorageCheck]) -> Vec<(&str, CheckOutcome)> {

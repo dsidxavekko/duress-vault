@@ -7,6 +7,7 @@ use hkdf::Hkdf;
 use hmac::{Hmac, Mac};
 use rand_core::{OsRng, RngCore};
 use sha2::Sha256;
+use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
@@ -56,7 +57,7 @@ pub fn hkdf32(ikm: &[u8], salt: Option<&[u8]>, info: &[u8]) -> Key {
 
 /// Equality whose time depends only on the lengths, not on where the bytes first differ.
 pub fn same_bytes(a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+    a.len() == b.len() && bool::from(a.ct_eq(b))
 }
 
 pub fn hmac_sha256(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
@@ -67,8 +68,11 @@ pub fn hmac_sha256(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
     mac.finalize().into_bytes().into()
 }
 
-/// One Argon2id evaluation: PIN → 32-byte PIN key. The working memory is wiped before it is freed.
+/// One Argon2id evaluation: PIN → 32-byte PIN key. The working memory is wiped before it is freed. Memory that cannot
+/// be allocated is [`Error::Kdf`], not an abort.
 pub fn argon2id(pin: &[u8], salt: &[u8], kdf: &KdfParams, secret: Option<&[u8]>) -> Result<Key> {
+    #[cfg(test)]
+    work::KDF_RUNS.set(work::KDF_RUNS.get() + 1);
     let params = Params::new(kdf.m_cost_kib, kdf.t_cost, kdf.p_cost, Some(32)).map_err(|_| Error::Kdf)?;
     let block_count = params.block_count();
     let argon = match secret {
@@ -76,7 +80,9 @@ pub fn argon2id(pin: &[u8], salt: &[u8], kdf: &KdfParams, secret: Option<&[u8]>)
         None => Argon2::new(Algorithm::Argon2id, Version::V0x13, params),
     };
     let mut out = Zeroizing::new([0u8; 32]);
-    let mut blocks = Zeroizing::new(vec![Block::default(); block_count]);
+    let mut blocks = Zeroizing::new(Vec::new());
+    blocks.try_reserve_exact(block_count).map_err(|_| Error::Kdf)?;
+    blocks.resize(block_count, Block::default());
     argon.hash_password_into_with_memory(pin, salt, out.as_mut(), blocks.as_mut_slice()).map_err(|_| Error::Kdf)?;
     Ok(out)
 }
@@ -97,10 +103,28 @@ pub fn seal(key: &[u8; 32], aad: &[u8], plaintext: &[u8]) -> Vec<u8> {
 
 /// Opens `nonce || ciphertext || tag`. Returns `None` on any authentication failure.
 pub fn open(key: &[u8; 32], aad: &[u8], data: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
+    #[cfg(test)]
+    work::OPENS.set(work::OPENS.get() + 1);
     if data.len() < NONCE_LEN {
         return None;
     }
     let cipher = XChaCha20Poly1305::new(key.into());
     let (nonce, ct) = data.split_at(NONCE_LEN);
     cipher.decrypt(XNonce::from_slice(nonce), Payload { msg: ct, aad }).ok().map(Zeroizing::new)
+}
+
+/// Work done on this thread, for tests of the rule that every PIN outcome costs the same (SPEC §5).
+#[cfg(test)]
+pub(crate) mod work {
+    use std::cell::Cell;
+
+    thread_local! {
+        pub static KDF_RUNS: Cell<usize> = const { Cell::new(0) };
+        pub static OPENS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// `(Argon2id runs, AEAD openings)` since the last call.
+    pub fn take() -> (usize, usize) {
+        (KDF_RUNS.take(), OPENS.take())
+    }
 }

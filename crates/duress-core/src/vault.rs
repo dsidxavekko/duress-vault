@@ -8,8 +8,8 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::crypto::{self, Key};
 use crate::error::{Error, Result};
 use crate::format::{
-    check_profile_size, DirEntry, KdfParams, SlotContent, SlotKind, StoredProfile, VaultFile, FILE_LEN, SLOT_COUNT,
-    VERSION,
+    check_profile_size, DirEntry, KdfParams, SlotContent, SlotKind, StoredProfile, VaultFile, FILE_LEN, NEWER_VERSIONS,
+    SLOT_COUNT, VERSION,
 };
 use crate::storage::{Storage, StorageLock};
 
@@ -41,8 +41,13 @@ impl Profile {
 pub struct VaultOptions {
     /// 32 bytes from hardware-backed storage (Android Keystore/StrongBox, iOS Secure Enclave).
     /// Without it a copied file can be brute-forced offline (R13).
+    ///
+    /// 32 zero bytes, as a failed key fetch or a buffer wiped too early leaves them, protect no more than `None`. They
+    /// count as missing: [`Vault::create`] refuses them, and so do [`Admin::add_decoy`] and [`Admin::add_panic`] unless
+    /// `allow_without_device_secret` is set. An existing vault still opens, so that nobody is locked out.
     pub device_secret: Option<[u8; 32]>,
-    /// Every unlock attempt — success, decoy, panic or failure — takes at least this long (R11).
+    /// Every unlock attempt — success, decoy, panic or failure — takes at least this long (R11). Values above
+    /// [`VaultOptions::MAX_MIN_UNLOCK_DURATION`] are cut to it.
     pub min_unlock_duration: Duration,
     /// Lets [`Admin::add_decoy`] and [`Admin::add_panic`] work without a device secret. Off by default: without one
     /// the outer key is public, so a copied file falls to offline PIN guessing, two copies of it show which outcome
@@ -50,6 +55,12 @@ pub struct VaultOptions {
     /// being deniable. Turn it on only for tests, demos, or a platform with no hardware-backed storage, and say so
     /// to the user.
     pub allow_without_device_secret: bool,
+}
+
+impl VaultOptions {
+    /// Longest `min_unlock_duration` in effect. A value given in the wrong unit would otherwise block every unlock for
+    /// minutes or for ever; no unlock needs a floor this long.
+    pub const MAX_MIN_UNLOCK_DURATION: Duration = Duration::from_secs(30);
 }
 
 impl Default for VaultOptions {
@@ -66,7 +77,8 @@ impl Default for VaultOptions {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CreateOptions {
     pub kdf: KdfParams,
-    /// Consecutive failed attempts after which every slot is wiped. `0` disables auto-wipe.
+    /// Wrong PINs since the last unlock with the real PIN after which every slot is wiped; a decoy or panic PIN does not
+    /// reset the count. `0` disables auto-wipe.
     pub max_attempts: u32,
 }
 
@@ -111,6 +123,8 @@ struct Shared {
     storage: Box<dyn Storage>,
     outer_key: Key,
     kdf_secret: Option<Key>,
+    /// The device secret was 32 zero bytes: as good as none ([`VaultOptions::device_secret`]).
+    zero_secret: bool,
     min_unlock: Duration,
     /// Decoys and panic PINs may be added although `kdf_secret` is `None` ([`VaultOptions`]).
     allow_without_device_secret: bool,
@@ -120,18 +134,22 @@ struct Shared {
 /// Both locks for one read–change–write: threads of this `Vault`, then the storage (other processes and other
 /// `Vault` instances on the same file). Fields drop in order, so the storage lock is released first.
 struct Guard<'a> {
-    _storage: StorageLock,
+    storage: StorageLock,
     _threads: MutexGuard<'a, ()>,
 }
 
 impl Shared {
     fn guard(&self) -> Result<Guard<'_>> {
         let threads = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        Ok(Guard { _storage: self.storage.lock()?, _threads: threads })
+        Ok(Guard { storage: self.storage.lock()?, _threads: threads })
     }
 
     fn load(&self) -> Result<VaultFile> {
         let bytes = self.storage.load()?.ok_or(Error::NotInitialized)?;
+        // A newer format can have any length, so the version comes first.
+        if bytes.first().is_some_and(|v| NEWER_VERSIONS.contains(v)) {
+            return Err(Error::UnsupportedVersion);
+        }
         if bytes.len() != FILE_LEN || bytes[0] != VERSION {
             return Err(Error::Corrupt);
         }
@@ -139,20 +157,42 @@ impl Shared {
         VaultFile::parse(&inner)
     }
 
-    fn store(&self, file: &VaultFile) -> Result<()> {
+    /// Replaces the stored file. `held` is the caller's lock for this read–change–write; if its lock file was deleted
+    /// meanwhile, another process may have written since `load`, so nothing is written.
+    fn store(&self, held: &Guard<'_>, file: &VaultFile) -> Result<()> {
         let inner = Zeroizing::new(file.to_bytes());
         let mut out = Vec::with_capacity(FILE_LEN);
         out.push(VERSION);
         out.extend_from_slice(&crypto::seal(&self.outer_key, &[VERSION], &inner));
         debug_assert_eq!(out.len(), FILE_LEN);
+        held.storage.check()?;
         self.storage.store(&out)?;
         Ok(())
     }
 
-    fn slot_key(&self, pin: &[u8], file: &VaultFile) -> Result<Key> {
-        if pin.is_empty() {
-            return Err(Error::InvalidArgument("PIN must not be empty"));
+    /// Decoys and panic PINs are deniable only with a device secret ([`VaultOptions::allow_without_device_secret`]).
+    fn ensure_device_secret(&self) -> Result<()> {
+        if self.allow_without_device_secret {
+            return Ok(());
         }
+        self.refuse_zero_secret()?;
+        if self.kdf_secret.is_none() {
+            return Err(Error::InvalidArgument(
+                "decoy and panic PINs need a device secret (or allow_without_device_secret)",
+            ));
+        }
+        Ok(())
+    }
+
+    fn refuse_zero_secret(&self) -> Result<()> {
+        if self.zero_secret {
+            return Err(Error::InvalidArgument("the device secret is all zeros"));
+        }
+        Ok(())
+    }
+
+    fn slot_key(&self, pin: &[u8], file: &VaultFile) -> Result<Key> {
+        check_pin(pin)?;
         let k = crypto::argon2id(pin, &file.header.salt, &file.header.kdf, self.kdf_secret.as_ref().map(|s| &s[..]))?;
         Ok(crypto::hkdf32(k.as_ref(), None, SLOT_KEY_INFO))
     }
@@ -161,10 +201,8 @@ impl Shared {
     fn attempt(&self, pin: &[u8]) -> Result<Opened> {
         // A bad argument is not an attempt: reject it before the file is touched, so it neither counts toward
         // `max_attempts` nor writes.
-        if pin.is_empty() {
-            return Err(Error::InvalidArgument("PIN must not be empty"));
-        }
-        let _g = self.guard()?;
+        check_pin(pin)?;
+        let g = self.guard()?;
         let mut file = self.load()?;
 
         // Step 2: count the attempt durably before doing any PIN work. The counter saturates at 2^32 - 1; a decoy
@@ -172,13 +210,13 @@ impl Shared {
         // attempt added nothing) is never lowered.
         let before = file.header.failed_attempts;
         file.header.failed_attempts = before.saturating_add(1);
-        self.store(&file)?;
+        self.store(&g, &file)?;
 
         // Steps 3–6 change `file` in memory only. Step 7 then writes it exactly once whatever the outcome — a wrong
         // PIN, an auto-wipe, a malformed slot or a broken panic decoy included — so the number of writes never tells
         // an observer which outcome it was.
         let outcome = self.decide(pin, &mut file, before);
-        self.store(&file)?;
+        self.store(&g, &file)?;
         outcome
     }
 
@@ -266,6 +304,10 @@ struct Opened {
 }
 
 /// Entry point. Cheap to clone; clones share the same storage and lock.
+///
+/// It holds two keys derived from the device secret. Together with the file they allow offline guessing, so locking the
+/// wallet means dropping the `Vault` too: the keys are wiped when the last clone and the last [`Session`] and [`Admin`]
+/// of it are gone.
 #[derive(Clone)]
 pub struct Vault {
     shared: Arc<Shared>,
@@ -278,6 +320,7 @@ impl Vault {
         let ikm = Zeroizing::new(options.device_secret.unwrap_or([0u8; 32]));
         let outer_key = crypto::hkdf32(ikm.as_ref(), Some(OUTER_SALT), OUTER_INFO);
         let kdf_secret = options.device_secret.as_ref().map(|d| crypto::hkdf32(d, Some(KDF_SALT), KDF_INFO));
+        let zero_secret = options.device_secret.as_ref().is_some_and(|d| crypto::same_bytes(d, &[0u8; 32]));
         if let Some(d) = options.device_secret.as_mut() {
             d.zeroize();
         }
@@ -286,7 +329,8 @@ impl Vault {
                 storage: Box::new(storage),
                 outer_key,
                 kdf_secret,
-                min_unlock: options.min_unlock_duration,
+                zero_secret,
+                min_unlock: options.min_unlock_duration.min(VaultOptions::MAX_MIN_UNLOCK_DURATION),
                 allow_without_device_secret: options.allow_without_device_secret,
                 lock: Mutex::new(()),
             }),
@@ -302,11 +346,29 @@ impl Vault {
         Ok(self.shared.storage.load()?.is_some())
     }
 
+    /// Deletes the vault, whatever it holds and in whatever state it is; afterwards [`Vault::create`] works again. A
+    /// vault that does not exist is not an error. Needs no PIN: ask for one, and for a confirmed backup, in the app.
+    ///
+    /// Use this instead of removing files. It waits for a running call of another thread or process, which would
+    /// otherwise write the deleted vault back, and it keeps the lock file, which must never be deleted
+    /// ([`crate::LockFile`]). Open sessions and handles stay in memory until they are dropped; their calls then fail and
+    /// write nothing. Older versions of the file may survive on the storage medium (SPEC §9).
+    ///
+    /// [`Error::Io`] with [`std::io::ErrorKind::Unsupported`] for a [`Storage`] that does not implement
+    /// [`Storage::delete`].
+    pub fn delete(&self) -> Result<()> {
+        let g = self.shared.guard()?;
+        g.storage.check()?;
+        Ok(self.shared.storage.delete()?)
+    }
+
     /// Creates a new vault holding only the real profile. Add decoys and panic PINs via the returned [`Admin`].
     pub fn create(&self, options: CreateOptions, primary_pin: &[u8], profile: Profile) -> Result<Admin> {
         options.kdf.validate()?;
         check_profile_size(profile.secret.len(), profile.settings.len())?;
-        let _g = self.shared.guard()?;
+        check_pin(primary_pin)?;
+        self.shared.refuse_zero_secret()?;
+        let g = self.shared.guard()?;
         if self.shared.storage.load()?.is_some() {
             return Err(Error::AlreadyInitialized);
         }
@@ -329,7 +391,7 @@ impl Vault {
         let profile =
             StoredProfile { storage_key: crypto::random_key(), secret: profile.secret, settings: profile.settings };
         file.write_slot(index, &key, &SlotContent::Primary { profile: profile.clone(), dir: Vec::new() })?;
-        self.shared.store(&file)?;
+        self.shared.store(&g, &file)?;
         Ok(Admin { session: Session { shared: self.shared.clone(), index: index as u8, key, profile } })
     }
 
@@ -346,6 +408,8 @@ impl Vault {
     /// A slot that decodes as primary but whose directory does not match the file (SPEC §5) is refused
     /// with [`Error::Corrupt`]: management is never granted on a directory the file contradicts.
     pub fn open_admin(&self, pin: &[u8]) -> Result<Admin> {
+        // As in `unlock`, a bad argument is not an attempt: no storage access, not even the second read below.
+        check_pin(pin)?;
         let opened = self.padded(|| {
             let attempt = self.shared.attempt(pin);
             // Re-read the file for every outcome, not only for the primary, so the number of reads says nothing
@@ -411,8 +475,7 @@ impl Session {
 
     /// Neutral, profile-specific file name for a logical name such as `"bdk.sqlite"` (R10).
     pub fn blob_name(&self, logical: &str) -> String {
-        let mac = crypto::hmac_sha256(self.profile.storage_key.as_ref(), &[BLOB_NAME_LABEL, logical.as_bytes()]);
-        mac[..16].iter().map(|b| format!("{b:02x}")).collect()
+        blob_name(&self.profile.storage_key, logical)
     }
 
     /// Replaces this profile's secret and settings.
@@ -460,7 +523,7 @@ impl Session {
     /// Reads the stored profile under the lock and passes it, with the profile this session last saw, to
     /// `update`. Writes only if `update` returns `true`; either way the session then holds the stored profile.
     fn update_profile(&mut self, update: impl FnOnce(&mut StoredProfile, &StoredProfile) -> bool) -> Result<bool> {
-        let _g = self.shared.guard()?;
+        let g = self.shared.guard()?;
         let mut file = self.shared.load()?;
         let i = self.index as usize;
         let mut content = file.read_slot(i, &self.key)?;
@@ -469,7 +532,7 @@ impl Session {
             SlotContent::Panic { .. } => return Err(Error::Corrupt),
         };
         // A removed slot may have been reused with the same PIN.
-        if current.storage_key != self.profile.storage_key {
+        if !crypto::same_bytes(current.storage_key.as_ref(), self.profile.storage_key.as_ref()) {
             return Err(Error::Corrupt);
         }
         if !update(current, &self.profile) {
@@ -479,7 +542,7 @@ impl Session {
         check_profile_size(current.secret.len(), current.settings.len())?;
         let new = current.clone();
         file.write_slot(i, &self.key, &content)?;
-        self.shared.store(&file)?;
+        self.shared.store(&g, &file)?;
         self.profile = new;
         Ok(true)
     }
@@ -531,7 +594,7 @@ impl Admin {
     /// Adds a decoy profile opened by `pin`. Without a device secret this fails with [`Error::InvalidArgument`]
     /// unless [`VaultOptions::allow_without_device_secret`] is set.
     pub fn add_decoy(&mut self, pin: &[u8], profile: Profile) -> Result<ProfileId> {
-        self.ensure_device_secret()?;
+        self.session.shared.ensure_device_secret()?;
         check_profile_size(profile.secret.len(), profile.settings.len())?;
         let key = self.new_pin_key(pin)?;
         self.mutate(|file, dir, primary| {
@@ -548,7 +611,7 @@ impl Admin {
     /// Adds a panic PIN: wipes the real profile (plus `also_wipe`) and opens the decoy `opens`. Needs a device secret,
     /// as [`Admin::add_decoy`] does.
     pub fn add_panic(&mut self, pin: &[u8], opens: ProfileId, also_wipe: &[ProfileId]) -> Result<ProfileId> {
-        self.ensure_device_secret()?;
+        self.session.shared.ensure_device_secret()?;
         let key = self.new_pin_key(pin)?;
         self.mutate(|file, dir, primary| {
             ensure_pin_free(file, &key)?;
@@ -581,6 +644,20 @@ impl Admin {
         let e = find(&dir, id)?;
         match file.read_slot(e.index as usize, &e.key)? {
             SlotContent::Decoy { profile } => Ok(Profile { secret: profile.secret, settings: profile.settings }),
+            _ => Err(Error::InvalidArgument("not a decoy")),
+        }
+    }
+
+    /// [`Session::blob_name`] of a decoy, without its PIN. Before [`Admin::remove`], compute the names of the decoy's
+    /// files and delete exactly those: a file that no name accounts for can belong to another profile, so never delete
+    /// files because their owner is unknown.
+    pub fn blob_name(&self, id: ProfileId, logical: &str) -> Result<String> {
+        let _g = self.session.shared.guard()?;
+        let file = self.session.shared.load()?;
+        let (_, dir) = self.primary(&file)?;
+        let e = find(&dir, id)?;
+        match file.read_slot(e.index as usize, &e.key)? {
+            SlotContent::Decoy { profile } => Ok(blob_name(&profile.storage_key, logical)),
             _ => Err(Error::InvalidArgument("not a decoy")),
         }
     }
@@ -620,7 +697,9 @@ impl Admin {
                 }
             }
             file.randomize_slot(id.0 as usize);
-            dir.remove(pos);
+            // Not `Vec::remove`: it leaves a copy of the last entry's key behind the new length.
+            dir[pos..].rotate_left(1);
+            dir.truncate(dir.len() - 1);
             Ok(())
         })
     }
@@ -630,8 +709,11 @@ impl Admin {
         match target {
             PinTarget::Primary => {
                 let shared = self.session.shared.clone();
-                let _g = shared.guard()?;
+                let g = shared.guard()?;
                 let mut file = shared.load()?;
+                // The directory is not checked here, unlike in every other management call: it is carried over as it
+                // is, and the owner must be able to change the main PIN although another slot is damaged.
+                //
                 // The handle must still open its own slot before the new PIN is compared with the others: otherwise a
                 // stale handle could tell PINs in use from unused ones.
                 let i = self.session.index as usize;
@@ -641,7 +723,7 @@ impl Admin {
                 }
                 ensure_pin_free(&file, &key)?;
                 file.write_slot(i, &key, &content)?;
-                shared.store(&file)?;
+                shared.store(&g, &file)?;
                 self.session.key = key;
                 Ok(())
             }
@@ -675,9 +757,13 @@ impl Admin {
 
     /// Changes the auto-wipe threshold (`0` disables it). `1` wipes every slot on the first wrong PIN; offer at least
     /// 3, and only after the user has confirmed a seed backup (SPEC §10.2).
+    ///
+    /// The count starts again at zero: wrong PINs entered since [`Vault::open_admin`] must not bring the wipe closer than
+    /// the new limit says.
     pub fn set_max_attempts(&mut self, max_attempts: u32) -> Result<()> {
         self.mutate(|file, _, _| {
             file.header.max_attempts = max_attempts;
+            file.header.failed_attempts = 0;
             Ok(())
         })
     }
@@ -694,18 +780,8 @@ impl Admin {
     }
 
     /// Argon2id for a new PIN, done outside the lock.
-    /// Decoys and panic PINs are deniable only with a device secret ([`VaultOptions::allow_without_device_secret`]).
-    fn ensure_device_secret(&self) -> Result<()> {
-        let shared = &self.session.shared;
-        if shared.kdf_secret.is_none() && !shared.allow_without_device_secret {
-            return Err(Error::InvalidArgument(
-                "decoy and panic PINs need a device secret (or allow_without_device_secret)",
-            ));
-        }
-        Ok(())
-    }
-
     fn new_pin_key(&self, pin: &[u8]) -> Result<Key> {
+        check_pin(pin)?;
         let file = {
             let _g = self.session.shared.guard()?;
             self.session.shared.load()?
@@ -716,15 +792,27 @@ impl Admin {
     /// Load → verify primary → apply `f` → re-encrypt primary with its directory → one atomic write.
     fn mutate<R>(&mut self, f: impl FnOnce(&mut VaultFile, &mut Vec<DirEntry>, u8) -> Result<R>) -> Result<R> {
         let shared = self.session.shared.clone();
-        let _g = shared.guard()?;
+        let g = shared.guard()?;
         let mut file = shared.load()?;
         let (profile, mut dir) = self.primary(&file)?;
         let primary = self.session.index;
         let r = f(&mut file, &mut dir, primary)?;
         file.write_slot(primary as usize, &self.session.key, &SlotContent::Primary { profile, dir })?;
-        shared.store(&file)?;
+        shared.store(&g, &file)?;
         Ok(r)
     }
+}
+
+fn check_pin(pin: &[u8]) -> Result<()> {
+    if pin.is_empty() {
+        return Err(Error::InvalidArgument("PIN must not be empty"));
+    }
+    Ok(())
+}
+
+fn blob_name(storage_key: &Key, logical: &str) -> String {
+    let mac = crypto::hmac_sha256(storage_key.as_ref(), &[BLOB_NAME_LABEL, logical.as_bytes()]);
+    mac[..16].iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Checks a primary slot's directory against the file (SPEC §5). Every entry must name a distinct slot other
@@ -805,7 +893,8 @@ pub(crate) fn seal_file_for(
             None => file.randomize_slot(i),
         }
     }
-    vault.shared.store(&file).expect("memory storage");
+    let g = vault.shared.guard().expect("memory storage");
+    vault.shared.store(&g, &file).expect("memory storage");
     storage.snapshot().expect("just stored")
 }
 
@@ -824,7 +913,8 @@ pub(crate) fn tamper_slot_for(file: &[u8], device_secret: Option<[u8; 32]>, pin:
     let mut pt = Zeroizing::new(vec![0u8; crate::format::SLOT_PLAINTEXT_LEN]);
     pt[..prefix.len()].copy_from_slice(prefix);
     f.write_plaintext(index, &key, &pt);
-    vault.shared.store(&f).expect("memory storage");
+    let g = vault.shared.guard().expect("memory storage");
+    vault.shared.store(&g, &f).expect("memory storage");
     storage.snapshot().expect("just stored")
 }
 
@@ -860,7 +950,7 @@ mod tests {
             for i in 0..SLOT_COUNT {
                 file.randomize_slot(i);
             }
-            vault.shared.store(&file).unwrap(); // `store` does not validate: this is the attacker's file
+            write(&vault, &file); // `store` does not validate: this is the attacker's file
             let planted = storage.snapshot();
             let start = Instant::now();
             assert!(matches!(vault.unlock(b"123456"), Err(Error::Corrupt)), "{kdf:?}");
@@ -878,5 +968,173 @@ mod tests {
         let r = vault.create(CreateOptions { kdf, max_attempts: 0 }, b"123456", profile);
         assert!(matches!(r, Err(Error::InvalidArgument(_))));
         assert!(!vault.is_initialized().unwrap());
+    }
+
+    const PRIMARY: &[u8] = b"482915";
+    const DECOY: &[u8] = b"137900";
+    const PANIC: &[u8] = b"000000";
+
+    fn write(vault: &Vault, file: &VaultFile) {
+        let g = vault.shared.guard().unwrap();
+        vault.shared.store(&g, file).unwrap();
+    }
+
+    fn options(device_secret: Option<[u8; 32]>) -> VaultOptions {
+        VaultOptions { device_secret, min_unlock_duration: Duration::ZERO, allow_without_device_secret: false }
+    }
+
+    fn profile(s: &[u8]) -> Profile {
+        Profile::new(s, vec![])
+    }
+
+    /// Primary, one decoy and a panic PIN that opens it, with the slots of the last two.
+    fn populated() -> (Vault, Admin, usize, usize) {
+        let vault = Vault::new(MemoryStorage::new(), options(Some([7; 32])));
+        let kdf = KdfParams { m_cost_kib: 8, t_cost: 1, p_cost: 1 };
+        let mut admin = vault.create(CreateOptions { kdf, max_attempts: 0 }, PRIMARY, profile(b"real")).unwrap();
+        let decoy = admin.add_decoy(DECOY, profile(b"decoy")).unwrap();
+        let panic = admin.add_panic(PANIC, decoy, &[]).unwrap();
+        (vault, admin, decoy.0 as usize, panic.0 as usize)
+    }
+
+    /// The main PIN can be changed although another slot is damaged; every other management call checks the directory
+    /// and refuses. The directory is carried over, so nothing is repaired or lost on the way.
+    #[test]
+    fn the_primary_pin_can_change_while_another_slot_is_damaged() {
+        let (vault, mut admin, decoy, _) = populated();
+        let mut file = vault.shared.load().unwrap();
+        file.randomize_slot(decoy);
+        write(&vault, &file);
+
+        assert!(matches!(admin.profiles(), Err(Error::Corrupt)));
+        assert!(matches!(admin.set_max_attempts(3), Err(Error::Corrupt)));
+        assert!(matches!(admin.add_decoy(b"555555", profile(b"x")), Err(Error::Corrupt)));
+        assert!(matches!(admin.change_pin(PinTarget::Profile(ProfileId(decoy as u8)), b"555555"), Err(Error::Corrupt)));
+        admin.change_pin(PinTarget::Primary, b"777777").unwrap();
+        assert_eq!(vault.unlock(b"777777").unwrap().secret(), b"real");
+        assert!(matches!(vault.unlock(PRIMARY), Err(Error::InvalidPin)));
+        let (i, key) = (admin.session.index as usize, &admin.session.key);
+        let SlotContent::Primary { dir, .. } = vault.shared.load().unwrap().read_slot(i, key).unwrap() else {
+            panic!("not a primary slot");
+        };
+        assert_eq!(dir.len(), 2);
+    }
+
+    /// A vault made with an all-zero device secret, before that was refused, still opens and can be managed, but gets no
+    /// further decoy or panic PIN unless the app opted out of the device secret.
+    #[test]
+    fn a_vault_with_an_all_zero_secret_stays_readable() {
+        let storage = Arc::new(MemoryStorage::new());
+        let mut old = Vault::new(storage.clone(), options(Some([0; 32])));
+        Arc::get_mut(&mut old.shared).unwrap().zero_secret = false;
+        let kdf = KdfParams { m_cost_kib: 8, t_cost: 1, p_cost: 1 };
+        old.create(CreateOptions { kdf, max_attempts: 0 }, PRIMARY, profile(b"real")).unwrap();
+
+        let mut admin = Vault::new(storage.clone(), options(Some([0; 32]))).open_admin(PRIMARY).unwrap();
+        assert_eq!(admin.session().secret(), b"real");
+        assert!(matches!(admin.add_decoy(DECOY, profile(b"decoy")), Err(Error::InvalidArgument(_))));
+        assert!(matches!(admin.add_panic(PANIC, ProfileId(0), &[]), Err(Error::InvalidArgument(_))));
+        let allowed = VaultOptions { allow_without_device_secret: true, ..options(Some([0; 32])) };
+        let mut admin = Vault::new(storage, allowed).open_admin(PRIMARY).unwrap();
+        admin.add_decoy(DECOY, profile(b"decoy")).unwrap();
+    }
+
+    #[test]
+    fn the_minimum_unlock_time_has_an_upper_limit() {
+        let effective = |min_unlock_duration| {
+            Vault::new(MemoryStorage::new(), VaultOptions { min_unlock_duration, ..Default::default() })
+                .shared
+                .min_unlock
+        };
+        for kept in [Duration::ZERO, Duration::from_millis(750), Duration::from_secs(10), Duration::from_secs(30)] {
+            assert_eq!(effective(kept), kept);
+        }
+        assert_eq!(effective(Duration::from_secs(750)), Duration::from_secs(30)); // 750 ms passed as seconds
+        assert_eq!(effective(Duration::MAX), Duration::from_secs(30));
+    }
+
+    /// Every attempt runs Argon2id once and tries every slot, whichever one matches (SPEC §5 steps 3 and 4). A panic
+    /// PIN opens one more: the decoy it leads to.
+    #[test]
+    fn every_outcome_does_the_same_cryptographic_work() {
+        const OUTER: usize = 1;
+        for _ in 0..8 {
+            let (vault, _, _, _) = populated(); // the slots are random, so repeat
+            for (pin, extra) in [(PRIMARY, 0), (DECOY, 0), (b"999999", 0), (PANIC, 1)] {
+                crypto::work::take();
+                let _ = vault.unlock(pin);
+                assert_eq!(crypto::work::take(), (1, OUTER + SLOT_COUNT + extra), "{pin:?}");
+            }
+        }
+        let (vault, _, decoy, _) = populated();
+        let file = vault.shared.load().unwrap();
+        for key in [vault.shared.slot_key(DECOY, &file).unwrap(), crypto::random_key()] {
+            crypto::work::take();
+            assert_eq!(file.any_opens(&key), file.try_open(decoy, &key).is_some());
+            assert_eq!(crypto::work::take().1, SLOT_COUNT + 1, "the comparison with the PINs in use stops early");
+        }
+    }
+
+    /// If a crafted file has two slots for one PIN, the lowest index wins (SPEC §5 step 4).
+    #[test]
+    fn the_lowest_matching_slot_wins() {
+        let (vault, _, _, _) = populated();
+        let mut file = vault.shared.load().unwrap();
+        let key = vault.shared.slot_key(b"555555", &file).unwrap();
+        for i in 0..SLOT_COUNT {
+            let profile = StoredProfile {
+                storage_key: crypto::random_key(),
+                secret: Zeroizing::new(vec![i as u8]),
+                settings: Zeroizing::new(vec![]),
+            };
+            file.write_slot(i, &key, &SlotContent::Decoy { profile }).unwrap();
+        }
+        write(&vault, &file);
+        assert_eq!(vault.unlock(b"555555").unwrap().secret(), &[0]);
+    }
+
+    /// SPEC §5 step 6: a slot that does not decode keeps the attempt counted; a panic PIN whose decoy is gone gives it
+    /// back, like any panic, and still wipes.
+    #[test]
+    fn damaged_slots_and_the_attempt_counter() {
+        let (vault, _, decoy, _) = populated();
+        let mut file = vault.shared.load().unwrap();
+        file.header.failed_attempts = 5;
+        let key = vault.shared.slot_key(DECOY, &file).unwrap();
+        let mut pt = Zeroizing::new(vec![0u8; crate::format::SLOT_PLAINTEXT_LEN]);
+        pt[0] = SlotKind::Decoy as u8; // a decoy without a body
+        file.write_plaintext(decoy, &key, &pt);
+        write(&vault, &file);
+
+        assert!(matches!(vault.unlock(DECOY), Err(Error::Corrupt)));
+        assert_eq!(vault.shared.load().unwrap().header.failed_attempts, 6);
+        assert!(matches!(vault.unlock(PANIC), Err(Error::Corrupt)));
+        assert_eq!(vault.shared.load().unwrap().header.failed_attempts, 6);
+        assert!(matches!(vault.unlock(PRIMARY), Err(Error::InvalidPin)), "the panic did not wipe");
+    }
+
+    /// A panic re-encrypts the decoy it opens, as an ordinary unlock of that decoy does (SPEC §5 step 6, R6). A wipe
+    /// list that names the panic slot itself or its decoy does not destroy them.
+    #[test]
+    fn a_panic_reseals_its_decoy_and_spares_it_and_itself() {
+        let (vault, admin, decoy, panic) = populated();
+        let primary = admin.session.index;
+        let mut file = vault.shared.load().unwrap();
+        let key = vault.shared.slot_key(PANIC, &file).unwrap();
+        let SlotContent::Panic { decoy_index, decoy_key, .. } = file.read_slot(panic, &key).unwrap() else {
+            panic!("not a panic slot");
+        };
+        let wipe = vec![primary, panic as u8, decoy as u8];
+        file.write_slot(panic, &key, &SlotContent::Panic { decoy_index, decoy_key, wipe }).unwrap();
+        write(&vault, &file);
+
+        for _ in 0..2 {
+            assert_eq!(vault.unlock(PANIC).unwrap().secret(), b"decoy");
+            let after = vault.shared.load().unwrap();
+            assert_ne!(after.slots[decoy], file.slots[decoy], "the decoy kept its old ciphertext");
+            file = after;
+        }
+        assert_eq!(vault.unlock(DECOY).unwrap().secret(), b"decoy");
+        assert!(matches!(vault.unlock(PRIMARY), Err(Error::InvalidPin)));
     }
 }
