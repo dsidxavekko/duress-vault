@@ -46,3 +46,8 @@ serde_json = "1"
 [[example]]
 name = "gen_vectors"
 required-features = ["insecure-test-rng"]
+
+# `Error::UnsupportedVersion` is a deliberate break after 0.1.0-alpha.10 (see CHANGELOG). Remove this when
+# scripts/check-api.sh compares with a release that has it.
+[package.metadata.cargo-semver-checks.lints]
+enum_variant_added = "allow"

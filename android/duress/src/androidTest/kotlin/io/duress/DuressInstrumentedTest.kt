@@ -5,7 +5,9 @@ import android.security.keystore.KeyProperties
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
+import java.security.Key
 import java.security.KeyStore
+import java.security.UnrecoverableKeyException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -176,19 +178,25 @@ class DuressInstrumentedTest {
         assertEquals(setOf(ProfileKind.DECOY, ProfileKind.PANIC), kinds)
     }
 
+    private class DeviceKeyMissing : Exception("a vault exists, but its device key was not found")
+
     /** The device-secret recipe from docs/INTEGRATION.md §1 (without the StrongBox fallback), on its own alias. */
     private object TestDeviceSecret {
         const val ALIAS = "c7-test"
 
+        /** Stands in for the Keystore's `getKey` in tests that make it fail. */
+        var readKey: (KeyStore) -> Key? = { it.getKey(ALIAS, null) }
+
         @Synchronized
-        fun get(): ByteArray {
+        fun get(vaultFile: File): ByteArray {
             val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-            if (!ks.containsAlias(ALIAS)) {
+            if (readKey(ks) == null) {
+                if (vaultFile.exists()) throw DeviceKeyMissing()
                 KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_HMAC_SHA256, "AndroidKeyStore").apply {
                     init(KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_SIGN).setKeySize(256).build())
                 }.generateKey()
             }
-            return Mac.getInstance("HmacSHA256").apply { init(ks.getKey(ALIAS, null)) }
+            return Mac.getInstance("HmacSHA256").apply { init(readKey(ks)) }
                 .doFinal("duress/v1/device-secret".toByteArray())
         }
 
@@ -199,13 +207,13 @@ class DuressInstrumentedTest {
     @Test
     fun keystoreDeviceSecretBindsTheFile() {
         val ctx = InstrumentationRegistry.getInstrumentation().targetContext
-        fun deviceSecret() = TestDeviceSecret.get()
-
-        val secret = deviceSecret()
-        assertEquals(32, secret.size)
-        assertTrue("device secret must be stable", secret.contentEquals(deviceSecret()))
-
         val file = File(ctx.filesDir, "c7").apply { delete() }
+        TestDeviceSecret.delete()
+
+        val secret = TestDeviceSecret.get(file)
+        assertEquals(32, secret.size)
+        assertTrue("device secret must be stable", secret.contentEquals(TestDeviceSecret.get(file)))
+
         Vault.withFile(file.path, VaultConfig(secret, 0uL)).create(fast, b("2580"), prof("real"))
         assertEquals(vaultFileLen().toLong(), file.length())
         assertEquals("real", String(Vault.withFile(file.path, VaultConfig(secret, 0uL)).unlock(b("2580")).profile().secret))
@@ -217,6 +225,37 @@ class DuressInstrumentedTest {
     }
 
     /**
+     * A Keystore error that passes must not cost the user the vault: the key stays, and the next unlock works. Only a
+     * missing key counts as lost, and an existing vault never gets a new one.
+     */
+    @Test
+    fun passingKeystoreErrorKeepsTheKey() {
+        val file = File(InstrumentationRegistry.getInstrumentation().targetContext.filesDir, "c7-key").apply { delete() }
+        fun secret() = TestDeviceSecret.get(file)
+        fun open() = String(Vault.withFile(file.path, VaultConfig(secret(), 0uL)).unlock(b("2580")).profile().secret)
+        val readKey = TestDeviceSecret.readKey
+        TestDeviceSecret.delete()
+        try {
+            Vault.withFile(file.path, VaultConfig(secret(), 0uL)).create(fast, b("2580"), prof("real"))
+            var failures = 1
+            TestDeviceSecret.readKey = { ks ->
+                if (failures-- > 0) throw UnrecoverableKeyException("Keystore is busy") else readKey(ks)
+            }
+            assertThrows<UnrecoverableKeyException> { open() }
+            assertEquals("real", open())
+
+            TestDeviceSecret.delete()
+            assertThrows<DeviceKeyMissing> { open() }
+            assertThrows<DeviceKeyMissing> { open() } // the failed call created nothing
+            assertTrue(file.exists())
+        } finally {
+            TestDeviceSecret.readKey = readKey
+            TestDeviceSecret.delete()
+            file.delete()
+        }
+    }
+
+    /**
      * Many first calls at once (threads, isolates) must agree on one key. Without the recipe's synchronisation each
      * caller can generate, and the Keystore replaces the key under the same alias: a vault sealed in between would
      * become unreadable.
@@ -224,14 +263,15 @@ class DuressInstrumentedTest {
     @Test
     fun concurrentFirstDeviceSecretCallsAgree() {
         TestDeviceSecret.delete()
+        val noVault = File(InstrumentationRegistry.getInstrumentation().targetContext.filesDir, "c7-none")
         val threads = 8
         val start = CountDownLatch(1)
         val pool = Executors.newFixedThreadPool(threads)
         try {
-            val results = (1..threads).map { pool.submit<ByteArray> { start.await(); TestDeviceSecret.get() } }
+            val results = (1..threads).map { pool.submit<ByteArray> { start.await(); TestDeviceSecret.get(noVault) } }
             start.countDown()
             val secrets = results.map { it.get(60, TimeUnit.SECONDS) }
-            val after = TestDeviceSecret.get()
+            val after = TestDeviceSecret.get(noVault)
             for (s in secrets) assertTrue("every caller must get the surviving key's secret", s.contentEquals(after))
         } finally {
             pool.shutdownNow()

@@ -6,8 +6,9 @@ cd "$(dirname "$0")/.."
 export IPHONEOS_DEPLOYMENT_TARGET=15.0
 TARGETS="aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios"
 TARGET="$(scripts/cargo-target-dir.sh)"
+source scripts/release-rustflags.sh
 for t in $TARGETS; do
-  cargo build -p duress-ffi --release --locked --target "$t"
+  CARGO_ENCODED_RUSTFLAGS="$(release_rustflags)" cargo build -p duress-ffi --release --locked --target "$t"
 done
 
 # Swift bindings + C header/modulemap (the interface is the same for every target).

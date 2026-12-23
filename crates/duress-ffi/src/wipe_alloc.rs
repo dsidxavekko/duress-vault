@@ -62,13 +62,22 @@ mod tests {
         FREED.with(|f| std::mem::take(&mut *f.borrow_mut()))
     }
 
+    /// Fills a block that `alloc` has just returned.
+    unsafe fn fill(block: *mut u8, byte: u8, len: usize) {
+        if !block.is_null() {
+            std::ptr::write_bytes(block, byte, len);
+        } else {
+            panic!("out of memory");
+        }
+    }
+
     #[test]
     fn block_is_zero_when_freed() {
         let a = WipeOnFree(Recording);
         let layout = Layout::from_size_align(64, 8).unwrap();
         unsafe {
             let p = a.alloc(layout);
-            std::ptr::write_bytes(p, 0xA5, 64);
+            fill(p, 0xA5, 64);
             a.dealloc(p, layout);
         }
         assert_eq!(take_freed(), vec![vec![0u8; 64]]);
@@ -80,7 +89,7 @@ mod tests {
         let layout = Layout::from_size_align(16, 8).unwrap();
         unsafe {
             let p = a.alloc(layout);
-            std::ptr::write_bytes(p, 0x5A, 16);
+            fill(p, 0x5A, 16);
             let q = a.realloc(p, layout, 4096);
             let bigger = Layout::from_size_align(4096, 8).unwrap();
             assert_eq!(std::slice::from_raw_parts(q, 16), &[0x5A; 16], "contents must move");

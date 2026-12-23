@@ -27,6 +27,11 @@ class MemStorage implements VaultStorage {
   }
 }
 
+class ForgetfulStorage extends MemStorage {
+  @override
+  void store(Uint8List bytes) {}
+}
+
 void main() {
   late MemStorage st;
   late Vault v;
@@ -212,6 +217,42 @@ void main() {
       ),
       throwsA(isA<InvalidArgumentDuressException>()),
     );
+  });
+
+  test('a storage that keeps nothing is an error, not a success', () {
+    final forgetful = Vault.withStorage(
+      storage: ForgetfulStorage(),
+      config: noDelay,
+    );
+    expect(
+      () => forgetful.create(
+        config: fast,
+        primaryPin: b('1'),
+        profile: prof('x'),
+      ),
+      throwsA(isA<IoDuressException>()),
+    );
+  });
+
+  test('a device secret of zeros is refused', () {
+    final zeros = Vault.withStorage(
+      storage: MemStorage(),
+      config: VaultConfig(deviceSecret: Uint8List(32), minUnlockMs: 0),
+    );
+    expect(
+      () => zeros.create(config: fast, primaryPin: b('1'), profile: prof('x')),
+      throwsA(isA<InvalidArgumentDuressException>()),
+    );
+  });
+
+  test('a wiped vault refuses calls, its open session does not', () {
+    final session = v.unlock(pin: b('1379'));
+    v.wipe();
+    expect(
+      () => v.unlock(pin: b('1379')),
+      throwsA(isA<WipedDuressException>()),
+    );
+    expect(s(session.profile().secret), 'decoy');
   });
 
   test('wipe clears the handle; mnemonic as bytes', () {

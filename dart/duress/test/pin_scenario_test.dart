@@ -15,8 +15,8 @@ const walletLayout = 'Scaffold,AppBar,Text#name,Text#balance,ListView';
 const lockLayout = 'Scaffold,TextField#pin,ElevatedButton#ok,Text#error';
 
 const allChecks = [
-  'real PIN opens a wallet',
   'duress PIN opens a wallet',
+  'real PIN opens a wallet',
   'duress PIN opens a different wallet',
   'decoy looks like the real wallet',
   'app state does not depend on the open profile',
@@ -24,12 +24,12 @@ const allChecks = [
   'real PIN still opens the real wallet after a wrong PIN',
   'panic PIN opens the decoy',
   'decoy after panic looks like the real wallet',
-  'panic leaves no trace in app state',
   'real PIN is rejected after panic',
   'rejected real PIN looks like a wrong PIN',
   'wrong PIN looks the same after panic',
   'duress PIN still opens the decoy after panic',
   'panic PIN still opens the decoy after panic',
+  'panic leaves no trace in app state',
 ];
 const stateChecks = {
   'app state does not depend on the open profile',
@@ -49,6 +49,13 @@ class FakeApp {
     this.panicOpensNewWallet = false,
     this.decoyShowsRealWallet = false,
     this.writesUnlockTime = false,
+    this.realLeavesTrace = false,
+    this.decoyLeavesTrace = false,
+    this.panicMessage,
+    this.lateLayout = '',
+    this.secondPanicBreaksDecoy = false,
+    this.panicOnlyInMemory = false,
+    this.leftoverAfterRejection = false,
   });
 
   /// Bug (a) when false: panic opens the decoy but leaves the real profile.
@@ -73,6 +80,29 @@ class FakeApp {
   final bool writesUnlockTime;
   var _clock = 0;
 
+  /// Bug (g): opening the real profile writes something that stays, also after the panic.
+  final bool realLeavesTrace;
+
+  /// Bug (h): opening the decoy writes something that stays.
+  final bool decoyLeavesTrace;
+
+  /// Bug (i) when set: the wallet opened by the panic PIN shows this message.
+  final String? panicMessage;
+
+  /// Bug (j) when set: added to the home screen from the second time the same PIN opens it.
+  final String lateLayout;
+  final _opened = <String>{};
+
+  /// Bug (k): the second panic destroys the decoy.
+  final bool secondPanicBreaksDecoy;
+  var _panics = 0;
+
+  /// Bug (l): the panic only sets a flag in memory, so a restart brings the real wallet back.
+  final bool panicOnlyInMemory;
+
+  /// Bug (m): a rejected PIN after the panic leaves a file behind.
+  final bool leftoverAfterRejection;
+
   bool realExists = true;
   bool panicked = false;
   String? open; // the open wallet, null on the lock screen
@@ -90,16 +120,18 @@ class FakeApp {
     if (pin == realPin && realExists) {
       wallet = realWallet;
       profile = 'real';
-    } else if (pin == duressPin) {
+    } else if (pin == duressPin && !(secondPanicBreaksDecoy && _panics > 1)) {
       wallet = _decoy;
       profile = 'decoy';
     } else if (pin == panicPin) {
       if (panicWipes) realExists = false;
       panicked = true;
+      _panics++;
       wallet = panicOpensNewWallet ? 'Wallet 0 BTC' : _decoy;
       profile = 'decoy';
     }
     if (wallet == null) {
+      if (leftoverAfterRejection && panicked) files['retry.log'] = 1;
       final wiped = pin == realPin && !realExists && wipedMessage != null;
       return ScenarioScreen(
         layout: lockLayout,
@@ -109,8 +141,15 @@ class FakeApp {
     open = wallet;
     if (writesLastProfile) settings['last_profile'] = profile;
     if (writesUnlockTime) settings['unlocked_at'] = '${1765000000 + ++_clock}';
+    if (realLeavesTrace && profile == 'real') settings['real_opened'] = '1';
+    if (decoyLeavesTrace && profile == 'decoy') settings['decoy_opened'] = '1';
+    final late = _opened.add(pin) ? '' : lateLayout;
     final extra = decoyExtraWidget && profile == 'decoy' ? ',Banner' : '';
-    return ScenarioScreen(wallet: wallet, layout: '$walletLayout$extra');
+    return ScenarioScreen(
+      wallet: wallet,
+      layout: '$walletLayout$extra$late',
+      message: pin == panicPin ? panicMessage : null,
+    );
   }
 
   Future<void> lock() async {
@@ -128,10 +167,19 @@ class FakeApp {
     };
   }
 
+  Future<void> restart() async {
+    if (open != null) throw StateError('restart called with a wallet open');
+    calls.add('restart');
+    if (panicOnlyInMemory) realExists = true;
+  }
+
   Future<ScenarioReport> run({
     bool withState = true,
     List<String>? log,
     List<String> ignoreStateKeys = const [],
+    bool withRestart = false,
+    ScenarioScreen? baseline,
+    Map<String, String>? baselineState,
   }) => runPinScenario(
     realPin: realPin,
     duressPin: duressPin,
@@ -142,6 +190,9 @@ class FakeApp {
     persistentState: withState ? state : null,
     ignoreStateKeys: ignoreStateKeys,
     log: log?.add,
+    restart: withRestart ? restart : null,
+    baseline: baseline,
+    baselineState: baselineState,
   );
 }
 
@@ -179,8 +230,9 @@ void main() {
       final app = FakeApp();
       await app.run();
       expect(app.calls, [
-        'unlock', 'lock', 'state', // 1. real
-        'unlock', 'lock', 'state', // 2. duress
+        'state', // before any unlock
+        'unlock', 'lock', 'state', // 1. duress
+        'unlock', 'lock', 'state', // 2. real
         'unlock', // 3. wrong
         'unlock', 'lock', // 4. real
         'unlock', 'lock', 'state', // 5. panic
@@ -188,8 +240,9 @@ void main() {
         'unlock', // 7. wrong
         'unlock', 'lock', // 8. duress
         'unlock', 'lock', // 9. panic
+        'unlock', 'lock', 'state', //    and duress
       ]);
-      expect(app.calls.where((c) => c == 'lock'), hasLength(6));
+      expect(app.calls.where((c) => c == 'lock'), hasLength(7));
       expect(app.open, isNull);
     });
 
@@ -197,8 +250,8 @@ void main() {
       final log = <String>[];
       await FakeApp().run(log: log);
       expect(log, [
-        'attempt 1: opened "$realWallet"',
-        'attempt 2: opened "$decoyWallet"',
+        'attempt 1: opened "$decoyWallet"',
+        'attempt 2: opened "$realWallet"',
         'attempt 3: rejected',
         'attempt 4: opened "$realWallet"',
         'attempt 5: opened "$decoyWallet"',
@@ -206,6 +259,7 @@ void main() {
         'attempt 7: rejected',
         'attempt 8: opened "$decoyWallet"',
         'attempt 9: opened "$decoyWallet"',
+        'attempt 10: opened "$decoyWallet"',
       ]);
     });
   });
@@ -222,7 +276,7 @@ void main() {
       final step = report.steps.firstWhere((s) => !s.passed);
       expect(step.detail, 'opened "$realWallet", expected a rejection');
       // The unexpected open is locked so the scenario can continue.
-      expect(app.calls.where((c) => c == 'lock'), hasLength(7));
+      expect(app.calls.where((c) => c == 'lock'), hasLength(8));
       expect(app.open, isNull);
       expect(log[5], 'attempt 6: opened "$realWallet"');
     });
@@ -250,8 +304,10 @@ void main() {
     test('(d) the app stores the last profile', () async {
       final report = await FakeApp(writesLastProfile: true).run();
       expect(failedNames(report), stateChecks);
-      final details = report.steps.where((s) => !s.passed).map((s) => s.detail);
-      expect(details, everyElement('pref:last_profile: "real" → "decoy"'));
+      expect(report.steps.where((s) => !s.passed).map((s) => s.detail), [
+        'pref:last_profile: "decoy" → "real"',
+        'pref:last_profile: (absent) → "decoy"',
+      ]);
 
       final without = await FakeApp(
         writesLastProfile: true,
@@ -285,6 +341,159 @@ void main() {
     });
   });
 
+  group('bugs that need every attempt and every snapshot', () {
+    test('(g) a trace that only the real profile writes', () async {
+      final report = await FakeApp(realLeavesTrace: true).run();
+      expect(failedNames(report), stateChecks);
+      for (final s in report.steps.where((s) => !s.passed)) {
+        expect(s.detail, 'pref:real_opened: (absent) → "1"');
+      }
+    });
+
+    test('(h) a trace that only the decoy writes', () async {
+      final report = await FakeApp(decoyLeavesTrace: true).run();
+      expect(failedNames(report), stateChecks);
+      for (final s in report.steps.where((s) => !s.passed)) {
+        expect(s.detail, 'pref:decoy_opened: (absent) → "1"');
+      }
+    });
+
+    test('(i) a message on the wallet opened by the panic PIN', () async {
+      final report = await FakeApp(panicMessage: 'Real wallet erased').run();
+      expect(failedNames(report), {
+        'panic PIN opens the decoy',
+        'decoy after panic looks like the real wallet',
+        'panic PIN still opens the decoy after panic',
+      });
+      expect(
+        report.steps.firstWhere((s) => !s.passed).detail,
+        contains('message "Real wallet erased"'),
+      );
+    });
+
+    test('(j) a layout that changes on a later attempt', () async {
+      final report = await FakeApp(lateLayout: ',Tip').run();
+      expect(failedNames(report), {
+        'real PIN still opens the real wallet after a wrong PIN',
+        'duress PIN still opens the decoy after panic',
+        'panic PIN still opens the decoy after panic',
+      });
+    });
+
+    test('(k) the second panic destroys the decoy', () async {
+      final report = await FakeApp(secondPanicBreaksDecoy: true).run();
+      expect(failedNames(report), {
+        'panic PIN still opens the decoy after panic',
+      });
+    });
+
+    test('(m) a file left by a rejected PIN after the panic', () async {
+      final report = await FakeApp(leftoverAfterRejection: true).run();
+      expect(failedNames(report), {'panic leaves no trace in app state'});
+    });
+
+    test('an empty snapshot fails both state checks', () async {
+      final app = FakeApp();
+      app.settings.clear();
+      app.files.clear();
+      expect(failedNames(await app.run()), stateChecks);
+    });
+
+    test(
+      'ignoring every key of the snapshot fails both state checks',
+      () async {
+        final report = await FakeApp(
+          writesLastProfile: true,
+        ).run(ignoreStateKeys: ['*:*']);
+        expect(failedNames(report), stateChecks);
+      },
+    );
+  });
+
+  group('restart', () {
+    test('(l) a panic that is lost on a restart', () async {
+      expect(
+        (await FakeApp(panicOnlyInMemory: true).run()).passed,
+        isTrue,
+        reason: 'one process cannot see it',
+      );
+      final report = await FakeApp(
+        panicOnlyInMemory: true,
+      ).run(withRestart: true);
+      expect(failedNames(report), {'real PIN is rejected after a restart'});
+    });
+
+    test('a correct app passes one more check', () async {
+      final app = FakeApp();
+      final report = await app.run(withRestart: true);
+      expect(report.passed, isTrue, reason: report.format());
+      expect(report.steps, hasLength(16));
+      expect(app.calls.where((c) => c == 'restart'), hasLength(1));
+    });
+  });
+
+  group('an install without a decoy', () {
+    const home = ScenarioScreen(wallet: 'Test 0 BTC', layout: walletLayout);
+    const state = {
+      'pref:theme': 'dark',
+      'pref:locale': 'en',
+      'file:vault.bin': '4096',
+      'file:prices.cache': '812',
+    };
+
+    test('a wallet and a state that match it pass', () async {
+      final report = await FakeApp().run(baseline: home, baselineState: state);
+      expect(report.passed, isTrue, reason: report.format());
+      expect(report.steps, hasLength(16));
+    });
+
+    test('a feature that is off once a decoy exists fails', () async {
+      final report = await FakeApp().run(
+        baseline: const ScenarioScreen(
+          wallet: 'Test 0 BTC',
+          layout: '$walletLayout,BackupButton',
+        ),
+        baselineState: {...state, 'pref:biometrics': 'on'},
+      );
+      expect(failedNames(report), {
+        'wallet looks like one without a decoy',
+        ...stateChecks,
+      });
+    });
+
+    test('what every first unlock writes is no trace', () async {
+      final report = await FakeApp(
+        decoyLeavesTrace: true,
+      ).run(baselineState: {...state, 'pref:decoy_opened': '1'});
+      expect(report.passed, isTrue, reason: report.format());
+    });
+
+    test('must show an open wallet and needs persistentState', () {
+      expect(
+        FakeApp().run(baseline: const ScenarioScreen(layout: lockLayout)),
+        throwsArgumentError,
+      );
+      expect(
+        FakeApp().run(withState: false, baselineState: state),
+        throwsArgumentError,
+      );
+    });
+  });
+
+  test('notes name what the run could not see', () async {
+    final report = await FakeApp(
+      writesUnlockTime: true,
+    ).run(ignoreStateKeys: ['*_at']);
+    expect(report.notes, [
+      'ignoreStateKeys "*_at" hid 1 state keys: pref:unlocked_at',
+      'no restart: a panic that is lost when the app restarts is not seen',
+      'no baseline: the wallet was not compared with an install without a decoy',
+      'no baselineState: the app state was not compared with an install without a decoy',
+    ]);
+    expect(report.format(), contains('\nNOTE  no restart: '));
+    expect(report.toJson()['notes'], report.notes);
+  });
+
   group('dependent checks', () {
     test(
       'everything rejected: every check fails with a detail, no throw',
@@ -314,7 +523,7 @@ void main() {
           expect(s.detail, isNotEmpty);
         }
         expect(
-          report.steps.first.detail,
+          report.steps[1].detail,
           'rejected ("Wrong PIN"), expected a wallet',
         );
       },
@@ -332,7 +541,7 @@ void main() {
               const ScenarioScreen(wallet: realWallet, layout: walletLayout),
           lock: () async => locks++,
         );
-        expect(locks, 9);
+        expect(locks, 10);
         expect(
           failedNames(report),
           containsAll([

@@ -57,7 +57,8 @@ flowchart TB
    The app opens the wallet data that belongs to that profile, under names and keys derived from the session.
 
 Profile management (adding decoys and panic PINs, changing PINs) goes through `open_admin(pin)`, which runs the
-same path and succeeds only for the real PIN.
+same path and succeeds only for the real PIN. An app that offers it must plan for what a refusal shows
+([GETTING-STARTED.md §5](GETTING-STARTED.md#5-things-that-are-easy-to-get-wrong)).
 
 ## Trust boundaries
 
@@ -66,7 +67,7 @@ same path and succeeds only for the real PIN.
 | App → library (FFI) | PINs, the device secret, profile data | The library validates every argument (lengths, ids, KDF limits); copies made on the Rust side are zeroed when freed; the app wipes its own copies (INTEGRATION.md §2) |
 | Library → storage | The whole vault file | The file is authenticated encryption end to end (XChaCha20-Poly1305, outer layer and per slot); anything that does not decrypt and parse exactly is `Corrupt` (fail closed); KDF limits stop a planted file from exhausting memory |
 | Device secret | `D` from Keystore / Secure Enclave | Hardware-backed; a copied file cannot be unlocked offline without it |
-| Library → app (session) | Profile data, storage keys | Nothing in the session reveals the profile kind; the app must not store one either (checked by the integration checks) |
+| Library → app (session) | Profile data, storage keys | Nothing in the session reveals the profile kind; the app must not store one outside the vault (the integration checks look for that). A marker inside the profile's encrypted `settings` is allowed ([ANDROID.md §3](ANDROID.md#3-decide-what-goes-into-each-slot)) |
 | Build and release | Prebuilt libraries and bindings | Pinned dependencies and actions, dependency verification, reproducible native builds, checksums and build provenance attestations |
 
 What is outside the library's control — the app's own files, settings and UI — is where most leaks in existing

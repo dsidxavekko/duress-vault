@@ -200,14 +200,23 @@ final class DuressTests: XCTestCase {
         }
     }
 
-    /// Secure Enclave variant: P-256 key in the enclave, ECDH with a fixed app public key, HKDF to 32 bytes.
+    /// Secure Enclave variant: P-256 key in the enclave, ECDH with the fixed point, HKDF to 32 bytes.
     /// Run when available. Record the test destination separately to distinguish simulator and device results.
     func testSecureEnclaveDeviceSecretIsStable() throws {
         try XCTSkipUnless(SecureEnclave.isAvailable, "Secure Enclave unavailable on this target")
         let enclaveKey = try SecureEnclave.P256.KeyAgreement.PrivateKey()
-        let fixedPeer = P256.KeyAgreement.PrivateKey().publicKey  // in an app: a constant public key
+        // The fixed point of docs/INTEGRATION.md §1. Nobody knows its private half, because x is a hash. Never use the
+        // public half of a generated key pair instead: whoever has its private half can derive the secret.
+        let appPoint = Data([
+            0x04,
+            0xf6, 0xcd, 0x38, 0x04, 0x06, 0xdc, 0xa5, 0x62, 0xf2, 0x73, 0xd1, 0x04, 0x8e, 0x6f, 0x1d, 0x28,
+            0x02, 0xba, 0x6b, 0xa5, 0x8c, 0x22, 0xb2, 0x44, 0x2a, 0x38, 0x8f, 0xd4, 0xdd, 0xa5, 0x5d, 0x12,
+            0xda, 0xca, 0x80, 0x1b, 0x4c, 0xb5, 0xf0, 0xc9, 0x4a, 0xc1, 0xe1, 0xfc, 0x7c, 0x6f, 0x81, 0x3d,
+            0x39, 0x1b, 0xc5, 0x67, 0xd0, 0x76, 0x3b, 0xe2, 0x4a, 0x52, 0x78, 0xcb, 0xc3, 0x75, 0x11, 0x7c,
+        ])
+        let peer = try P256.KeyAgreement.PublicKey(x963Representation: appPoint)
         func derive() throws -> Data {
-            let shared = try enclaveKey.sharedSecretFromKeyAgreement(with: fixedPeer)
+            let shared = try enclaveKey.sharedSecretFromKeyAgreement(with: peer)
             return shared.hkdfDerivedSymmetricKey(
                 using: SHA256.self, salt: Data(), sharedInfo: Data("duress/v1/device-secret".utf8),
                 outputByteCount: 32

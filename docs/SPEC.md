@@ -113,12 +113,18 @@ Every read–change–write of the file — an unlock attempt or a management ca
 duration, so that no update is lost (a lost failed attempt would let guesses go uncounted). The lock covers every
 thread and every vault object on the same storage in the process, and other processes wherever the storage can
 reach them. The reference implementation's file storage uses an advisory lock on a separate empty file
-`<name>.lock`, since the vault file itself is replaced by rename on every write; its in-memory storage and storage
+`<name>.lock`, since the vault file itself is replaced by rename on every write. That file must never be deleted, not
+even with the vault: before every write the implementation checks that the file it locked is still the one at the path,
+and otherwise fails with an I/O error and writes nothing. Its in-memory storage and storage
 implemented by the application serialise within the process only, and an application whose own storage can be
 opened from several processes must serialise across them itself.
 
-1. Read the file and remove the outer layer. Any error → `Corrupt`.
+1. Read the file. No file → `NotInitialized`; a read error → `Io`; a version byte of 3 to 15 → `UnsupportedVersion` (a
+   newer version wrote it; nothing is written). A reader that knows only v1 returns it for 2 as well. Remove the outer layer; a wrong length, any other version byte or bytes
+   that do not decrypt → `Corrupt`. The version byte is read before anything is authenticated, so rare damage can also
+   look like a newer version.
 2. `failed_attempts += 1`, saturating at 2³²−1; **write the file synchronously** (atomically) before any PIN work (R4).
+   If the storage refuses this write, the attempt ends with `Io`: no PIN is checked and nothing is wiped.
 3. Compute `K` and `SK` — exactly one Argon2id per attempt.
 4. Try to decrypt **all** `SLOT_COUNT` slots in order 0..N−1 without early exit (R2). If several match (impossible
    in a well-formed file, since PINs are unique), the lowest index wins.
@@ -156,12 +162,14 @@ might open that decoy and cannot be re-pointed to the new key — its PIN would 
 instead of opening the decoy.
 
 The slot kind is stored inside the slot, so before `open_admin` grants management, and again before every management
-call, the primary slot's directory is checked against the file: every entry must name a distinct slot other than the
-primary's own, and that slot must decrypt under the entry's key with the entry's kind byte (it need not decode
-fully, so the damaged panic slot above stays manageable). Otherwise → `Corrupt`. A vault written by the library
-always passes: entries change in the same write as their slots, and every wipe that destroys a listed slot also
-destroys the primary. The check stops a decoy or panic slot re-sealed as `Primary` with a directory that points at
-slots its forger has no keys for (see §9 for what it cannot stop).
+call except the change of the real PIN, the primary slot's directory is checked against the file: every entry must
+name a distinct slot other than the primary's own, and that slot must decrypt under the entry's key with the entry's
+kind byte (it need not decode fully, so the damaged panic slot above stays manageable). Otherwise → `Corrupt`. A vault
+written by the library always passes: entries change in the same write as their slots, and every wipe that destroys a
+listed slot also destroys the primary. The check stops a decoy or panic slot re-sealed as `Primary` with a directory
+that points at slots its forger has no keys for (see §9 for what it cannot stop). Changing the real PIN re-seals only
+the primary's own slot and checks only that slot and that the new PIN opens no other one: an owner must be able to
+change the real PIN although another slot was damaged after `open_admin`.
 
 ## 6. Writing during a session (R8)
 
@@ -179,6 +187,10 @@ replaces both secret and settings. The session refreshes its cached profile afte
 
 - Wiping = overwriting a slot with fresh random bytes of the same size, in the same atomic write that re-encrypts
   the decoy (§5 step 7). That write cannot be half done: there is either the old file or the new one.
+- The wipe also does not happen if the storage refuses a write, for example on a full disk. If the counter write
+  fails, no PIN opens anything and a panic PIN changes nothing; if the second write fails, no session is returned
+  either, and the old file is normally still there ([I/O recovery](API.md#recovery-after-an-io-error)). The application
+  cannot tell these cases from the same failure with any other PIN, and must show the same text for all of them.
 - The attempt itself is two writes (§5): the counter first, then, after one Argon2id (≈ 0.2–0.4 s on phones), the
   result. If the process dies in between (killed, power lost), the file keeps the counted attempt and the real
   profile — the wipe never happened. This is deliberate: counting before the KDF means killing the app mid-attempt
@@ -186,23 +198,42 @@ replaces both secret and settings. The session refreshes its cached profile afte
   one, so they must kill every attempt, and then never see a wallet either; the next panic-PIN entry wipes.
 - Panic wipes the vault file's current version, nothing else: no copy of the file elsewhere (backup, snapshot), no
   old version still on the storage medium (§9), and no session already open in the app — a `Session` opened before
-  the panic keeps its profile until the app closes it, which it must do when the wallet locks.
+  the panic keeps its profile until the app closes it, which it must do when the wallet locks. A PIN prompt inside an
+  open wallet can trigger a panic too: if the PIN opens another profile, the application must close the open session
+  and lock (INTEGRATION.md §3).
 - The real profile's `storage_key` disappears with its slot — SDK files encrypted under it become unreadable
-  (crypto-shredding). The application MAY physically delete such files later, in the background, after showing the
-  decoy (R11).
+  (crypto-shredding). The application SHOULD leave such files alone: it cannot tell a session after a panic from an
+  ordinary decoy session, in which the files it cannot name belong to a real profile that still exists.
+- After a panic no slot can open management any more, and `create` refuses an existing file. Only deleting the vault
+  file and creating a new one makes the vault manageable again (INTEGRATION.md §6).
 - Entering the panic PIN again behaves the same way (opens the same decoy again).
 
 ## 8. File storage for SDKs (R10)
 
 `blob_name(logical) = hex(HMAC-SHA256(storage_key, "duress/v1/blob-name" || logical)[0..16])` — a neutral file
 name. The application encrypts file contents under `HKDF(storage_key, info = "duress/v1/blob-key")`. Recommended:
-the same number of files for every profile and a random write order (R12).
+the same number of files for every profile and a random write order (R12). The names hide which profile a file belongs
+to, not how many there are: with a known number of logical files, the directory listing gives the number of profiles
+that have files.
 
 ## 9. Limitations (honestly)
 
 - An attacker running code in the application's context (A5) or holding `D` sees the counter and can compare
   snapshots.
-- Counter: `Primary` resets it to 0, a decoy does not. With `D`, only someone holding `D` can see this. **Without
+- **Management tells a vault without a decoy from a decoy session.** `open_admin` succeeds only for `Primary`. Whoever
+  holds one PIN and finds a screen that needs `open_admin` learns whether it is the real PIN: it works in a vault
+  without other profiles and is refused in a decoy and after a panic. The format cannot hide this; an application that
+  offers such a screen does not hide that a decoy exists unless it is designed for it
+  ([GETTING-STARTED.md §5](GETTING-STARTED.md#5-things-that-are-easy-to-get-wrong)).
+- **Auto-wipe does the same.** `max_attempts` counts wrong PINs since the last unlock with the real PIN, not
+  consecutive ones. Wrong PINs entered in turns with the real PIN never add up; with a decoy or panic PIN they do, and
+  the vault is wiped in round N. The same sum of typing errors destroys the real profile of an owner who uses only the
+  decoy for a while.
+- **With `D`, one copy of the file and one PIN**, the `kind` byte of that PIN's slot is readable: real, decoy or panic.
+  Hiding the kind from the application (R7) does not hide it from someone who can decrypt the slot.
+- **A full disk stops every attempt**, a panic included (§7).
+- Counter: `Primary` resets it to 0, a decoy does not. With `D`, only someone holding `D` can see this in the file (with
+  auto-wipe on, the behaviour above shows it as well). **Without
   `D` everyone can:** the outer key is a public constant, so two copies of the file, taken before and after an
   unlock, show the counter (reset → real PIN, unchanged → decoy or panic, +1 → wrong PIN) and which inner slots
   changed (one re-sealed slot → an unlock; slots turned to fresh random bytes → a panic). §3's whitening hides none
@@ -243,6 +274,8 @@ the same number of files for every profile and a random write order (R12).
   primary ([v2 preview](#experimental-v2-profile-pin-rotation)).
 - PIN length is not hidden by the library — the UI must require manual confirmation (R14).
 - `SLOT_COUNT = 4` limits a vault to 1 real profile + up to 3 decoys/panic PINs.
+- The installed application shows that it *supports* duress PINs: the names of the library, its package and its
+  exported functions contain the word. The vault hides whether a second profile exists, not that the feature does.
 
 ## 10. Decisions (formerly open questions)
 
@@ -259,7 +292,9 @@ change. Slot kind `4` is reserved in case a wipe-only kind is needed in a future
 ### 10.2 After N failed attempts — optional wipe only; the library does no time-based lockout
 
 - `max_attempts` (wipe every slot) stays **disabled by default** (G4: the owner's mistakes must not destroy funds);
-  enable it only after the seed backup is confirmed.
+  enable it only after the seed backup is confirmed. It counts wrong PINs since the last unlock with the real PIN, which
+  has side effects in a vault with decoys (§9); whether to offer both together is the application's decision. Setting
+  `max_attempts` sets `failed_attempts` to 0.
 - There is no time-based lockout in the library: a phone has no trusted clock (the time can be changed), and a
   stored "locked until…" state is one more visible trace.
 - Guessing PINs through an unmodified application, one attempt at a time, is bounded by the cost of an attempt:
@@ -290,12 +325,13 @@ There is no lazy migration or mixed-version file.
 
 ### 10.5 A decoy cannot change its own PIN in v1
 
-A slot's key `SK` is derived from its PIN, and the same `SK` is stored in two places a decoy session cannot write:
-the real profile's directory and every panic slot that opens the decoy. A decoy that re-encrypted its own slot under
-a new PIN would leave both stale: the real PIN could no longer manage it, and a panic PIN would wipe the real profile
-and then fail to open the decoy (`Corrupt`), which breaks G3. So v1 changes a decoy's PIN only through `open_admin`
-(`change_pin(Profile(id))`), and an application must not offer "Change PIN" inside a decoy session that it cannot
-honour.
+A slot's key `SK` is derived from its PIN, and the same `SK` is stored in two places a decoy session cannot write: the
+real profile's directory and every panic slot that opens the decoy. A decoy that re-encrypted its own slot under a new
+PIN would leave both stale: the real PIN could no longer manage it, and a panic PIN would wipe the real profile and
+then fail to open the decoy (`Corrupt`), which breaks G3. So v1 changes a decoy's PIN only through `open_admin`
+(`change_pin(Profile(id))`). The application is not told which session it has, and a "Change PIN" that works for the
+only PIN of a vault without a decoy and fails for a decoy reveals the decoy. In v1 it belongs with the management
+functions (§9).
 
 The [v2 preview](#experimental-v2-profile-pin-rotation) separates the data key from the PIN-derived
 key so that the directory and panic references stay valid across a PIN change.
@@ -324,7 +360,7 @@ It passes all test vectors, and files it rewrites (including after a panic) are 
 | | Attacker | Capability | In scope |
 | --- | --- | --- | --- |
 | A1 | Street robber | Seconds to minutes; forces an unlock and a transfer | Yes, fully |
-| A2 | Checkpoint / border inspection | Minutes; browses apps and settings; may know that popular wallets have duress modes | Yes, fully |
+| A2 | Checkpoint / border inspection | Minutes; browses apps and settings; may know that popular wallets have duress modes | Yes for the vault and its timing. For the application only if no screen behaves differently in a decoy than in a wallet without one, management included (§9) |
 | A3 | Targeted attacker | Knows the xpub or the expected balance | Partly: a decoy does not help, only panic does |
 | A4 | Forensic lab | Seized phone, data extraction | No; at most the vault file reveals no structure without the PIN |
 | A5 | Malware on the device | Reads memory and input | No |
@@ -353,14 +389,13 @@ It passes all test vectors, and files it rewrites (including after a panic) are 
    that write can leave only the counted attempt. A fresh panic entry is then required (§7).
 10. **R10** Encrypted file storage for third-party SDKs with neutral names, so wallet databases do not reveal
     profiles.
-11. **R11** The same minimum unlock time for every outcome; heavy work (cleanup after panic) only after the profile is
-    shown.
+11. **R11** The same minimum unlock time for every outcome; heavy work only after the profile is shown.
 12. **R12** Use the same two ordered vault writes for every completed attempt (§5). A session save replaces
     the vault once (§6). For separate SDK files the app should keep the write count fixed and randomize order (§8).
 13. **R13** The vault key is sealed by hardware (Android StrongBox / Keystore, iOS Secure Enclave), so a copy of the
     files cannot be brute-forced offline.
-14. **R14** UI recommendations: manual PIN confirmation; biometrics behaviour; recent-apps screenshots, clipboard,
-    notifications, Android auto-backup; what is visible after a session ends.
+14. **R14** UI recommendations: manual PIN confirmation; locking in the background; biometrics behaviour; recent-apps
+    screenshots, clipboard, notifications, Android auto-backup; what is visible after a session ends.
 
 Note on R6 in this draft: decoy seeds can be derived with BIP-85 (`duress_core::bip85`, Coldcard-compatible
 indexes), and re-encryption of the opened slot plus the outer layer on every write (§3, §5) addresses the

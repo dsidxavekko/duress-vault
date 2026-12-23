@@ -24,22 +24,30 @@ every call that sets a PIN, and every call that changes the vault writes the fil
 
 | Method | Returns | Notes |
 | --- | --- | --- |
-| `Vault.withFile(path, config)` | `Vault` | The vault in one file. Locks `<path>.lock` for every operation, so several processes and isolates can share it. Pick a neutral name. |
-| `Vault.withStorage(storage, config)` | `Vault` | The vault in storage you implement (`VaultStorage`). All `withStorage` vaults in the process share one lock, so several `Vault` objects, threads or isolates on the same storage are safe; there is no cross-process lock. `load`/`store` must not call back into a vault. |
-| `Vault.withStorageAndLockFile(storage, lockPath, config)` | `Vault` | As `withStorage`, for storage more than one process can reach (an app and its extension or widget, a second process). Every operation locks the file at `lockPath`, which holds no data; every process must name the same path, and a symlink there is refused. Pick a neutral name. |
-| `isInitialized()` | `bool` | Whether the file exists. Says nothing about the number of profiles. |
-| `create(config, primaryPin, profile)` | `Admin` | Creates a vault with the real profile only. `AlreadyInitialized` if one exists. |
-| `unlock(pin)` | `Session` | Opens whichever profile `pin` belongs to. A panic PIN wipes its targets and returns the decoy it opens. Never reveals which kind was opened. |
+| `Vault.withFile(path, config)` | `Vault` | The vault in one file. Locks `<path>.lock` for every operation, so several processes and isolates can share it. Pick a neutral name. `<path>.lock` and `<path>.tmp` are the library's names: every write deletes whatever is at `<path>.tmp`, and the app must never delete `<path>.lock`, not even together with the vault, or two users of the vault can hold the lock at once. |
+| `Vault.withStorage(storage, config)` | `Vault` | The vault in storage you implement (`VaultStorage`). All `withStorage` vaults in the process share one lock, so several `Vault` objects or threads on the same storage are safe; there is no cross-process lock (use `withStorageAndLockFile`). The library reads every write back and fails with `Io` if the storage did not keep it. **Dart:** the vault, its sessions and its admin handles belong to the isolate that created them; an isolate that needs the vault builds its own on the same location, and several may do so at the same time. `load`/`store` must not call back into a vault. |
+| `Vault.withStorageAndLockFile(storage, lockPath, config)` | `Vault` | As `withStorage` (the Dart limit included), for storage more than one process can reach (an app and its extension or widget, a second process). Every operation locks the file at `lockPath`, which holds no data; every process must name the same path, and a symlink there is refused. Pick a neutral name. |
+| `delete()` | — | Deletes the vault, whatever it holds; `create` then works again. Waits for a running operation and keeps the lock file. Needs no PIN: ask for one, and for a confirmed backup, in the app. Only for `withFile`; with app storage it fails with `Io`. |
+| `wipe()` | — | Drops this vault's hold on the keys derived from the device secret; later calls fail with `Wiped`. Open sessions and admin handles keep working and hold the keys until they are wiped too. |
+| `isInitialized()` | `bool` | Whether the file exists. Says nothing about the number of profiles. Still `true` after a panic or an auto-wipe. |
+| `create(config, primaryPin, profile)` | `Admin` | Creates a vault with the real profile only. `AlreadyInitialized` if one exists. `wipe()` the returned `Admin` if you do not need it. |
+| `unlock(pin)` | `Session` | Opens whichever profile `pin` belongs to. A panic PIN wipes its targets and returns the decoy it opens. Never reveals which kind was opened. A PIN prompt inside an open wallet is no exception: a panic PIN wipes there too (the rule for such prompts is in INTEGRATION.md §3). |
 | `openAdmin(pin)` | `Admin` | Management. Only the real PIN succeeds; any other PIN behaves exactly like `unlock` (a panic PIN wipes) and then fails with `InvalidPin`. |
 
 Both `unlock` and `openAdmin` take at least `minUnlockMs`, whatever the outcome.
+
+**Lifetime.** A `Vault` keeps the keys derived from the device secret, which together with a copy of the file allow
+offline guessing. Release it when the wallet locks (Kotlin `close()`, Dart `dispose()`, Swift: drop the last reference).
+In Dart, a `Vault`, `Session` or `Admin` must not leave its isolate: Dart refuses to send one through a `SendPort` or to
+return one from `Isolate.run`. Start `Isolate.run` from a function that has no such variable: a closure can capture its
+neighbours, and Dart then refuses to start the isolate.
 
 ### VaultConfig
 
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `deviceSecret` | `null` | 32 bytes from hardware-backed storage (INTEGRATION.md §1). Without it a copied file can be brute-forced offline. Must be the same on every launch. |
-| `minUnlockMs` | `750` | Minimum duration of every `unlock`/`openAdmin`. Keep it above the slowest unlock on your users' devices. `0` turns the padding off and lets timing tell the PINs apart; the library accepts it (tests need it), so keeping it is the app's job. |
+| `minUnlockMs` | `750` | Minimum duration of every `unlock`/`openAdmin`. Keep it above the slowest unlock on your users' devices. At most 30,000; higher values are cut to that. `0` turns the padding off and lets timing tell the PINs apart; the library accepts it (tests need it), so keeping it is the app's job. |
 | `allowWithoutDeviceSecret` | `false` | Lets `addDecoy`/`addPanic` work without `deviceSecret`; otherwise they fail with `InvalidArgument`. Without a device secret a decoy and a panic PIN are not deniable: a copied file can be guessed offline, two copies show which outcome an unlock had, and anyone who can write the file can re-seal a slot whose PIN they know (SPEC §9). For tests, demos and platforms with no hardware-backed storage only; `duress-check` reports it as an error. Existing vaults keep opening either way. |
 
 ### CreateConfig and KdfConfig
@@ -49,7 +57,7 @@ Both `unlock` and `openAdmin` take at least `minUnlockMs`, whatever the outcome.
 | `kdf.mCostKib` | `65536` | Argon2id memory, KiB (64 MiB). Allowed 8·p … 262,144 (256 MiB). |
 | `kdf.tCost` | `3` | Argon2id passes. Allowed 1 … 8. |
 | `kdf.pCost` | `1` | Argon2id lanes. Allowed 1 … 4. |
-| `maxAttempts` | `0` | Wipe every slot after this many consecutive wrong PINs; `0` disables it. Offer only after a backup check. |
+| `maxAttempts` | `0` | Wipe every slot after this many wrong PINs since the last unlock with the **real** PIN; `0` disables it. A decoy or panic PIN does not reset the count, so typing errors add up while a decoy is in use, and alternating wrong PINs with a decoy PIN shows that it is one (INTEGRATION.md §6). Offer only after a backup check. |
 
 The KDF parameters are stored in the file and fixed at creation.
 
@@ -73,7 +81,7 @@ What `unlock` returns. The same type for the real profile and for decoys.
 | `blobName(logical)` | `String` | Neutral, per-profile file name for an SDK file, e.g. `blobName("bdk.sqlite")` → 32 hex characters. |
 | `blobKey()` | bytes (32) | Key for encrypting this profile's SDK files. Destroyed with the slot, so files under it become unreadable after a wipe. |
 | `storageKey()` | bytes (32) | The random per-profile key that `blobName` and `blobKey` are derived from. Prefer those two. |
-| `wipe()` | — | Wipes the session's key and profile on the Rust side now, instead of whenever the runtime finalises the object; every later call fails with `Wiped`. Call it when the wallet locks. Copies the app already took (`profile()`, keys) are still the app's to wipe. |
+| `wipe()` | — | Wipes the session's key and profile on the Rust side now, instead of whenever the runtime finalises the object; every later call fails with `Wiped`. Call it when the wallet locks. It waits for a call that is still running on the same handle, so keep it off the UI thread. Copies the app already took (`profile()`, keys) are still the app's to wipe. |
 
 ### Profile
 
@@ -94,14 +102,15 @@ opaque.
 | `profile()`, `save(profile)`, `saveIfUnchanged(profile)`, `blobName`, `blobKey` | | As on `Session`, for the real profile. |
 | `profiles()` | `List<ProfileInfo>` | Decoys and panic PINs: `id`, `kind` (`Decoy`/`Panic`), `opens` (the decoy a panic PIN opens; empty for a damaged panic slot, which can still be removed). In v1 a damaged panic slot blocks only changing a decoy's PIN (`InUse`). The list shows what the real profile's directory records, not whether each slot still reads: a damaged decoy (only a damaged or crafted file has one) is listed as a normal `Decoy`, `readDecoy` returns `Corrupt` for it, and it can be removed. |
 | `addDecoy(pin, profile)` | id | `PinInUse` if the PIN opens another profile, `NoFreeSlot` when all four slots are used. |
-| `addPanic(pin, opens, alsoWipe)` | id | Panic PIN that wipes the real profile (plus the profiles in `alsoWipe`) and opens decoy `opens`. Cannot wipe the decoy it opens. |
+| `addPanic(pin, opens, alsoWipe)` | id | Panic PIN that wipes the real profile (plus the profiles in `alsoWipe`) and opens decoy `opens`. Cannot wipe the decoy it opens. The library does not check how similar the PINs are: refuse one that is a typing error away from the real or a decoy PIN (INTEGRATION.md §3). |
 | `readDecoy(id)` | `Profile` | `Corrupt` for a damaged decoy (see `profiles()`). |
 | `updateDecoy(id, profile)` | — | Keeps the decoy's `storageKey`, so its SDK files stay valid. |
-| `remove(id)` | — | Removes a decoy or panic PIN and wipes its slot. `InUse` while a panic PIN still opens that decoy. |
+| `remove(id)` | — | Removes a decoy or panic PIN and wipes its slot. `InUse` while a panic PIN still opens that decoy. Does not touch the decoy's SDK files; to delete them, compute their names with `blobNameOf` first, and delete only those. |
+| `blobNameOf(id, logical)` | `String` | `Session.blobName` of a decoy, without its PIN. |
 | `changePrimaryPin(newPin)` | — | On v2 the real profile also gets a new data key. |
 | `changeProfilePin(id, newPin)` | — | `id` may be a decoy or a panic PIN. For a decoy: panic PINs that open it keep working. For a panic PIN: only its PIN changes; it still opens the same decoy and wipes the same profiles. `PinInUse` if `newPin` is already in use; in v1, `InUse` for a decoy while a damaged panic PIN exists (it cannot be re-pointed). On v2 the profile also gets a new data key; while a damaged panic PIN exists the change still works but keeps the old key. |
-| `setMaxAttempts(n)` | — | `0` disables auto-wipe. `1` wipes the vault on the first wrong PIN; offer at least 3, and only after the seed backup is confirmed. |
-| `wipe()` | — | As on `Session`: wipes the real profile, its key and the vault directory on the Rust side now. Call it as soon as management is done. |
+| `setMaxAttempts(n)` | — | Starts a new count. `0` disables auto-wipe. `1` wipes the vault on the first wrong PIN; offer at least 3, and only after the seed backup is confirmed. See `maxAttempts` above for what is counted and why it does not go well with decoys. |
+| `wipe()` | — | As on `Session`: wipes the real profile, its key and the vault directory on the Rust side now. Call it as soon as management is done. Waits for a running call on the same handle, for example a PIN change with its Argon2id. |
 
 ## Experimental v2
 
@@ -163,12 +172,12 @@ For the screen your app shows, see [INTEGRATION.md §3](INTEGRATION.md#3-ui-beha
 | Method | Contract |
 | --- | --- |
 | `load()` | The stored bytes, or `null` if nothing was stored yet. |
-| `store(bytes)` | Replace the bytes **atomically**: a reader sees the old or the new content, never a mix. |
+| `store(bytes)` | Replace the bytes **atomically**: a reader sees the old or the new content, never a mix. Return only when they are **on disk** (`fsync` of the file and, after a rename, of its directory; a database commit with full synchronisation). The attempt counter and the panic wipe rely on it: a write that is lost in a power cut gives back a guess or the wiped profile. |
 
-Throw `StorageError.Failed` on I/O errors. If more than one process can reach the storage, use `Vault.withStorageAndLockFile`, serialise writers
-yourself, or use `Vault.withFile`. Never return an older version than the last one stored (no restore from
-snapshots, backups or a write-ahead log): the failed-attempt counter lives in these bytes, and rolling them back
-undoes counted attempts.
+Throw `StorageError.Failed` on I/O errors, a full disk included. If more than one process can reach the storage, use
+`Vault.withStorageAndLockFile`, serialise writers yourself, or use `Vault.withFile`. Never return an older version
+than the last one stored (no restore from snapshots, backups or a write-ahead log): the failed-attempt counter lives
+in these bytes, and rolling them back undoes counted attempts.
 
 ### Checking an implementation
 
@@ -176,7 +185,8 @@ undoes counted attempts.
 and returns one `StorageCheck` (`name`, `outcome`, `detail`) per check; `outcome` is `passed`, `warning`, `failed` or
 `skipped`. Call it from an instrumented test or a debug build, on a **new, empty** location of the same kind the app
 uses (same file API, database or keychain class). It writes test data and leaves it behind; storage that already
-holds anything is refused before anything is written. Never call it on the vault itself.
+holds anything is refused before anything is written. Never call it on the vault itself. **Not tested:** whether the
+bytes are on disk when `store` returns. No check in a running process can see that.
 
 | Check | Fails when |
 | --- | --- |
@@ -199,8 +209,8 @@ there a `Storage` whose `lock` takes nothing gets a `warning` from `lock_exclude
 | --- | --- | --- |
 | `InvalidPin` | Wrong PIN; also `openAdmin` with a decoy or panic PIN (after behaving like `unlock`). | On unlock, show one generic "Wrong PIN". For preview operations see [Experimental v2](#experimental-v2). |
 | `NotInitialized` | No vault file yet. | Run first-launch setup. |
-| `AlreadyInitialized` | `create` on an existing vault. | Open it instead. |
-| `Corrupt` | The file is damaged, or was sealed with another device secret (app reinstalled, key lost, file copied from another phone). A panic PIN whose own slot is damaged also returns `Corrupt`, after wiping every other profile. From `Session.save`, `Session.setSettings` or an `Admin` call it can also mean **this handle is stale**: its slot changed through another handle (a PIN change, a removal, a panic). | From `unlock`/`openAdmin`: treat the vault as lost on this device and offer restore from the seed backup; do not delete the file automatically. From a session or admin call: drop the handle and unlock again; only if that fresh `unlock` also returns `Corrupt` is the vault unreadable. Never offer a reset on a stale handle's error. |
+| `AlreadyInitialized` | `create` on an existing vault, also one without a real profile after a panic or an auto-wipe. | Open it instead. The way back after a panic is in [INTEGRATION.md §6](INTEGRATION.md#after-a-panic). |
+| `Corrupt` | The file is damaged, or was sealed with another device secret (key lost or replaced, file copied from another phone or restored from a backup). A panic PIN whose own slot is damaged also returns `Corrupt`, after wiping every other profile. From `Session.save`, `Session.setSettings` or an `Admin` call it can also mean **this handle is stale**: its slot changed through another handle (a PIN change, a removal, a panic). | From `unlock`/`openAdmin`: first read the first byte of the file. If it is not `0x01`, a newer version of the app wrote it: say "Update the app" and keep the file. Otherwise treat the vault as lost on this device and offer restore from the seed backup; do not delete the file automatically. From a session or admin call: drop the handle and unlock again; only if that fresh `unlock` also returns `Corrupt` is the vault unreadable. Never offer a reset on a stale handle's error. |
 | `ProfileTooLarge` | `secret` + `settings` above the limit. | Move bulky data into SDK files (`blobName`/`blobKey`). |
 | `PinInUse` | An occupied slot already uses the proposed PIN. | Ask for a different PIN. This applies to admin calls and v2 session PIN changes; from a session the refusal uses up one of the [limited changes](#pin-changes-from-a-session). |
 | `PinChangeLimit` | v2 `Session.changePin` after 5 attempts since the last primary unlock. | Show the same message for every profile and do not give the reason. See [PIN changes from a session](#pin-changes-from-a-session). |
@@ -208,14 +218,16 @@ there a `Storage` whose `lock` takes nothing gets a `warning` from `lock_exclude
 | `UnknownProfile` | An id not in `profiles()`. | Refresh the list. |
 | `InUse` | Removing a decoy that a panic PIN still opens, or (v1 only) changing a decoy's PIN while a damaged panic PIN (listed without `opens`) exists. | Remove or re-point that panic PIN first; remove a damaged one. |
 | `InvalidArgument` | A v1 session attempted PIN rotation, or bad parameters (empty PIN, device secret not 32 bytes, KDF out of bounds, panic PIN that would wipe its own decoy). | Programming error. |
-| `Kdf` | Argon2id failed (e.g. out of memory). | Retry later; report. |
-| `Io` | The file could not be read or written. | Preserve the file. Close existing handles and check persisted state before deciding whether to retry. See below. |
+| `UnsupportedVersion` | A newer version of the app wrote the file. It is not damaged. | Ask the user to update the app; never offer a reset. |
+| `Kdf` | Argon2id refused its parameters, or its memory (64 MiB, `mCostKib`) could not be allocated; the attempt stays counted. A system that promises more memory than it has can still end the process instead. | Report it. Keep `mCostKib` at the default on phones with little memory. |
+| `Io` | The file could not be read or written, for example on a full phone. At the lock screen no PIN opens anything then, and a panic PIN may have wiped nothing. | At the lock screen show one fixed text, the same for every PIN, without `msg` (INTEGRATION.md §3). Preserve the file. Close existing handles and check persisted state before deciding whether to retry. See below. |
 | `Wiped` | A call on a `Session` or `Admin` after its `wipe()`. | Programming error: unlock again. |
 
 ### Recovery after an I/O error
 
 Each replacement is atomic. An operation can perform several replacements. If the final unlock write fails,
-the counter write may already have counted the attempt. Even a single replacement can become visible before
+the counter write may already have counted the attempt. If the counter write fails, the attempt ends there: no PIN is
+checked, and a panic PIN wipes nothing. Even a single replacement can become visible before
 a directory sync fails. A PIN change may therefore have taken effect despite the error.
 
 Stop automatic retries, retain the file and resolve the storage problem. Reopen the vault and reconcile the

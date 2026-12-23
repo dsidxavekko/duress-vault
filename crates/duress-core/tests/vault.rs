@@ -1225,3 +1225,114 @@ fn conformance_finds_a_storage_that_cannot_hold_a_v2_file() {
     let failed: Vec<_> = checks.iter().filter(|c| c.outcome == Outcome::Failed).map(|c| c.name).collect();
     assert_eq!(failed, ["round_trip", "binary_safe", "replaces"], "{checks:?}");
 }
+
+/// Management refuses an empty new PIN before it reads the vault.
+#[test]
+fn management_rejects_an_empty_pin_without_touching_storage() {
+    let (v, st, d) = setup();
+    let mut a = v.open_admin(PRIMARY).unwrap();
+    let count = || (st.loads.load(Ordering::SeqCst), st.stores.load(Ordering::SeqCst));
+    let before = count();
+    assert!(matches!(a.add_decoy(b"", p("x")), Err(Error::InvalidArgument(_))));
+    assert!(matches!(a.add_panic(b"", d, &[]), Err(Error::InvalidArgument(_))));
+    assert!(matches!(a.change_pin(PinTarget::Primary, b""), Err(Error::InvalidArgument(_))));
+    assert!(matches!(a.change_pin(PinTarget::Profile(d), b""), Err(Error::InvalidArgument(_))));
+    assert_eq!(count(), before);
+}
+
+/// 32 zero bytes are what a failed key fetch or a buffer wiped too early leaves behind, and they give the same outer
+/// key as no secret at all. No new vault and no new decoy or panic PIN is built on them, but a vault that already
+/// exists stays readable.
+#[test]
+fn an_all_zero_device_secret_counts_as_missing() {
+    let with = |device_secret, allow| VaultOptions {
+        device_secret,
+        min_unlock_duration: Duration::ZERO,
+        allow_without_device_secret: allow,
+    };
+    let st = Arc::new(MemoryStorage::new());
+    for allow in [false, true] {
+        let v = Vault::new(st.clone(), with(Some([0; 32]), allow));
+        assert!(matches!(v.create(fast(), PRIMARY, p("real")), Err(Error::InvalidArgument(_))));
+        assert!(st.snapshot().is_none());
+    }
+    // Any other secret is accepted, a repeated byte included: the test vectors use such secrets.
+    Vault::new(st, with(Some([1; 32]), false)).create(fast(), PRIMARY, p("real")).unwrap();
+}
+
+/// A file of a newer version is not damage: it has its own error for every call and is never written, so an app does
+/// not answer an app downgrade with "restore from the seed".
+#[test]
+fn a_file_of_a_newer_version_has_its_own_error() {
+    let (v, st, _) = setup();
+    let original = st.inner.snapshot().unwrap();
+    let with = |version: u8, len: usize| {
+        let mut f = original.clone();
+        f.resize(len, 0);
+        f[0] = version;
+        f
+    };
+    let mut session = v.unlock(PRIMARY).unwrap();
+    for file in [with(3, FILE_LEN), with(3, V2_FILE_LEN), with(4, 1), with(15, FILE_LEN - 1)] {
+        st.inner.replace(Some(file.clone()));
+        assert!(matches!(v.unlock(PRIMARY), Err(Error::UnsupportedVersion)));
+        assert!(matches!(v.open_admin(b"9999"), Err(Error::UnsupportedVersion)));
+        assert!(matches!(session.set_settings(b"x".to_vec()), Err(Error::UnsupportedVersion)));
+        assert!(matches!(v.create(fast(), PRIMARY, p("real")), Err(Error::AlreadyInitialized)));
+        assert_eq!(st.inner.snapshot().unwrap(), file);
+    }
+    // Version 0 never existed, a high byte is damage, and versions 1 and 2 have one length each.
+    let damaged = [with(0, FILE_LEN), with(16, FILE_LEN), with(0xff, FILE_LEN), with(1, FILE_LEN + 1), with(1, 1)];
+    let damaged_v2 = [with(1, V2_FILE_LEN), with(2, FILE_LEN), with(2, V2_FILE_LEN), with(2, 1)];
+    for file in damaged.into_iter().chain(damaged_v2) {
+        st.inner.replace(Some(file));
+        assert!(matches!(v.unlock(PRIMARY), Err(Error::Corrupt)));
+    }
+}
+
+/// The names of a decoy's files are available to the primary profile, so that removing the decoy can delete exactly
+/// those files.
+#[test]
+fn admin_names_a_decoys_files() {
+    let (v, st, d) = setup();
+    let a = v.open_admin(PRIMARY).unwrap();
+    let expected = v.unlock(DECOY).unwrap().blob_name("db");
+    let before = st.inner.snapshot();
+    assert_eq!(a.blob_name(d, "db").unwrap(), expected);
+    assert_ne!(a.blob_name(d, "db").unwrap(), a.session().blob_name("db"));
+    let panic = a.profiles().unwrap().into_iter().find(|i| i.kind == ProfileKind::Panic).unwrap().id;
+    assert!(matches!(a.blob_name(panic, "db"), Err(Error::InvalidArgument(_))));
+    let free =
+        (0..=SLOT_COUNT as u8).map(ProfileId::from_raw).find(|i| a.profiles().unwrap().iter().all(|p| p.id != *i));
+    assert!(matches!(a.blob_name(free.unwrap(), "db"), Err(Error::UnknownProfile)));
+    assert_eq!(st.inner.snapshot(), before);
+}
+
+#[test]
+fn delete_removes_the_vault_and_a_new_one_can_be_created() {
+    let st = Arc::new(MemoryStorage::new());
+    let v = Vault::new(st.clone(), opts());
+    v.delete().unwrap(); // nothing there: not an error
+    let mut old = v.create(fast(), PRIMARY, p("real")).unwrap();
+    v.delete().unwrap();
+    assert!(!v.is_initialized().unwrap());
+    assert!(matches!(v.unlock(PRIMARY), Err(Error::NotInitialized)));
+    assert!(matches!(old.session_mut().set_settings(b"x".to_vec()), Err(Error::NotInitialized)));
+    assert!(st.snapshot().is_none(), "a session of the deleted vault wrote it back");
+
+    v.create(fast(), PRIMARY, p("new")).unwrap();
+    assert!(matches!(old.session_mut().set_settings(b"x".to_vec()), Err(Error::Corrupt)));
+    assert_eq!(secret(&v, PRIMARY).unwrap(), "new");
+    // A damaged vault can be deleted too.
+    st.replace(Some(vec![0xff; 10]));
+    v.delete().unwrap();
+    assert!(st.snapshot().is_none());
+}
+
+/// A storage that does not implement `delete` says so and keeps its data.
+#[test]
+fn delete_is_an_error_where_the_storage_does_not_support_it() {
+    let (v, st, _) = setup();
+    assert!(matches!(v.delete(), Err(Error::Io(e)) if e.kind() == io::ErrorKind::Unsupported));
+    assert!(st.inner.snapshot().is_some());
+}

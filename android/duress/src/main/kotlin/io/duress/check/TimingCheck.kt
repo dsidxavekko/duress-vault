@@ -20,7 +20,11 @@ import kotlin.random.Random
  * val report = measureUnlockTiming(
  *     pins = linkedMapOf("real" to real, "duress" to duress, "panic" to panic, "wrong" to "999999"),
  *     reset = { restoreTestVault(); showLockScreen() }, // the panic wipes: start every sample from the same state
- *     unlock = { pin -> enterPinAndWaitForResult(pin) },
+ *     prepare = { pin -> enterPin(pin) },               // typing is not measured
+ *     unlock = { confirmAndWaitForResult() },
+ *     shown = { openWalletNameOrNull() },               // null on the lock screen
+ *     // What each PIN must open: a sample that did something else stops the measurement.
+ *     expected = mapOf("real" to "Savings", "duress" to "Everyday", "panic" to "Everyday", "wrong" to null),
  * )
  * Log.i("DuressCheck", report.toReportLine(device = "android", runId = runId)) // test builds only: the line names PIN roles
  * assertTrue(report.format(), report.passed)
@@ -82,7 +86,12 @@ data class TimingPair(val a: String, val b: String, val t: Double) {
 }
 
 /** Durations in milliseconds per outcome label (label order = insertion order) and the verdict over them. */
-class TimingReport(val millis: Map<String, List<Double>>, val threshold: Double = DEFAULT_TIMING_THRESHOLD) {
+class TimingReport(
+    val millis: Map<String, List<Double>>,
+    val threshold: Double = DEFAULT_TIMING_THRESHOLD,
+    /** What makes this measurement weaker than it could be. They do not change the result. */
+    val notes: List<String> = emptyList(),
+) {
     val pairs: List<TimingPair>
         get() {
             val labels = millis.keys.toList()
@@ -113,7 +122,7 @@ class TimingReport(val millis: Map<String, List<Double>>, val threshold: Double 
         }
         return (
             millis.map { (label, xs) -> "${label.padStart(width)}: median ${fmt(median(xs), 1)} ms, n = ${xs.size}" } +
-                pairs.map { it.toString() } + verdict
+                pairs.map { it.toString() } + notes.map { "NOTE  $it" } + verdict
             ).joinToString("\n")
     }
 
@@ -124,7 +133,7 @@ class TimingReport(val millis: Map<String, List<Double>>, val threshold: Double 
      */
     fun toJson(): Map<String, Any?> {
         fun pair(p: TimingPair) = linkedMapOf<String, Any?>("a" to p.a, "b" to p.b, "t" to reportT(p.t))
-        return linkedMapOf(
+        return linkedMapOf<String, Any?>(
             "check" to "unlock-timing",
             "result" to if (passed) "pass" else "fail",
             "threshold" to threshold,
@@ -133,7 +142,7 @@ class TimingReport(val millis: Map<String, List<Double>>, val threshold: Double 
             },
             "pairs" to pairs.map { pair(it) },
             "worst" to pair(worst),
-        )
+        ).apply { if (notes.isNotEmpty()) put("notes", notes) }
     }
 
     /** One log line for `duress_check.py --device-report`. */
@@ -159,12 +168,20 @@ private fun signed(t: Double): String = (if (t >= 0) "+" else "") + fmt(t, 2)
  * Measures the app's unlock time for every outcome in [pins] (label → PIN, at least 2), [samples] times each, in one
  * order shuffled with [seed]. Before each sample [reset] brings the app back to the same state (a fresh test vault,
  * the lock screen) and [prepare], if given, types the PIN without confirming; the clock then runs only around
- * [unlock], which confirms the PIN and returns once the result is on screen. [clockNanos] is for tests.
+ * [unlock], which confirms the PIN and returns once the result is on screen. Without [prepare] the noise of typing can
+ * hide a real difference, and the report says so. [clockNanos] is for tests.
+ *
+ * [shown] is called after every sample and is not timed: it identifies the open wallet (its name and balance, for
+ * example), or returns null when the PIN was rejected. The result must equal `expected[label]`; otherwise the sample did
+ * not measure what its label says (a [reset] that does not restore the vault, for example) and the call ends with an
+ * [IllegalStateException] that names the label, never the PIN. [expected] needs exactly the labels of [pins].
  */
 fun measureUnlockTiming(
     pins: Map<String, String>,
     reset: () -> Unit,
     unlock: (pin: String) -> Unit,
+    shown: () -> String?,
+    expected: Map<String, String?>,
     prepare: ((pin: String) -> Unit)? = null,
     samples: Int = 30,
     seed: Long = 0x2545f491,
@@ -179,6 +196,7 @@ fun measureUnlockTiming(
         val other = seen.put(pin, label)
         require(other == null) { "\"$other\" and \"$label\" share the same PIN" }
     }
+    require(expected.keys == pins.keys) { "expected needs the same labels as pins" }
     val order = pins.keys.flatMap { label -> List(samples) { label } }.toMutableList()
     order.shuffle(Random(seed))
     val millis = pins.keys.associateWithTo(LinkedHashMap()) { ArrayList<Double>() }
@@ -189,8 +207,22 @@ fun measureUnlockTiming(
         val start = clockNanos()
         unlock(pin)
         val ms = (clockNanos() - start) / 1e6
+        val wallet = shown()
+        check(wallet == expected[label]) {
+            fun describe(w: String?) = if (w == null) "a rejection" else "\"$w\""
+            "sample ${index + 1} ($label) showed ${describe(wallet)}, expected ${describe(expected[label])}: " +
+                "does reset restore the vault?"
+        }
         millis.getValue(label).add(ms)
         onSample?.invoke(label, index, order.size, ms)
     }
-    return TimingReport(millis, threshold)
+    return TimingReport(
+        millis,
+        threshold,
+        if (prepare == null) {
+            listOf("no prepare: typing the PIN is part of the measured time and can hide a difference")
+        } else {
+            emptyList()
+        },
+    )
 }

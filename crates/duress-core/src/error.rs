@@ -29,6 +29,11 @@ pub enum Error {
     InvalidArgument(&'static str),
     #[error("key derivation failed")]
     Kdf,
+    /// The file names a format version this build does not know: a newer version of the app wrote it. The data is not
+    /// damaged, so never answer this with a reset; ask the user to update the app. The version byte is read before
+    /// anything is authenticated, so a damaged file can in rare cases report this too.
+    #[error("vault was written by a newer version; update the app")]
+    UnsupportedVersion,
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }

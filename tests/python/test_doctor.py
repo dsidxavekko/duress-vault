@@ -22,6 +22,54 @@ class Doctor(unittest.TestCase):
         self.assertFalse(check("", "cargo", (1, 89)))
         self.assertTrue(check("javac 21", "javac", (21, 0)))
 
+    def stub_tools(self, **outputs):
+        """A PATH with only these programs; each prints its bytes and succeeds."""
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        for name, output in outputs.items():
+            tool = Path(folder.name, name)
+            Path(folder.name, name + ".txt").write_bytes(output)
+            tool.write_text(f'#!/bin/sh\n/bin/cat "{tool}.txt"\n')
+            tool.chmod(0o755)
+        return patch.dict(os.environ, {"PATH": folder.name}, clear=True)
+
+    def test_tool_output_that_is_not_utf8(self):
+        with self.stub_tools(rustc=b"rustc 1.98.0 (caf\xe9)\n", git=b"git \xff\n"):
+            checks = dict(doctor["checks"](set()))
+        self.assertTrue(checks["Rust >= 1.89"])
+        self.assertTrue(checks["Git"])
+
+    def test_android_needs_a_rust_that_can_lock_files(self):
+        label = "Rust >= 1.98 (Android)"
+        for version, ok in (("1.89.0", False), ("1.97.1", False), ("1.98.0", True), ("1.100.1", True)):
+            with self.subTest(version=version), self.stub_tools(rustc=f"rustc {version} (build)\n".encode()):
+                self.assertIs(dict(doctor["checks"]({"android", "ios"}))[label], ok)
+                for platforms in (set(), {"ios"}, {"dart"}):
+                    checks = dict(doctor["checks"](platforms))
+                    self.assertTrue(checks["Rust >= 1.89"])
+                    self.assertNotIn(label, checks)
+        self.assertIn("cannot lock files on Android", doctor["remedy"](label))
+
+    def test_cargo_ndk_version(self):
+        for output, ok in (("cargo-ndk 4.1.2", True), ("cargo-ndk 4.0.0", False), ("cargo-ndk 3.5.4", False)):
+            with self.subTest(output=output), self.stub_tools(cargo=output.encode()):
+                self.assertIs(dict(doctor["checks"]({"android"}))["cargo-ndk >= 4.1"], ok)
+
+    def test_targets_are_those_of_the_active_compiler(self):
+        # rustup can list a target of its default toolchain that the rustc on PATH does not have, and rustc prints a
+        # directory whether or not the target is installed.
+        label = "Rust target aarch64-linux-android"
+        with tempfile.TemporaryDirectory() as d:
+            for lib, files, ok in (("missing", None, False), ("empty", [], False), ("full", ["libstd-1a2b.rlib"], True)):
+                path = Path(d, lib)
+                if files is not None:
+                    path.mkdir()
+                    for f in files:
+                        (path / f).touch()
+                with self.subTest(lib=lib), self.stub_tools(rustc=f"{path}\n".encode(),
+                                                            rustup=b"aarch64-linux-android\n"):
+                    self.assertIs(dict(doctor["checks"]({"android"}))[label], ok)
+
     def test_version_ignores_numbers_in_diagnostics(self):
         check = doctor["version_ok"]
         warning = "Picked up JAVA_TOOL_OPTIONS: -XX:MaxRAMPercentage=75.0\n"

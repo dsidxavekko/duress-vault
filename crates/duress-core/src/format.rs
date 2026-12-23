@@ -6,6 +6,10 @@ use crate::crypto::{self, Key};
 use crate::error::{Error, Result};
 
 pub const VERSION: u8 = 0x01;
+/// Version bytes read as "written by a newer version of the library" rather than as damage. Versions count up by one,
+/// so a small range is enough, and random damage rarely lands in it.
+/// Versions 1 and 2 are known here.
+pub const NEWER_VERSIONS: std::ops::RangeInclusive<u8> = 0x03..=0x0f;
 pub const SLOT_COUNT: usize = 4;
 pub const SLOT_PLAINTEXT_LEN: usize = 4096;
 pub const NONCE_LEN: usize = 24;
@@ -361,7 +365,9 @@ impl SlotContent {
                 if n > SLOT_COUNT - 1 {
                     return Err(Error::Corrupt);
                 }
-                let mut dir = Vec::with_capacity(n);
+                // Room for every entry a directory can have: a push that reallocates would free the old block with the
+                // other profiles' keys in it.
+                let mut dir = Vec::with_capacity(SLOT_COUNT - 1);
                 for _ in 0..n {
                     let index = r.index()?;
                     let kind = SlotKind::from_u8(r.u8()?)?;

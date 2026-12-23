@@ -93,3 +93,21 @@ fn primary_resets_a_saturated_counter() {
     v.unlock(PRIMARY).unwrap();
     assert_eq!(counter(&st), 0);
 }
+
+/// Setting the limit starts a new count: failures from before the call must not bring the wipe closer than the limit
+/// the owner has just chosen.
+#[test]
+fn setting_the_limit_resets_the_counter() {
+    let (v, st) = setup();
+    let mut admin = v.open_admin(PRIMARY).unwrap();
+    for _ in 0..5 {
+        assert!(matches!(v.unlock(b"9999"), Err(Error::InvalidPin)));
+    }
+    assert_eq!(counter(&st), 5);
+    admin.set_max_attempts(3).unwrap();
+    assert_eq!(counter(&st), 0);
+    for _ in 0..2 {
+        assert!(matches!(v.unlock(b"9999"), Err(Error::InvalidPin)));
+    }
+    v.unlock(PRIMARY).expect("two failures of three must not wipe the vault");
+}

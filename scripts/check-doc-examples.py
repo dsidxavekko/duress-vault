@@ -41,11 +41,10 @@ def check_dart():
     body = "\n".join(line for line in create.splitlines() if not line.startswith("import "))
     with tempfile.TemporaryDirectory(dir=DART) as directory:
         source = Path(directory) / "examples.dart"
-        source.write_text("""import 'dart:convert';
-import 'dart:isolate';
+        source.write_text("""import 'dart:isolate';
 import 'dart:typed_data';
 """ + "\n".join(imports) + """
-Future<Uint8List> deviceSecret() => throw UnimplementedError();
+Future<Uint8List> deviceSecret(String vaultPath) => throw UnimplementedError();
 Future<void> setup(String path, Uint8List realPin, Uint8List seedBytes, Uint8List settingsJson) async {
 """ + body + """
 }
@@ -96,7 +95,7 @@ private func manage(vault: Vault, realPin: Data, bip39Seed64: Data, decoyPin: Da
 import uniffi.duress_ffi.*
 
 private class Context(val filesDir: File)
-private object DeviceSecret { fun get(context: Context): ByteArray = TODO() }
+private object DeviceSecret { fun get(vaultFile: File): ByteArray = TODO() }
 private object Dispatchers { val IO = Unit }
 private fun <T> withContext(dispatcher: Unit, action: () -> T): T = action()
 private fun showWallet(profile: Profile) {}

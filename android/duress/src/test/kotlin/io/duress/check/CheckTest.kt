@@ -14,7 +14,15 @@ private class FakeApp(
     val decoyLayout: String = "Home[Balance,List]",
     val decoyFlagInPrefs: Boolean = false,
     val writesUnlockTime: Boolean = false, // not a bug: the same for every profile
+    val realLeavesTrace: Boolean = false,
+    val panicMessage: String? = null,
+    val lateLayout: String = "", // added from the second time the same PIN opens the wallet
+    val secondPanicBreaksDecoy: Boolean = false,
+    val panicOnlyInMemory: Boolean = false,
+    val leftoverAfterRejection: Boolean = false,
 ) {
+    private val opened = HashSet<String>()
+    private var panics = 0
     val prefs = sortedMapOf("currency" to "EUR")
     var realAlive = true
     var open: String? = null
@@ -22,7 +30,20 @@ private class FakeApp(
 
     fun unlock(pin: String): ScenarioScreen {
         if (writesUnlockTime) prefs["unlocked_at"] = "${1765000000 + ++clock}"
-        return unlockScreen(pin)
+        if (pin == PANIC) panics++
+        if (pin == DURESS && secondPanicBreaksDecoy && panics > 1) return ScenarioScreen(null, "Lock[Pin]", "Wrong PIN")
+        val screen = unlockScreen(pin)
+        if (!screen.isOpen) {
+            if (leftoverAfterRejection && panics > 0) prefs["retry"] = "1"
+            return screen
+        }
+        if (realLeavesTrace && pin == REAL) prefs["real_opened"] = "1"
+        val late = if (opened.add(pin)) "" else lateLayout
+        return screen.copy(layout = screen.layout + late, message = if (pin == PANIC) panicMessage else null)
+    }
+
+    fun restart() {
+        if (panicOnlyInMemory) realAlive = true
     }
 
     private fun unlockScreen(pin: String): ScenarioScreen = when {
@@ -37,10 +58,17 @@ private class FakeApp(
         else -> ScenarioScreen(null, "Lock[Pin]", "Wrong PIN")
     }
 
-    fun run(log: ((String) -> Unit)? = null, ignoreStateKeys: List<String> = emptyList()) = runPinScenario(
+    fun run(
+        log: ((String) -> Unit)? = null,
+        ignoreStateKeys: List<String> = emptyList(),
+        withRestart: Boolean = false,
+        baseline: ScenarioScreen? = null,
+        baselineState: Map<String, String>? = null,
+    ) = runPinScenario(
         realPin = REAL, duressPin = DURESS, panicPin = PANIC,
         unlock = ::unlock, lock = { open = null }, persistentState = { HashMap(prefs) }, log = log,
         ignoreStateKeys = ignoreStateKeys,
+        restart = if (withRestart) ::restart else null, baseline = baseline, baselineState = baselineState,
     )
 
     companion object {
@@ -65,8 +93,9 @@ class PinScenarioTest {
     fun logNamesNeitherPinNorRole() {
         val log = ArrayList<String>()
         FakeApp().run(log::add)
-        assertEquals(9, log.size)
-        assertEquals("attempt 1: opened \"Main 1.2 BTC\"", log[0])
+        assertEquals(10, log.size)
+        assertEquals("attempt 1: opened \"Main 0.01 BTC\"", log[0])
+        assertEquals("attempt 2: opened \"Main 1.2 BTC\"", log[1])
         assertEquals("attempt 3: rejected", log[2])
         for (line in log) for (bad in listOf("real", "duress", "panic", "wrong", FakeApp.REAL, FakeApp.PANIC)) {
             assertFalse(line, line.contains(bad))
@@ -88,6 +117,81 @@ class PinScenarioTest {
             setOf("app state does not depend on the open profile", "panic leaves no trace in app state"),
             failed(FakeApp(decoyFlagInPrefs = true).run()),
         )
+    }
+
+    @Test
+    fun bugsThatNeedEveryAttemptAndEverySnapshotAreFound() {
+        val traced = FakeApp(realLeavesTrace = true).run()
+        assertEquals(stateChecks, failed(traced))
+        for (s in traced.steps.filter { !it.passed }) assertEquals("real_opened: (absent) → \"1\"", s.detail)
+        assertEquals(
+            setOf(
+                "panic PIN opens the decoy", "decoy after panic looks like the real wallet",
+                "panic PIN still opens the decoy after panic",
+            ),
+            failed(FakeApp(panicMessage = "Real wallet erased").run()),
+        )
+        assertEquals(
+            setOf(
+                "real PIN still opens the real wallet after a wrong PIN", "duress PIN still opens the decoy after panic",
+                "panic PIN still opens the decoy after panic",
+            ),
+            failed(FakeApp(lateLayout = ",Tip").run()),
+        )
+        assertEquals(
+            setOf("panic PIN still opens the decoy after panic"),
+            failed(FakeApp(secondPanicBreaksDecoy = true).run()),
+        )
+        assertEquals(setOf("panic leaves no trace in app state"), failed(FakeApp(leftoverAfterRejection = true).run()))
+    }
+
+    @Test
+    fun nothingToCompareFailsBothStateChecks() {
+        assertEquals(stateChecks, failed(FakeApp().apply { prefs.clear() }.run()))
+        assertEquals(stateChecks, failed(FakeApp().run(ignoreStateKeys = listOf("c*y"))))
+    }
+
+    @Test
+    fun aPanicThatIsLostOnRestartIsFound() {
+        assertTrue(FakeApp(panicOnlyInMemory = true).run().passed)
+        val r = FakeApp(panicOnlyInMemory = true).run(withRestart = true)
+        // The restart brought the real wallet back; nothing else changes.
+        assertEquals(setOf("real PIN is rejected after a restart"), failed(r))
+        val good = FakeApp().run(withRestart = true)
+        assertTrue(good.format(), good.passed)
+        assertEquals(16, good.steps.size)
+    }
+
+    @Test
+    fun anInstallWithoutADecoyIsCompared() {
+        val home = ScenarioScreen("Test 0 BTC", "Home[Balance,List]")
+        val good = FakeApp().run(baseline = home, baselineState = mapOf("currency" to "EUR"))
+        assertTrue(good.format(), good.passed)
+        assertEquals(
+            setOf("wallet looks like one without a decoy"),
+            failed(FakeApp().run(baseline = home.copy(layout = "Home[Balance,List,Backup]"))),
+        )
+        assertEquals(stateChecks, failed(FakeApp().run(baselineState = mapOf("currency" to "EUR", "biometrics" to "on"))))
+        // Written by the first unlock of any profile: the baseline has it too, so it is no trace.
+        val any = FakeApp(realLeavesTrace = true, decoyFlagInPrefs = true)
+        any.prefs["real_opened"] = "1"
+        assertTrue(any.run(baselineState = mapOf("currency" to "EUR", "real_opened" to "1", "lastProfile" to "1")).passed)
+    }
+
+    @Test
+    fun theReportNamesWhatItCouldNotSee() {
+        val r = FakeApp(writesUnlockTime = true).run(ignoreStateKeys = listOf("*_at"))
+        assertEquals(
+            listOf(
+                "ignoreStateKeys \"*_at\" hid 1 state keys: unlocked_at",
+                "no restart: a panic that is lost when the app restarts is not seen",
+                "no baseline: the wallet was not compared with an install without a decoy",
+                "no baselineState: the app state was not compared with an install without a decoy",
+            ),
+            r.notes,
+        )
+        assertTrue(r.format(), r.format().contains("\nNOTE  no restart: "))
+        assertTrue(r.toReportLine().contains("\"notes\":[\"ignoreStateKeys "))
     }
 
     private val stateChecks = setOf("app state does not depend on the open profile", "panic leaves no trace in app state")
@@ -186,7 +290,7 @@ class TimingCheckTest {
         var now = 0L
         var noise = 0
         fun run(panicExtraMs: Long) = measureUnlockTiming(
-            pins = pins, reset = {}, unlock = { pin ->
+            pins = pins, reset = {}, shown = { null }, expected = pins.mapValues { null }, unlock = { pin ->
                 now += 800_000_000L + (noise++ % 7) * 1_000_000L + if (pin == "3") panicExtraMs * 1_000_000L else 0L
             }, clockNanos = { now },
         )
@@ -196,6 +300,35 @@ class TimingCheckTest {
         val bad = run(40)
         assertFalse(bad.format(), bad.passed)
         assertTrue(bad.format(), bad.worst.a == "panic" || bad.worst.b == "panic")
+    }
+
+    @Test
+    fun aResetThatDoesNotRestoreTheVaultIsAnError() {
+        val pins = linkedMapOf("real" to "482915", "panic" to "246802")
+        val wallets = mapOf("real" to "Savings", "panic" to "Everyday")
+        var realAlive = true
+        var open: String? = null
+        fun run(restores: Boolean) = measureUnlockTiming(
+            pins = pins, reset = { if (restores) realAlive = true },
+            unlock = { pin ->
+                if (pin == pins["panic"]) realAlive = false
+                open = if (pin == pins["real"] && !realAlive) null else wallets[if (pin == pins["real"]) "real" else "panic"]
+            },
+            shown = { open }, expected = wallets, clockNanos = { 0L },
+        )
+        assertEquals(listOf("no prepare: typing the PIN is part of the measured time and can hide a difference"), run(true).notes)
+        try {
+            run(false)
+            fail("a real sample that opened nothing must stop the measurement")
+        } catch (e: IllegalStateException) {
+            assertTrue(e.message!!, e.message!!.contains("(real) showed a rejection, expected \"Savings\""))
+            assertFalse(e.message!!, e.message!!.contains(pins.getValue("real")))
+        }
+        try {
+            measureUnlockTiming(pins, {}, {}, shown = { null }, expected = mapOf("real" to null))
+            fail("expected must name every label")
+        } catch (_: IllegalArgumentException) {
+        }
     }
 
     @Test
@@ -227,7 +360,10 @@ class TimingCheckTest {
         val pins = linkedMapOf("real" to "1", "duress" to "2", "panic" to "3", "wrong" to "4")
         var now = 0L
         var i = 0
-        val timing = measureUnlockTiming(pins, reset = {}, unlock = { now += 800_000_000L + (i++ % 5) * 1_000_000L }, clockNanos = { now })
+        val timing = measureUnlockTiming(
+            pins, reset = {}, unlock = { now += 800_000_000L + (i++ % 5) * 1_000_000L },
+            shown = { null }, expected = pins.mapValues { null }, prepare = {}, clockNanos = { now },
+        )
         val out = File(System.getProperty("java.io.tmpdir"), "duress-kotlin-device.log")
         out.writeText(
             "I/DuressCheck: " + FakeApp().run().toReportLine("android", "kt-1") + "\n" +

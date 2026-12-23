@@ -8,15 +8,18 @@
 // The vault is bound to this phone with a device secret from the platform (Android Keystore / iOS Secure
 // Enclave, see MainActivity.kt and AppDelegate.swift, docs/INTEGRATION.md §1): a copied vault file cannot be
 // opened, or brute-forced, anywhere else.
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 
 import 'package:duress/duress.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
 
+import 'pin_rules.dart';
 import 'setup_files.dart';
 
 void main() => runApp(const DemoApp());
@@ -58,25 +61,46 @@ Future<String> vaultPath() async {
   return '${dir.path}/c7';
 }
 
-/// Deletes the demo vault (used by the integration test and the "reset demo" action).
+/// Deletes the demo vault and then the device key (used by the integration test and the "reset demo" action).
+///
+/// The key goes last, once no file sealed to it is left: without it every older copy of the vault, in flash memory or
+/// in an image taken earlier, stays closed for good. A failure in between leaves an unused key, never a vault without
+/// its key. The empty lock file stays: deleting it could give two holders the same lock.
 Future<void> resetDemo() async {
   final path = await vaultPath();
-  SetupFiles(path).discardDraft();
-  // The vault, its lock file and a temporary file left by an interrupted write.
-  for (final name in [path, '$path.lock', '$path.tmp']) {
-    final f = File(name);
-    if (f.existsSync()) f.deleteSync();
+  final files = SetupFiles(path)..discardDraft();
+  // Waits for a running operation and also removes a temporary file left by an interrupted write. Needs no secret.
+  // duress-check: ignore[device-secret]
+  final vault = Vault.withFile(path: path, config: VaultConfig());
+  try {
+    vault.delete();
+  } finally {
+    vault.dispose();
   }
+  if (files.state != SetupState.empty) {
+    throw const FileSystemException('vault files are still there');
+  }
+  await _device.invokeMethod<void>('deleteDeviceSecret');
 }
 
 const _device = MethodChannel('duress/device');
 
+/// The platform's error code for "a vault exists, but its key is gone". Every other error may pass, so it says "try again" and
+/// must never lead to a new key or to deleting the vault.
+const deviceSecretMissing = 'device_secret_missing';
+
 /// 32 bytes from the platform's hardware-backed key store; the same for every profile.
+///
+/// The platform gets the path of the vault file and generates a key only while that file does not exist: a new key
+/// over an existing vault closes it forever.
 ///
 /// Returns a copy the caller owns and can wipe: the bytes the platform channel delivers may be a read-only view of
 /// the message, which the Dart runtime frees on its own.
-Future<Uint8List> deviceSecret() async {
-  final secret = await _device.invokeMethod<Uint8List>('deviceSecret');
+Future<Uint8List> deviceSecret(String vaultFile) async {
+  final secret = await _device.invokeMethod<Uint8List>(
+    'deviceSecret',
+    vaultFile,
+  );
   if (secret == null || secret.length != 32) {
     throw StateError('device secret unavailable');
   }
@@ -87,12 +111,16 @@ Future<Uint8List> deviceSecret() async {
 // crosses the isolate boundary.
 //
 // The device secret is fetched for each operation and never kept in widget state: the main isolate wipes its copy
-// once the work is done, and the background isolate wipes the copy it received. The copy in the message between the
+// once the work is done, and the background isolate wipes the copy it received. The isolate also disposes of the
+// Vault, which holds keys derived from the secret: a finaliser may never run once the isolate has ended. The copy in the message between the
 // isolates is the Dart runtime's and cannot be wiped (docs/INTEGRATION.md §2).
 
 /// Runs [work] with a freshly fetched device secret and wipes this isolate's copy afterwards.
-Future<T> _withSecret<T>(Future<T> Function(Uint8List secret) work) async {
-  final secret = await deviceSecret();
+Future<T> _withSecret<T>(
+  String path,
+  Future<T> Function(Uint8List secret) work,
+) async {
+  final secret = await deviceSecret(path);
   try {
     return await work(secret);
   } finally {
@@ -101,6 +129,7 @@ Future<T> _withSecret<T>(Future<T> Function(Uint8List secret) work) async {
 }
 
 Future<void> _setup(String path, Map<String, String> v) => _withSecret(
+  path,
   (secret) => Isolate.run(() {
     final realPin = _bytes(v['realPin']!);
     final decoyPin = _bytes(v['decoyPin']!);
@@ -114,21 +143,37 @@ Future<void> _setup(String path, Map<String, String> v) => _withSecret(
           throw ArgumentError('Wallet name or balance is too long.');
         }
       }
+      // The library creates the lock file on first use. Let it do so under the final name now: otherwise the file would
+      // appear with the first unlock and show that the wallet has been opened since setup.
+      final published = Vault.withFile(
+        path: path,
+        config: VaultConfig(deviceSecret: secret),
+      );
+      try {
+        published.isInitialized();
+      } finally {
+        published.dispose();
+      }
       SetupFiles(path).create((draft) {
         final vault = Vault.withFile(
           path: draft,
           config: VaultConfig(deviceSecret: secret),
         );
-        final admin = vault.create(
-          config: CreateConfig(kdf: KdfConfig()),
-          primaryPin: realPin,
-          profile: real,
-        );
         try {
-          final decoy = admin.addDecoy(pin: decoyPin, profile: fake);
-          admin.addPanic(pin: panicPin, opens: decoy, alsoWipe: []);
+          final admin = vault.create(
+            config: CreateConfig(kdf: KdfConfig()),
+            primaryPin: realPin,
+            profile: real,
+          );
+          try {
+            final decoy = admin.addDecoy(pin: decoyPin, profile: fake);
+            admin.addPanic(pin: panicPin, opens: decoy, alsoWipe: []);
+          } finally {
+            admin.wipe(); // wipe the real profile and the directory on the Rust side now, not at finalisation
+            admin.dispose();
+          }
         } finally {
-          admin.wipe(); // wipe the real profile and the directory on the Rust side now, not at finalisation
+          vault.dispose();
         }
       });
     } finally {
@@ -149,23 +194,33 @@ Future<void> _setup(String path, Map<String, String> v) => _withSecret(
 class UnlockOutcome {
   final WalletView? wallet; // null: wrong PIN
   final bool unreadable; // the file cannot be opened on this device (other device secret, or damaged)
-  const UnlockOutcome(this.wallet, {this.unreadable = false});
+  final bool
+  newer; // a newer version of the app wrote the file; nothing is damaged
+  const UnlockOutcome(
+    this.wallet, {
+    this.unreadable = false,
+    this.newer = false,
+  });
 }
 
 /// Opens whichever profile the PIN belongs to. Never says which kind of profile was opened.
 Future<UnlockOutcome> _unlock(String path, String pin) => _withSecret(
+  path,
   (secret) => Isolate.run(() {
     final pinBytes = _bytes(pin);
+    Vault? vault;
     try {
-      final session = Vault.withFile(
+      vault = Vault.withFile(
         path: path,
         config: VaultConfig(deviceSecret: secret),
-      ).unlock(pin: pinBytes);
+      );
+      final session = vault.unlock(pin: pinBytes);
       final Profile p;
       try {
         p = session.profile();
       } finally {
         session.wipe(); // the demo keeps only what it shows, so the session is not needed any longer
+        session.dispose();
       }
       try {
         final s = jsonDecode(utf8.decode(p.settings)) as Map<String, dynamic>;
@@ -179,7 +234,10 @@ Future<UnlockOutcome> _unlock(String path, String pin) => _withSecret(
       return const UnlockOutcome(null);
     } on CorruptDuressException {
       return const UnlockOutcome(null, unreadable: true);
+    } on UnsupportedVersionDuressException {
+      return const UnlockOutcome(null, newer: true);
     } finally {
+      vault?.dispose();
       _wipe([secret, pinBytes]);
     }
   }),
@@ -203,12 +261,21 @@ class Root extends StatefulWidget {
   State<Root> createState() => _RootState();
 }
 
+/// An open wallet, or a PIN typed halfway, is locked after this time without a touch.
+const idleLock = Duration(minutes: 2);
+
+/// The lock rule, the same for every profile and never dependent on which one is open: the wallet locks when the app
+/// leaves the screen and after [idleLock]. Whoever opens the app next has to enter a PIN.
 class _RootState extends State<Root> {
   String? _path;
   SetupState? _setupState;
   String? _loadError;
   bool _unreadable = false;
+  bool _keyLost = false;
   WalletView? _open;
+  int _locks = 0; // counts every lock, so that an unlock knows whether the app was locked while it ran
+  Timer? _idle;
+  late final AppLifecycleListener _lifecycle;
   bool _working = false; // an unlock or a reset is running
 
   /// Runs unlock and reset one at a time: a reset must never delete the files while an unlock reads or writes them.
@@ -222,8 +289,39 @@ class _RootState extends State<Root> {
     }
   }
 
+  /// Closes the wallet, menus and dialogs, and clears what was typed. An unlock that is still running finishes (a panic
+  /// must not be cut short), but its result is dropped.
+  void _lock() {
+    _idle?.cancel();
+    if (!mounted) return;
+    Navigator.of(context).popUntil((route) => route.isFirst);
+    setState(() {
+      _locks++;
+      _open = null;
+      _unreadable = false;
+    });
+  }
+
+  /// Hidden, not inactive: a system dialog, the notification shade or a look at the app switcher makes the app
+  /// inactive while its owner still holds the phone, and the platform covers the picture (FLAG_SECURE, the blur on
+  /// iOS). Every way out of the app goes through hidden.
+  void _onHide() {
+    _lock();
+    // No ordinary frame is drawn while the app is hidden. Draw the lock screen now, so that the old picture is not
+    // what the app shows first when it comes back.
+    SchedulerBinding.instance.scheduleForcedFrame();
+  }
+
+  void _restartIdle() {
+    _idle?.cancel();
+    _idle = Timer(idleLock, () {
+      if (_setupState == SetupState.ready) _lock();
+    });
+  }
+
   /// Deletes the demo vault, then shows the screen that matches the files left behind.
   Future<void> _reset() async {
+    if (_working) return;
     try {
       await _exclusive(() async {
         try {
@@ -232,6 +330,7 @@ class _RootState extends State<Root> {
           if (mounted) {
             setState(() {
               _unreadable = false;
+              _keyLost = false;
               _setupState = SetupFiles(_path!).state;
             });
           }
@@ -245,7 +344,15 @@ class _RootState extends State<Root> {
   @override
   void initState() {
     super.initState();
+    _lifecycle = AppLifecycleListener(onHide: _onHide);
     _load();
+  }
+
+  @override
+  void dispose() {
+    _lifecycle.dispose();
+    _idle?.cancel();
+    super.dispose();
   }
 
   Future<void> _load() async {
@@ -253,23 +360,44 @@ class _RootState extends State<Root> {
     if (_loadError != null) setState(() => _loadError = null);
     try {
       final path = await vaultPath();
-      // Only checks that the platform can provide the secret; each vault operation fetches its own copy.
-      _wipe([await deviceSecret()]);
+      // The files first: an unfinished setup is sealed to the key as well, so ask for no key while one is there.
+      final state = SetupFiles(path).state;
+      var lost = false;
+      if (state != SetupState.interrupted) {
+        try {
+          // Only checks that the platform can provide the secret; each vault operation fetches its own copy.
+          _wipe([await deviceSecret(path)]);
+        } on PlatformException catch (e) {
+          if (e.code != deviceSecretMissing) rethrow;
+          lost = true;
+        }
+      }
       if (!mounted) return;
       setState(() {
         _path = path;
-        _setupState = SetupFiles(path).state;
+        _setupState = state;
+        _keyLost = lost;
       });
     } catch (e) {
-      // Without the device secret the vault cannot be opened or created: say so instead of spinning forever.
+      // Without the device secret the vault cannot be opened or created: say so instead of spinning forever. The
+      // error may pass, so nothing is deleted and no reset is offered.
       if (mounted) {
-        setState(() => _loadError = 'Could not get the device secret: $e');
+        setState(
+          () => _loadError =
+              'Could not get the device secret. Nothing was changed. Try again, or restart the phone.\n$e',
+        );
       }
     }
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => Listener(
+    behavior: HitTestBehavior.translucent,
+    onPointerDown: (_) => _restartIdle(),
+    child: _screen(),
+  );
+
+  Widget _screen() {
     if (_loadError != null) {
       return Scaffold(
         body: Center(
@@ -320,8 +448,12 @@ class _RootState extends State<Root> {
         ),
       );
     }
+    if (_keyLost) {
+      return UnreadableScreen(keyLost: true, onRetry: _load, onReset: _reset);
+    }
     if (_setupState == SetupState.empty) {
       return SetupScreen(
+        locks: _locks,
         onCreate: (values) async {
           try {
             await _setup(_path!, values);
@@ -334,21 +466,35 @@ class _RootState extends State<Root> {
       );
     }
     if (_open != null) {
-      return WalletScreen(
-        wallet: _open!,
-        onLock: () => setState(() => _open = null),
-      );
+      return WalletScreen(wallet: _open!, onLock: _lock);
     }
     if (_unreadable) {
-      return UnreadableScreen(onReset: _reset);
+      return UnreadableScreen(
+        onRetry: () => setState(() => _unreadable = false),
+        onReset: _reset,
+      );
     }
     return LockScreen(
+      locks: _locks,
       onUnlock: (pin) => _exclusive(() async {
-        final r = await _unlock(_path!, pin);
-        if (mounted) {
+        final locks = _locks;
+        final UnlockOutcome r;
+        try {
+          r = await _unlock(_path!, pin);
+        } on PlatformException catch (e) {
+          if (e.code != deviceSecretMissing) rethrow;
+          if (mounted && locks == _locks) setState(() => _keyLost = true);
+          return false;
+        }
+        // Locked while the check ran: drop the result, whatever it was.
+        if (mounted && locks == _locks) {
+          _restartIdle();
           setState(() {
             _open = r.wallet;
             _unreadable = r.unreadable;
+            if (r.newer) {
+              _loadError = 'A newer version of this app wrote this vault. Update the app. Nothing has been deleted.';
+            }
           });
         }
         return r.wallet != null;
@@ -358,9 +504,57 @@ class _RootState extends State<Root> {
   }
 }
 
+/// Turns off everything that could keep typed text outside the app: autofill, suggestions and the keyboard's learned
+/// words (docs/INTEGRATION.md §3). Used for PINs and for the text of a profile, because a learned wallet name could be
+/// suggested later in the decoy. [password] also tells the keyboard and the system that a numeric field is a secret;
+/// `obscureText` alone does not.
+TextField _privateField({
+  required Key key,
+  required TextEditingController controller,
+  required String label,
+  required bool pin,
+  FocusNode? focusNode,
+  bool readOnly = false,
+  TextAlign textAlign = TextAlign.start,
+  ValueChanged<String>? onChanged,
+  ValueChanged<String>? onSubmitted,
+}) => TextField(
+  key: key,
+  controller: controller,
+  focusNode: focusNode,
+  readOnly: readOnly,
+  obscureText: pin,
+  keyboardType: pin
+      ? const TextInputType.numberWithOptions(password: true)
+      : TextInputType.text,
+  autofillHints: null,
+  enableSuggestions: false,
+  autocorrect: false,
+  enableIMEPersonalizedLearning: false,
+  textAlign: textAlign,
+  onChanged: onChanged,
+  onSubmitted: onSubmitted,
+  decoration: InputDecoration(
+    labelText: label,
+    border: const OutlineInputBorder(),
+  ),
+);
+
+/// A new, empty controller in place of [old]. Clearing the text is not enough: the field keeps an undo history, and an
+/// undo (a shake on iOS, Ctrl+Z on a keyboard) would bring the PIN back. The field that shows the controller must be
+/// built under `ObjectKey(controller)`, so that it starts again without a history.
+TextEditingController _replace(TextEditingController old) {
+  // The old field still listens until the next frame has removed it.
+  WidgetsBinding.instance.addPostFrameCallback((_) => old.dispose());
+  return TextEditingController();
+}
+
 class SetupScreen extends StatefulWidget {
   final Future<void> Function(Map<String, String>) onCreate;
-  const SetupScreen({super.key, required this.onCreate});
+
+  /// Changes when the app is locked: the form is emptied then, because it holds every PIN.
+  final int locks;
+  const SetupScreen({super.key, required this.onCreate, this.locks = 0});
 
   @override
   State<SetupScreen> createState() => _SetupScreenState();
@@ -370,49 +564,69 @@ class _SetupScreenState extends State<SetupScreen> {
   final _c = {
     for (final k in [
       'realPin',
+      'realPinRepeat',
       'realName',
       'realBalance',
       'decoyPin',
+      'decoyPinRepeat',
       'decoyName',
       'decoyBalance',
       'panicPin',
+      'panicPinRepeat',
     ])
       k: TextEditingController(),
   };
   bool _busy = false;
   String? _error;
 
+  @override
+  void didUpdateWidget(SetupScreen old) {
+    super.didUpdateWidget(old);
+    // Values that are being saved are not affected: they were read when "Create vault" was tapped.
+    if (old.locks != widget.locks) _c.updateAll((_, c) => _replace(c));
+  }
+
+  @override
+  void dispose() {
+    for (final c in _c.values) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
   Widget _field(String key, String label, {bool pin = false}) => Padding(
+    key: ObjectKey(_c[key]),
     padding: const EdgeInsets.only(bottom: 12),
-    child: TextField(
+    child: _privateField(
       key: Key(key),
-      controller: _c[key],
+      controller: _c[key]!,
+      label: label,
+      pin: pin,
       // Frozen while the vault is being created: the values on screen are the ones being saved. Read-only rather
       // than disabled: on Android a field that is disabled and enabled again loses its input connection, and the
       // next text sent to it after a failed attempt is dropped.
       readOnly: _busy,
-      obscureText: pin,
-      keyboardType: pin ? TextInputType.number : TextInputType.text,
-      // Keep PINs out of the keyboard's learned words and suggestions (docs/INTEGRATION.md §3).
-      enableSuggestions: !pin,
-      autocorrect: !pin,
-      enableIMEPersonalizedLearning: !pin,
-      decoration: InputDecoration(
-        labelText: label,
-        border: const OutlineInputBorder(),
-      ),
     ),
   );
 
+  /// Every new PIN is typed twice: a hidden typing error in a panic PIN could never be found by trying it.
+  List<Widget> _newPin(String key, String label) => [
+    _field(key, label, pin: true),
+    _field('${key}Repeat', 'Repeat $label', pin: true),
+  ];
+
   Future<void> _submit() async {
     if (_busy) return;
+    const pinKeys = ['realPin', 'decoyPin', 'panicPin'];
+    final repeats = [for (final k in pinKeys) _c['${k}Repeat']!.text];
     // PINs are used exactly as typed (the lock screen does not trim either); other fields are trimmed.
     final v = {
       for (final e in _c.entries)
-        e.key: e.key.endsWith('Pin') ? e.value.text : e.value.text.trim(),
+        if (!e.key.endsWith('Repeat'))
+          e.key: pinKeys.contains(e.key) ? e.value.text : e.value.text.trim(),
     };
-    final pins = [v['realPin']!, v['decoyPin']!, v['panicPin']!];
-    if (v.values.any((s) => s.isEmpty)) {
+    final pins = [for (final k in pinKeys) v[k]!];
+    if ([...v.values, ...repeats].any((s) => s.isEmpty)) {
       return setState(() => _error = 'Fill in every field');
     }
     if (pins.any((p) => p.contains(RegExp(r'\s')))) {
@@ -424,6 +638,22 @@ class _SetupScreenState extends State<SetupScreen> {
     }
     if (pins.toSet().length != 3) {
       return setState(() => _error = 'The three PINs must differ');
+    }
+    for (var i = 0; i < pins.length; i++) {
+      if (pins[i] != repeats[i]) {
+        return setState(
+          () => _error =
+              'The ${const ['Real', 'Duress', 'Panic'][i]} PIN and its repeat are not the same',
+        );
+      }
+    }
+    // Mistyping the real or the duress PIN must not wipe the real wallet.
+    if (pins.take(2).any((p) => panicPinTooClose(pins[2], p))) {
+      return setState(
+        () => _error =
+            'The panic PIN is too close to another PIN: a typing error could wipe the real wallet. '
+            'Change at least $minPanicPinDistance digits',
+      );
     }
     setState(() {
       _busy = true;
@@ -452,7 +682,7 @@ class _SetupScreenState extends State<SetupScreen> {
         children: [
           Text('Real wallet', style: Theme.of(context).textTheme.titleMedium),
           const SizedBox(height: 8),
-          _field('realPin', 'Real PIN', pin: true),
+          ..._newPin('realPin', 'Real PIN'),
           _field('realName', 'Wallet name'),
           _field('realBalance', 'Balance'),
           Text(
@@ -460,7 +690,7 @@ class _SetupScreenState extends State<SetupScreen> {
             style: Theme.of(context).textTheme.titleMedium,
           ),
           const SizedBox(height: 8),
-          _field('decoyPin', 'Duress PIN', pin: true),
+          ..._newPin('decoyPin', 'Duress PIN'),
           _field('decoyName', 'Wallet name'),
           _field('decoyBalance', 'Balance'),
           Text(
@@ -468,7 +698,7 @@ class _SetupScreenState extends State<SetupScreen> {
             style: Theme.of(context).textTheme.titleMedium,
           ),
           const SizedBox(height: 8),
-          _field('panicPin', 'Panic PIN', pin: true),
+          ..._newPin('panicPin', 'Panic PIN'),
           if (_error != null)
             Text(
               _error!,
@@ -486,25 +716,86 @@ class _SetupScreenState extends State<SetupScreen> {
   );
 }
 
+/// Asks before a reset. The same words everywhere: they say nothing about the profiles.
+Future<bool> confirmReset(BuildContext context) async =>
+    await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Reset demo?'),
+        content: const Text(
+          'Every wallet in this app is deleted, together with the key that opens its file. '
+          'This cannot be undone.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            key: const Key('confirmReset'),
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Delete everything'),
+          ),
+        ],
+      ),
+    ) ??
+    false;
+
 class LockScreen extends StatefulWidget {
   final Future<bool> Function(String pin) onUnlock;
   final Future<void> Function() onReset;
-  const LockScreen({super.key, required this.onUnlock, required this.onReset});
+
+  /// Changes when the app is locked: a PIN typed halfway is cleared then, and the result of an unlock that is still
+  /// running is not shown.
+  final int locks;
+  const LockScreen({
+    super.key,
+    required this.onUnlock,
+    required this.onReset,
+    this.locks = 0,
+  });
 
   @override
   State<LockScreen> createState() => _LockScreenState();
 }
 
 class _LockScreenState extends State<LockScreen> {
-  final _pin = TextEditingController();
+  var _pin = TextEditingController();
+  final _focus = FocusNode();
   bool _busy = false; // an unlock or a reset is running
   bool _wrong = false;
   bool _failed = false; // the check itself failed (storage or platform), which says nothing about the PIN
 
   @override
+  void didUpdateWidget(LockScreen old) {
+    super.didUpdateWidget(old);
+    if (old.locks != widget.locks) {
+      _pin = _replace(_pin);
+      _wrong = false;
+      _failed = false;
+    }
+  }
+
+  @override
   void dispose() {
     _pin.dispose();
+    _focus.dispose();
     super.dispose();
+  }
+
+  /// Empties the field and its undo history. The new field takes over the keyboard if the old one had it.
+  void _clearPin() {
+    final focused = _focus.hasFocus;
+    _pin = _replace(_pin);
+    if (!focused) return;
+    final locks = widget.locks;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || locks != widget.locks) return;
+      // The focus node never lost the focus, so asking for focus again would not open the keyboard.
+      _focus.context
+          ?.findAncestorStateOfType<EditableTextState>()
+          ?.requestKeyboard();
+    });
   }
 
   // Manual confirmation (no auto-submit on the N-th digit), so PIN length reveals nothing (R14).
@@ -515,6 +806,7 @@ class _LockScreenState extends State<LockScreen> {
       _wrong = false;
       _failed = false;
     });
+    final locks = widget.locks;
     bool? ok;
     try {
       ok = await widget.onUnlock(_pin.text);
@@ -523,16 +815,17 @@ class _LockScreenState extends State<LockScreen> {
       // (docs/API.md, "Recovery after an I/O error").
     }
     if (!mounted) return;
-    _pin.clear();
     setState(() {
       _busy = false;
+      if (locks != widget.locks) return; // locked meanwhile: the field is already new and the result is dropped
+      _clearPin();
       _wrong = ok == false;
       _failed = ok == null;
     });
   }
 
   Future<void> _reset() async {
-    if (_busy) return;
+    if (_busy || !await confirmReset(context) || !mounted || _busy) return;
     setState(() => _busy = true);
     try {
       await widget.onReset();
@@ -565,19 +858,20 @@ class _LockScreenState extends State<LockScreen> {
           children: [
             const Icon(Icons.lock_outline, size: 48),
             const SizedBox(height: 16),
-            TextField(
-              key: const Key('pinField'),
-              controller: _pin,
-              obscureText: true,
-              keyboardType: TextInputType.number,
-              textAlign: TextAlign.center,
-              enableSuggestions: false,
-              autocorrect: false,
-              enableIMEPersonalizedLearning: false,
-              onSubmitted: (_) => _submit(),
-              decoration: const InputDecoration(
-                labelText: 'PIN',
-                border: OutlineInputBorder(),
+            KeyedSubtree(
+              key: ObjectKey(_pin),
+              child: _privateField(
+                key: const Key('pinField'),
+                controller: _pin,
+                focusNode: _focus,
+                label: 'PIN',
+                pin: true,
+                textAlign: TextAlign.center,
+                // Erased by hand: drop the undo history as well.
+                onChanged: (text) {
+                  if (text.isEmpty) setState(_clearPin);
+                },
+                onSubmitted: (_) => _submit(),
               ),
             ),
             const SizedBox(height: 12),
@@ -648,9 +942,19 @@ class WalletScreen extends StatelessWidget {
 /// demo build without the device secret. Never shown for a wrong PIN. `Corrupt` says nothing about profiles: it
 /// comes from the file (or a damaged panic slot, after its wipe), so a separate screen for it is safe; never vary the
 /// wrong-PIN path by which PIN was typed.
+///
+/// With [keyLost] the platform says that the device key itself is gone. Retrying comes first in both cases, and the
+/// reset asks before it deletes anything: the file may be healthy.
 class UnreadableScreen extends StatelessWidget {
+  final bool keyLost;
+  final VoidCallback onRetry;
   final Future<void> Function() onReset;
-  const UnreadableScreen({super.key, required this.onReset});
+  const UnreadableScreen({
+    super.key,
+    this.keyLost = false,
+    required this.onRetry,
+    required this.onReset,
+  });
 
   @override
   Widget build(BuildContext context) => Scaffold(
@@ -661,13 +965,28 @@ class UnreadableScreen extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Text(
-              'This vault cannot be opened on this device.',
-              key: Key('unreadable'),
+            Text(
+              keyLost
+                  ? 'The key that opens this vault is missing from this device. Restart the phone and try again. '
+                        'If that does not help, a wallet has to be restored from its recovery phrase.'
+                  : 'This vault cannot be opened on this device. It may come from another phone or from an earlier '
+                        'version of this demo. Nothing has been deleted. Reset the demo to start again.',
+              key: Key(keyLost ? 'keyLost' : 'unreadable'),
               textAlign: TextAlign.center,
             ),
             const SizedBox(height: 16),
-            OutlinedButton(onPressed: onReset, child: const Text('Reset demo')),
+            FilledButton(
+              key: const Key('tryAgain'),
+              onPressed: onRetry,
+              child: const Text('Try again'),
+            ),
+            const SizedBox(height: 8),
+            OutlinedButton(
+              onPressed: () async {
+                if (await confirmReset(context)) await onReset();
+              },
+              child: const Text('Reset demo'),
+            ),
           ],
         ),
       ),

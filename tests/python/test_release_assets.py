@@ -5,6 +5,7 @@ import io
 import json
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -14,12 +15,65 @@ from zipfile import ZipFile
 ROOT = Path(__file__).resolve().parents[2]
 VERSION = "0.1.0-test"
 
+API = "ffi_duress_ffi_uniffi_contract_version"
+ELF = {"arm64-v8a": (64, 183), "armeabi-v7a": (32, 40), "x86_64": (64, 62)}
+CPUS = {"arm64": 0x0100000C, "x86_64": 0x01000007}
+MACOS, IOS, SIMULATOR = 1, 2, 7
+
+
+def elf(abi, align=0x4000, names=(API,), tail=b""):
+    """The smallest shared library with one loadable segment and a dynamic symbol table."""
+    bits, machine = ELF[abi]
+    wide = bits == 64
+    header, program, section, symbol = (64, 56, 64, 24) if wide else (52, 32, 40, 16)
+    strings, symbols = b"\0", b"\0" * symbol
+    for name in names:
+        symbols += (struct.pack("<IBBHQQ", len(strings), 0x12, 0, 1, 0, 0) if wide else
+                    struct.pack("<IIIBBH", len(strings), 0, 0, 0x12, 0, 1))
+        strings += name.encode() + b"\0"
+    at = header + program
+    sections = b"\0" * section
+    form = "<IIQQQQIIQQ" if wide else "<IIIIIIIIII"
+    sections += struct.pack(form, 0, 3, 0, 0, at, len(strings), 0, 0, 1, 0)
+    sections += struct.pack(form, 0, 11, 0, 0, at + len(strings), len(symbols), 1, 0, 8, symbol)
+    data = b"\x7fELF" + bytes([bits // 32, 1, 1]) + b"\0" * 9
+    data += struct.pack("<HHIQQQIHHHHHH" if wide else "<HHIIIIIHHHHHH", 3, machine, 1, 0, header,
+                        at + len(strings) + len(symbols), 0, header, program, 1, section, 3, 0)
+    data += (struct.pack("<IIQQQQQQ", 1, 5, 0, 0, 0, 0, 0, align) if wide else
+             struct.pack("<IIIIIIII", 1, 0, 0, 0, 0, 0, 5, align))
+    return data + strings + symbols + sections + tail
+
+
+def macho(cpu, platform, names=(API,)):
+    strings, symbols, at = b"\0", b"", 32 + 24 + 24
+    for name in names:
+        symbols += struct.pack("<IBBHQ", len(strings), 0x0F, 1, 0, 0)
+        strings += b"_" + name.encode() + b"\0"
+    return (struct.pack("<IIIIIIII", 0xFEEDFACF, CPUS[cpu], 0, 6, 2, 48, 0, 0) +
+            struct.pack("<IIIIII", 0x32, 24, platform, 0, 0, 0) +
+            struct.pack("<IIIIII", 0x2, 24, at, len(names), at + len(symbols), len(strings)) + symbols + strings)
+
+
+def static(cpu, platform, **options):
+    body = macho(cpu, platform, **options)
+    body += b"\n" * (len(body) % 2)
+    name = b"#1/8".ljust(16)
+    return b"!<arch>\n" + name + b"0".ljust(32) + str(len(body) + 8).encode().ljust(10) + b"`\n" + b"lib.o\0\0\0" + body
+
+
+def fat(*parts):
+    at, header, body = 8 + 20 * len(parts), struct.pack(">II", 0xCAFEBABE, len(parts)), b""
+    for part in parts:
+        header += struct.pack(">IIIII", 0, 0, at + len(body), len(part), 0)
+        body += part
+    return header + body
+
 
 def stage(directory):
-    def put(name):
+    def put(name, data=b"fixture"):
         path = directory / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(b"fixture")
+        path.write_bytes(data)
 
     put("android/duress-release.aar")
     jar = io.BytesIO()
@@ -30,19 +84,23 @@ def stage(directory):
         aar.writestr("AndroidManifest.xml", b"manifest")
         aar.writestr("proguard.txt", b"rules")
         for abi in ("arm64-v8a", "armeabi-v7a", "x86_64"):
-            aar.writestr(f"jni/{abi}/libduress_ffi.so", b"native")
-            put(f"dart/native/android/{abi}/libduress_ffi.so")
-    for name in ("Package.swift", "Sources/Duress/duress_ffi.swift", "Tests/DuressTests/DuressTests.swift",
-                 "Tests/DuressTests/IntegrationExample.swift", "DuressFFI.xcframework/Info.plist"):
+            aar.writestr(f"jni/{abi}/libduress_ffi.so", elf(abi))
+            put(f"dart/native/android/{abi}/libduress_ffi.so", elf(abi))
+    for name in ("Package.swift", "Sources/Duress/duress_ffi.swift", "Sources/Duress/PrivacyInfo.xcprivacy",
+                 "Tests/DuressTests/DuressTests.swift", "Tests/DuressTests/IntegrationExample.swift", "DuressFFI.xcframework/Info.plist"):
         put("ios/" + name)
-    for arch in ("ios-arm64", "ios-arm64_x86_64-simulator"):
-        for member in ("libduress_ffi.a", "Headers/module.modulemap", "Headers/duress_ffiFFI.h"):
+    for arch, library in (("ios-arm64", static("arm64", IOS)),
+                          ("ios-arm64_x86_64-simulator", fat(static("arm64", SIMULATOR), static("x86_64", SIMULATOR)))):
+        put(f"ios/DuressFFI.xcframework/{arch}/libduress_ffi.a", library)
+        for member in ("Headers/module.modulemap", "Headers/duress_ffiFFI.h"):
             put(f"ios/DuressFFI.xcframework/{arch}/{member}")
-    for name in ("lib/src/duress_ffi.dart", "lib/src/uniffi_runtime.dart", "native/libduress_ffi.so",
-                 "native/libduress_ffi.dylib"):
+    for name in ("lib/src/duress_ffi.dart", "lib/src/uniffi_runtime.dart"):
         put("dart/" + name)
-    for sdk in ("iphoneos", "iphonesimulator/arm64", "iphonesimulator/x86_64"):
-        put(f"dart/native/ios/{sdk}/libduress_ffi.dylib")
+    put("dart/native/libduress_ffi.so", elf("x86_64", align=0x1000))
+    put("dart/native/libduress_ffi.dylib", macho("arm64", MACOS))
+    for sdk, cpu, platform in (("iphoneos", "arm64", IOS), ("iphonesimulator/arm64", "arm64", SIMULATOR),
+                               ("iphonesimulator/x86_64", "x86_64", SIMULATOR)):
+        put(f"dart/native/ios/{sdk}/libduress_ffi.dylib", macho(cpu, platform))
 
 
 class ReleaseAssets(unittest.TestCase):
@@ -65,7 +123,7 @@ class ReleaseAssets(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn(message, result.stderr)
 
-    def rewrite(self, pattern, suffix, replacement=None):
+    def rewrite(self, pattern, suffix, replacement=None, inner_sums=False):
         path = next(self.dist.glob(pattern))
         with ZipFile(path) as archive:
             members = {n: archive.read(n) for n in archive.namelist()}
@@ -74,6 +132,11 @@ class ReleaseAssets(unittest.TestCase):
             del members[key]
         else:
             members[key] = replacement
+            sums = f"{path.stem}/native/SHA256SUMS"
+            if inner_sums and sums in members:
+                root = f"{path.stem}/native/"
+                members[sums] = "".join(f"{hashlib.sha256(members[root + line[66:]]).hexdigest()}  {line[66:]}\n"
+                                        for line in members[sums].decode().splitlines()).encode()
         with ZipFile(path, "w") as archive:
             for name, data in members.items():
                 archive.writestr(name, data)
@@ -89,8 +152,8 @@ class ReleaseAssets(unittest.TestCase):
     def test_size_comparison_includes_native_libraries(self):
         command = [sys.executable, "-I", ROOT / "scripts/release_sizes.py", self.dist]
         sizes = json.loads(subprocess.check_output(command))
-        self.assertEqual(sizes["android/jni/x86_64/libduress_ffi.so"], len(b"native"))
-        self.assertEqual(sizes["dart/native/libduress_ffi.so"], len(b"fixture"))
+        self.assertEqual(sizes["android/jni/x86_64/libduress_ffi.so"], len(elf("x86_64")))
+        self.assertEqual(sizes["dart/native/libduress_ffi.so"], len(elf("x86_64")))
         self.assertGreater(sizes["ios/XCFramework"], 0)
         sizes["ios.zip"] = sizes["ios.zip"] * 10 // 11 + 1
         sizes["dart.zip"] //= 2
@@ -120,6 +183,38 @@ class ReleaseAssets(unittest.TestCase):
     def test_dart_digest(self):
         self.rewrite("*dart*.zip", "native/libduress_ffi.so", b"changed")
         self.verify("SHA256SUMS mismatch")
+
+    def test_wrong_native_libraries(self):
+        """Every one of these has valid checksums."""
+        android, ios, dart = "*.aar", "*ios*.zip", "*dart*.zip"
+        for name, pattern, suffix, data, message in (
+            ("text file", android, "arm64-v8a/libduress_ffi.so", b"library", "not a 64-bit"),
+            ("cut off", android, "arm64-v8a/libduress_ffi.so", elf("arm64-v8a")[:90], "damaged library"),
+            ("other CPU", android, "arm64-v8a/libduress_ffi.so", elf("x86_64"), "wrong CPU"),
+            ("32-bit CPU", android, "armeabi-v7a/libduress_ffi.so", elf("arm64-v8a"), "not a 32-bit"),
+            ("4 KB pages", android, "x86_64/libduress_ffi.so", elf("x86_64", align=0x1000), "aligned to 4096"),
+            ("not our library", android, "x86_64/libduress_ffi.so", elf("x86_64", names=["other"]), "is not exported"),
+            ("extra export", android, "x86_64/libduress_ffi.so", elf("x86_64", names=[API, "test_hook"]), "test_hook"),
+            ("home folder", android, "x86_64/libduress_ffi.so", elf("x86_64", tail=b"/Users/someone/.cargo/a.rs"),
+             "path of the build machine"),
+            ("other CPU in Dart", dart, "android/x86_64/libduress_ffi.so", elf("arm64-v8a"), "wrong CPU"),
+            ("other CPU on Linux", dart, "native/libduress_ffi.so", elf("arm64-v8a"), "wrong CPU"),
+            ("device for simulator", dart, "simulator/arm64/libduress_ffi.dylib", macho("arm64", IOS), "expected 7"),
+            ("macOS for iPhone", dart, "iphoneos/libduress_ffi.dylib", macho("arm64", MACOS), "expected 2"),
+            ("one CPU of two", ios, "simulator/libduress_ffi.a", fat(static("arm64", SIMULATOR)), "expected ['arm64', 'x86_64']"),
+            ("simulator for iPhone", ios, "ios-arm64/libduress_ffi.a", static("arm64", SIMULATOR), "expected platform 2"),
+            ("not our static library", ios, "ios-arm64/libduress_ffi.a", static("arm64", IOS, names=["other"]),
+             "is not defined"),
+        ):
+            with self.subTest(name):
+                shutil.rmtree(self.dist)
+                shutil.copytree(self.root / "dist", self.dist)
+                self.rewrite(pattern, suffix, data, inner_sums=True)
+                self.verify(message)
+
+    def test_missing_privacy_manifest(self):
+        self.rewrite("*ios*.zip", "PrivacyInfo.xcprivacy")
+        self.verify("PrivacyInfo.xcprivacy")
 
     def test_extra_asset(self):
         (self.dist / "old.zip").touch()

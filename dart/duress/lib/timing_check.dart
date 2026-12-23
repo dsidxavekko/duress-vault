@@ -31,6 +31,10 @@
 ///   prepare: (pin) async { ... },
 ///   // Tap "OK" and complete when the app SHOWS the result (home screen or error).
 ///   unlock: (pin) async { ... },
+///   // Which wallet is open now, null on the lock screen. Not timed.
+///   shown: () async => walletNameOrNull(),
+///   // What each PIN must open: a sample that did something else stops the measurement.
+///   expected: {'real': 'Savings', 'duress': 'Everyday', 'panic': 'Everyday', 'wrong': null},
 ///   samples: 30,
 /// );
 /// print(report.format());
@@ -46,6 +50,9 @@
 /// - `unlock` should complete when the app *shows* the result (the wallet's home screen, or the "wrong PIN" error),
 ///   not when the library call returns: an observer sees the screen, so that is the moment that must not depend on
 ///   the outcome.
+/// - `shown` and `expected` prove that every sample measured what its label says. Without them a `reset` that does not
+///   bring the vault back goes unnoticed: after the first panic every "real" sample would time a rejected PIN, and the
+///   check would pass.
 ///
 /// ## Limits
 ///
@@ -154,13 +161,20 @@ class TimingPair {
 
 /// Durations per outcome and the pairwise Welch's t-test between them.
 class TimingReport {
-  TimingReport(this.millis, {this.threshold = defaultTimingThreshold});
+  TimingReport(
+    this.millis, {
+    this.threshold = defaultTimingThreshold,
+    this.notes = const [],
+  });
 
   /// Durations in milliseconds per outcome label, in the order they were measured; label order = insertion order.
   final Map<String, List<double>> millis;
 
   /// `|t|` at or above this means the timing reveals the outcome.
   final double threshold;
+
+  /// What makes this measurement weaker than it could be. They do not change the result.
+  final List<String> notes;
 
   /// Every pair `i < j` in label order.
   List<TimingPair> get pairs {
@@ -187,7 +201,8 @@ class TimingReport {
   /// Whether every pair stays below [threshold].
   bool get passed => worst.t.abs() < threshold;
 
-  /// Human-readable report: one line per outcome with its median and n, one line per pair, then the verdict.
+  /// Human-readable report: one line per outcome with its median and n, one line per pair, one line
+  /// "NOTE  <text>" per note, then the verdict.
   String format() {
     final width = millis.keys.fold<int>(0, (w, l) => max(w, l.length));
     final all = pairs;
@@ -200,6 +215,7 @@ class TimingReport {
       for (final MapEntry(key: label, value: xs) in millis.entries)
         '${label.padLeft(width)}: median ${median(xs).toStringAsFixed(1)} ms, n = ${xs.length}',
       for (final p in all) p.toString(),
+      for (final n in notes) 'NOTE  $n',
       verdict,
     ].join('\n');
   }
@@ -225,6 +241,7 @@ class TimingReport {
       },
       'pairs': [for (final p in pairs) pair(p)],
       'worst': pair(w),
+      if (notes.isNotEmpty) 'notes': notes,
     };
   }
 
@@ -257,15 +274,22 @@ String _signed(double t) => '${t >= 0 ? '+' : ''}${t.toStringAsFixed(2)}';
 ///
 /// `prepare(pin)`, if given, is awaited after `reset()` and before the timed `unlock(pin)`, and is NOT timed: the
 /// app types the PIN into the field there, and `unlock` only taps the confirm button and waits for the result, so
-/// the typing time (which may depend on the PIN) is not measured. Per sample: reset, prepare, unlock (timed),
-/// onSample.
+/// the typing time (which may depend on the PIN) is not measured. Without it the noise of typing can hide a real
+/// difference, and the report says so. Per sample: reset, prepare, unlock (timed), shown, onSample.
 ///
-/// Errors thrown by `reset` or `unlock` are not caught: they abort the measurement. A wrong PIN should therefore
+/// `shown()` is awaited after every sample and is NOT timed: it identifies the open wallet (its name and balance, for
+/// example), or returns null when the PIN was rejected. The result must equal `expected[label]`; otherwise the sample
+/// did not measure what its label says and the call ends with a [StateError] that names the label, never the PIN.
+/// `expected` needs exactly the labels of `pins` ([ArgumentError] otherwise).
+///
+/// Errors thrown by the callbacks are not caught: they abort the measurement. A wrong PIN should therefore
 /// complete normally (with the app showing its error), not throw.
 Future<TimingReport> measureUnlockTiming({
   required Map<String, String> pins,
   required Future<void> Function() reset,
   required Future<void> Function(String pin) unlock,
+  required Future<String?> Function() shown,
+  required Map<String, String?> expected,
   Future<void> Function(String pin)? prepare,
   int samples = 30,
   int seed = 0x2545f491,
@@ -290,6 +314,13 @@ Future<TimingReport> measureUnlockTiming({
     seen[pin] = label;
   }
 
+  if (expected.length != pins.length || !pins.keys.every(expected.containsKey))
+    throw ArgumentError.value(
+      expected.keys.toList(),
+      'expected',
+      'needs the same labels as pins',
+    );
+
   final clock = clockMicros ?? _stopwatchClock();
 
   final labels = pins.keys.toList();
@@ -311,10 +342,25 @@ Future<TimingReport> measureUnlockTiming({
     final start = clock();
     await unlock(pin);
     final ms = (clock() - start) / 1000.0;
+    final wallet = await shown();
+    if (wallet != expected[label]) {
+      String describe(String? w) => w == null ? 'a rejection' : '"$w"';
+      throw StateError(
+        'sample ${index + 1} ($label) showed ${describe(wallet)}, expected ${describe(expected[label])}: '
+        'does reset restore the vault?',
+      );
+    }
     millis[label]!.add(ms);
     onSample?.call(label, index, order.length, ms);
   }
-  return TimingReport(millis, threshold: threshold);
+  return TimingReport(
+    millis,
+    threshold: threshold,
+    notes: [
+      if (prepare == null)
+        'no prepare: typing the PIN is part of the measured time and can hide a difference',
+    ],
+  );
 }
 
 int Function() _stopwatchClock() {

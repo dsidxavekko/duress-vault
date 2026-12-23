@@ -41,11 +41,17 @@ With duress-vault, a wallet app gives you more than one PIN:
 | --- | --- | --- |
 | 🔑 **Real PIN** | Your real wallet | Nothing |
 | 🎭 **Duress PIN** | A decoy: a complete, normal-looking wallet with its own balance, history and settings | Nothing |
-| 🔥 **Panic PIN** | The same decoy | The real wallet on this phone is silently destroyed. Your money is safe: you restore it later from your seed backup |
+| 🔥 **Panic PIN** | The same decoy | The real wallet on this phone is silently destroyed. Funds that your seed backup restores are safe: [you restore them later](docs/INTEGRATION.md#after-a-panic). Anything else in the wallet is gone |
 
-**Nobody can tell there is anything more.** Every PIN takes the same time and leads to the same screens. On the
-phone the data is one file of fixed size that looks the same with one wallet or four. There is no setting, flag or
-file name that says "this wallet has a decoy".
+**The vault does not show that there is anything more.** Every PIN takes the same time and opens a wallet in the same
+way. On the phone the data is one file of fixed size that, with a [device
+secret](docs/INTEGRATION.md#1-device-secret-r13), looks the same with one wallet or four. The library keeps no
+setting, flag or file name that says "this wallet has a decoy".
+
+**The app around it can still show it.** Management needs the real PIN, so a "Hidden wallets", "Auto-wipe" or "Change
+PIN" screen that simply asks for the PIN works in a wallet without a decoy and refuses a decoy's PIN. An app with such
+a screen does not hide that a decoy exists. The guide describes
+[the options and what they cost](docs/GETTING-STARTED.md#5-things-that-are-easy-to-get-wrong).
 
 Several wallets already have something like this, but each team built its own, and a review of open-source
 implementations found ways to tell the decoy apart in most of them. duress-vault is one shared, open, carefully
@@ -84,9 +90,10 @@ flowchart LR
   be edited without the secret.
 - **The app is never told which profile opened.** `unlock(pin)` returns a session, not a "this is the decoy" flag,
   so the app cannot accidentally behave differently.
-- **The wipe is one atomic write.** A panic PIN wipes the real profile in the same write that opens the decoy; only
-  if the app is killed during the attempt's key derivation (well under a second) does that write not happen, and
-  then nothing is shown either ([SPEC §7](docs/SPEC.md#7-panic-r9)).
+- **The wipe is one atomic write.** A panic PIN wipes the real profile in the same write that opens the decoy. That
+  write does not happen if the app is killed during the attempt's key derivation (well under a second), or if the
+  storage refuses to write, for example on a full phone. Then no wallet is shown either: every PIN gives the same
+  error and nothing is wiped ([SPEC §7](docs/SPEC.md#7-panic-r9)).
 - **Decoys from your main seed** via BIP-85 at Coldcard's indexes: a decoy restores from the same backup (but
   whoever later gets the main seed can prove the decoy came from it; use an independent seed where that matters).
 - **Secrets are wiped from memory** on the Rust side: derived keys and profiles on drop, and every Rust heap block
@@ -118,29 +125,40 @@ attestations:
 | Android | `duress-android-<version>.aar` + JNA | `minSdk` 24 · arm64-v8a, armeabi-v7a, x86_64 |
 | iOS | `duress-ios-<version>.zip` (local Swift package) | iOS 15+ · device and simulator |
 | Flutter / Dart | `duress-dart-<version>.zip` (path dependency) | Dart 3.10+ · Android, iOS, macOS, Linux |
-| Rust | `crates/duress-core` from this repository | Rust 1.89+ |
+| Rust | `crates/duress-core` from this repository | Rust 1.89+ (1.98+ when building for Android) |
 
 ```kotlin
-// Kotlin: create once, then unlock with whatever PIN the user types
-val vault = Vault.withFile(File(dir, "c7").path, VaultConfig(deviceSecret = DeviceSecret.get(context)))
-if (!vault.isInitialized()) vault.create(CreateConfig(KdfConfig()), realPin, Profile(seed, settingsJson))
-
-val session = try { vault.unlock(pin) } catch (e: DuressException.InvalidPin) { null }
+// Kotlin: create once, then unlock with whatever PIN the user types. Never on the UI thread: this takes 750 ms or more
+val file = File(dir, "c7")
+val vault = withContext(Dispatchers.IO) {
+    Vault.withFile(file.path, VaultConfig(deviceSecret = DeviceSecret.get(file)))
+}
+val session = withContext(Dispatchers.IO) {
+    if (!vault.isInitialized()) vault.create(CreateConfig(KdfConfig()), realPin, Profile(seed, settingsJson)).wipe()
+    try { vault.unlock(pin) } catch (e: DuressException.InvalidPin) { null }
+}
 if (session == null) showWrongPin() else showWallet(session.profile())   // real or decoy: shown the same way
+
+// When the wallet locks or goes to the background:
+session?.wipe()
+vault.close()
 ```
 
 <details>
 <summary>Swift, Dart and Rust</summary>
 
 ```swift
-// Swift
+// Swift, in an actor or a background task: this takes 750 ms or more
 let vault = try Vault.withFile(path: path, config: VaultConfig(deviceSecret: try DeviceSecret.get()))
 if try !vault.isInitialized() {
-    _ = try vault.create(config: CreateConfig(kdf: KdfConfig()), primaryPin: realPin,
-                         profile: Profile(secret: seed, settings: settingsJson))
+    let admin = try vault.create(config: CreateConfig(kdf: KdfConfig()), primaryPin: realPin,
+                                 profile: Profile(secret: seed, settings: settingsJson))
+    admin.wipe()
 }
 do {
-    showWallet(try vault.unlock(pin: pin).profile())
+    let session = try vault.unlock(pin: pin)
+    defer { session.wipe() }  // an app keeps the session and wipes it when the wallet locks
+    showWallet(try session.profile())
 } catch DuressError.InvalidPin {
     showWrongPin()
 }
@@ -151,9 +169,16 @@ do {
 final profile = await Isolate.run(() {
   final vault = Vault.withFile(path: path, config: VaultConfig(deviceSecret: secret));
   try {
-    return vault.unlock(pin: pin).profile();
+    final session = vault.unlock(pin: pin);
+    try {
+      return session.profile();
+    } finally {
+      session.wipe(); // nothing else wipes it once this isolate has ended
+    }
   } on InvalidPinDuressException {
     return null;
+  } finally {
+    vault.dispose();
   }
 });
 ```
@@ -179,12 +204,18 @@ Add decoys and panic PINs from a management session opened with the real PIN:
 
 ```kotlin
 val admin = vault.openAdmin(realPin)
-val decoyId = admin.addDecoy(decoyPin, Profile(decoySeed, decoySettingsJson))
-admin.addPanic(panicPin, decoyId, alsoWipe = emptyList())   // only after a backup warning
+try {
+    val decoyId = admin.addDecoy(decoyPin, Profile(decoySeed, decoySettingsJson))
+    admin.addPanic(panicPin, decoyId, alsoWipe = emptyList())   // only after a backup warning
+} finally {
+    admin.wipe()
+}
 ```
 
-PINs have at least six digits. **Next:** the [getting-started guide](docs/GETTING-STARTED.md) walks through install,
-the device secret, unlocking, settings, SDK databases and management in all three mobile languages.
+PINs have at least six digits, and a panic PIN must not be a [typing error
+away](docs/INTEGRATION.md#3-ui-behaviour-r14) from the real one. **Next:** the [getting-started
+guide](docs/GETTING-STARTED.md) walks through install, the device secret, unlocking, settings, SDK databases and
+management in all three mobile languages.
 
 ## Check your integration
 
@@ -217,6 +248,8 @@ and review the [decisions for the wallet team](docs/AGENTS.md#stop-and-ask-the-h
 | Someone who copies the app's files and inspects them | Spyware or malware already running on the phone |
 | Someone who measures how long an unlock takes | An attacker who already knows your real balance or xpub |
 | Brute force of a copied vault file (with the device secret) | Losing the phone *and* the seed backup |
+| Someone who looks for a flag, a file name or a file size that gives a decoy away (if the app follows the guides) | Someone who tries a [management screen](docs/GETTING-STARTED.md#5-things-that-are-easy-to-get-wrong) that refuses a decoy's PIN |
+| | Seeing that the app *supports* decoys: the library's name is in the installed app |
 
 > [!TIP]
 > **Turn your phone off before a border or a checkpoint.** Until it is unlocked again, every app's data stays
@@ -257,7 +290,7 @@ The threat model in full: [SPEC.md, Appendix A](docs/SPEC.md#appendix-a-threat-m
 ## Contributing
 
 Issues and pull requests are welcome, and so is feedback from wallet teams, especially on where decoy management
-should live in the UI ([open question](docs/GETTING-STARTED.md#5-things-that-are-easy-to-get-wrong)). Build and
+should live in the UI ([the options so far](docs/GETTING-STARTED.md#5-things-that-are-easy-to-get-wrong)). Build and
 test instructions, the repository layout, the coding standards and the rules for changes (tests with every change,
 no warnings): [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md). Who decides what: [GOVERNANCE.md](GOVERNANCE.md).
 Everyone taking part follows the [code of conduct](CODE_OF_CONDUCT.md). Security issues go through

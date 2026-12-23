@@ -48,13 +48,12 @@ jobs:
           if [ "$EVENT" = pull_request ] && ! git diff --quiet HEAD^1 HEAD -- README.md docs/GETTING-STARTED.md; then
             echo examples=true >> "$GITHUB_OUTPUT"
           fi
-          if [ "$EVENT" != pull_request ]; then
-            echo code=true >> "$GITHUB_OUTPUT"
-          elif git diff --name-only HEAD^1 HEAD | grep -qvE '\.md$|^docs/|^LICENSE(-.*)?$'; then
-            echo code=true >> "$GITHUB_OUTPUT"
-          else
-            echo code=false >> "$GITHUB_OUTPUT"
+          code=true
+          if [ "$EVENT" = pull_request ]; then
+            docs=$(scripts/docs-only.sh HEAD) # an assignment, so that a failure stops the job
+            if [ "$docs" = true ]; then code=false; fi
           fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
 
   rust:
     # Linux only: Apple builds and tests run in mobile.yml (iOS job), and macOS runners are often scarce.
@@ -81,6 +80,9 @@ jobs:
       - run: cargo test --locked --workspace --features duress-core/insecure-test-rng
       # The documented build, without the deterministic test RNG.
       - run: cargo test --locked -p duress-core
+      # Some faults show only in optimized code.
+      - run: cargo test --locked --release -p duress-ffi
+      - run: cargo test --locked -p duress-ffi --features cli --bins
       # API docs build without warnings (broken or private intra-doc links).
       - run: cargo doc --locked --workspace --no-deps
         env:
@@ -181,6 +183,18 @@ jobs:
           toolchain: "1.89" # keep in sync with rust-version in Cargo.toml
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo check --locked -p duress-core -p duress-ffi
+      # Android needs a newer Rust: before 1.98 the code compiles for Android, but File::lock returns "not supported"
+      # there. scripts/build-android.sh refuses older versions; this is the oldest one it accepts.
+      - name: Minimum supported Rust for Android
+        run: |
+          rustup toolchain install 1.98.0 --profile minimal --target aarch64-linux-android,armv7-linux-androideabi
+          paths=$(python3 -I tools/duress android-paths)
+          bin="${paths#*$'\n'}/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC_aarch64_linux_android="$bin/aarch64-linux-android24-clang" AR_aarch64_linux_android="$bin/llvm-ar"
+          export CC_armv7_linux_androideabi="$bin/armv7a-linux-androideabi24-clang" AR_armv7_linux_androideabi="$bin/llvm-ar"
+          for target in aarch64-linux-android armv7-linux-androideabi; do
+            cargo +1.98.0 check --locked -p duress-core -p duress-ffi --target "$target"
+          done
 
   reference:
     name: Independent Python reader
@@ -216,7 +230,10 @@ jobs:
       - run: python3 -I tests/python/test_release_notes.py
       - run: python3 -I tests/python/test_release_assets.py
       - run: python3 -I tests/python/test_doctor.py
+      - run: python3 -I tests/python/test_workflows.py
+      - run: python3 -I tests/python/test_check_yanked.py
       - run: bash tests/ci-android-retry.sh
+      - run: bash tests/release-gate.sh
       # The demo is the reference integration: it must pass the scan (warnings included).
       - run: python3 -I tools/duress-check/duress_check.py --strict --format markdown demo/flutter >> "$GITHUB_STEP_SUMMARY"
 
@@ -277,6 +294,7 @@ jobs:
           distribution: temurin
           java-version: "21"
       - run: scripts/interop-v1.sh
+      - run: tests/host-bindings/run.sh
       - run: dart pub get
         working-directory: dart/duress
       - run: python3 -I scripts/check-doc-examples.py

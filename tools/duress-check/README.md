@@ -28,21 +28,29 @@ python3 tools/duress-check/duress_check.py path/to/wallet
 | `--format markdown` | Tables for a PR or GitHub Actions summary. Outputs fixed labels and counts only. Also accepts `--format text` or `--format json`. Choose one output option. |
 | `--summary` | Group findings by rule and show device verdicts without paths, snippets or device messages. Exit codes stay the same. Incompatible with `--json`. Errors on stderr may still include paths. |
 | `--strict` | Warnings fail the check too |
-| `--ignore RULE` | Skip a rule (repeatable) |
+| `--ignore RULE` | Skip a rule (repeatable). The report says how many findings that hid |
+| `--no-inline-ignore` | Report findings that a `duress-check: ignore` comment hides |
 | `--exclude GLOB` | Skip paths relative to the root, e.g. `--exclude 'packages/legacy/*'` (repeatable) |
 | `--include-tests` | Also scan test directories (`test`, `integration_test`, `androidTest`, `*Tests`, …), skipped by default |
 | `--device-report FILE` | Saved output of the app's integration tests, with the device parts' report lines; `-` reads stdin (repeatable). See below |
 | `--all` | Fail unless the static scan, the PIN scenario (with `persistentState`) and the timing check all ran and passed |
-| `--run-id ID` | Fail any device report line whose `run_id` is not `ID` (see below) |
+| `--run-id ID` | Fail any device report line whose `run_id` is not `ID` (see below). Needs `--device-report` or `--all` |
 | `--list-rules` | List the rules |
 
 Exit code: `0` pass, `1` the check failed (any error; any finding with `--strict`; with `--all`, a part that did not
-run), `2` usage error or an unreadable device report.
+run), `2` usage error, nothing to check, or an unreadable device report. A path without any app source, manifest or
+Xcode project (a wrong folder, a submodule that was not checked out) is exit 2, not a pass.
 
-It scans Dart, Kotlin, Java, Swift, Objective-C and JS/TS sources, Android app manifests (those with a launcher
-activity, not `debug`/`profile`), their backup-rule XML and layouts, `pubspec.yaml`/`package.json` dependencies,
-and Xcode projects for iOS. Build output, `Pods`, `node_modules`, generated UniFFI bindings (`duress_ffi.*`) and
-`*.g.dart` files are skipped.
+It scans Dart, Kotlin, Java, Swift, Objective-C and JS/TS sources (also `.mjs`, `.cjs`, `.mts`, `.cts`), Android app
+manifests (those with a launcher activity, and the build types and flavours next to them, except `debug`/`profile`),
+their backup-rule XML and layouts, `pubspec.yaml`/`package.json` dependencies, and Xcode projects for iOS. Build
+output, `Pods`, `node_modules`, tests, generated UniFFI bindings (`duress_ffi.*`), `*.g.dart` files and folders that
+start with a dot are skipped. Folders named `test`, `build` and the like inside a Dart `lib/` or an Android `src/main/`
+ship with the app and are scanned. Only folder names below the root count, not where the checkout lies.
+
+The report says whether it found an Android app and an iOS app. Read that line: the platform rules run only for an app
+that was found. Source code without its platform project (an Xcode project that is generated and not committed, an
+Expo app without `android/` and `ios/`) is a `not-scanned` warning. Generate the project first, or scan the app's root.
 
 What is skipped on purpose (those directories and files, tests, `--exclude`) is silent. Anything else that cannot be
 checked is a `not-scanned` warning; silence it with `--exclude` or `--ignore not-scanned`. Source files may be UTF-8, or
@@ -128,9 +136,18 @@ The verdict is the checker's own, not the line's `result`:
 - **Unlock timing:** every pair of outcomes must be compared and have `|t| < 4.5`, whatever threshold the report
   used. Every outcome (`real`, `duress`, `panic`, `wrong`) is required with `--all` and only a warning without it:
   the pairs that matter are duress and panic against real. Fewer than 30 samples per outcome is a warning.
-- **Several runs** (devices, platforms) are all listed; any failing run fails the whole.
+- **Several runs** (devices, platforms) are all listed; any failing run fails the whole. With `--all`, every device in
+  the reports needs both the PIN scenario and the timing check: a scenario on Android and a timing on iOS is one
+  missing part on each. Report lines with different run ids in one call fail, also without `--run-id`.
+- **Impossible reports** are refused with exit 2: fewer than 2 samples, a median that is not positive, a key that
+  appears twice, a damaged line. A median below the default minimum unlock time is a warning: the build that was
+  measured had the padding lowered.
+- **Notes** (`notes` in a report line) say what the run left out, such as ignored state keys or a missing baseline.
+  They are shown in every format and never fail the check, with `--strict` either. `--summary` and Markdown print a
+  fixed label, not the text.
 - With `--strict`, warnings of every part fail the check too; with `--json`, `result` is the verdict over all parts
-  and `parts` lists each run (`check`, `result`, `summary`, `source`, `device`, `failures`, `warnings`).
+  and `parts` lists each run (`check`, `result`, `summary`, `source`, `device`, `failures`, `warnings`,
+  `notes`).
 
 A report line from a newer `package:duress` (another `format`), or one cut by the log, is a usage error (exit 2).
 The demo runs this in CI after its end-to-end tests on the Android emulator and the iOS simulator.
@@ -170,13 +187,8 @@ identifiers (`package:duress`, `…DuressException`, the `duress/v1/device-secre
 | `file-name` | error | File, directory or database names that name a profile (`File(…)`, `getDatabasePath(…)`, `appendingPathComponent(…)`, `"decoy.db"`, …), also when a helper returns the name, a parameter carries it or a field holds it |
 | `per-profile-name` | error | File names, settings keys or Keystore/Keychain names built from a profile id (reveals how many profiles exist); use `session.blobName(…)` |
 | `keystore-alias` | error | Android Keystore aliases or Keychain service/account/label/tag that name a profile (Swift and Objective-C dictionary literals, `CFDictionarySetValue`, `setObject:forKey:`) |
-| `not-scanned` | warning | Something that should have been checked was not: a source file over 2 MiB, broken layout or backup-rule XML, a dangling symlink, an unreadable, non-regular or non-text file, an unreadable directory, or a symlinked directory that leads outside the scanned root. Reported once per path, so `--strict` fails |
-
-For `storage-key`, `file-name` and `keystore-alias` the name is judged by what lands on disk: string literals and
-the values of string constants defined in the scanned sources (`const val DIR = "decoy"`). A word that only an
-identifier carries, whose value the scan cannot see (`decoyStorage().name(…)`), is a warning. "hidden" counts only
-next to wallet, profile, vault, account, seed or PIN; a hidden balance is not a profile. `context.getString(R.string.…)`
-is a UI string, not a setting.
+| `not-scanned` | warning | Something that should have been checked was not: a source file over 2 MiB, broken layout or backup-rule XML, a dangling symlink, an unreadable, non-regular or non-text file, an unreadable directory, or a symlinked directory that leads outside the scanned root. Also a comment or string that never closes, a call or file too large to follow to the end, and app code without its platform project. Reported once per path, so `--strict` fails |
+| `ignore-comment` | warning | A `duress-check: ignore` comment that is not written as [below](#false-positives), or that names an unknown rule. It hides nothing |
 | `log-leak` | error | Logs, crash reports and analytics (`print`, `debugPrint`, `debugPrintSynchronously`, `Log.d`, `Timber` (also `Timber.tag(…)`), `NSLog`, `logger.*`, `log?.call`, `logEvent`, Crashlytics, Sentry, …) that name a profile, or that take the PIN, the device secret or a seed by its own name (`Log.d("t", pin)`, `"pin=$pin"`; not `pin.length`, a comparison or a plain string) or a neutrally named variable holding the PIN, the device secret, a seed or a profile word (`val x = pin; Log.d("t", x)`); also when a helper returns the message, a parameter carries it or a field holds it |
 | `clipboard-seed` | error | A seed phrase, mnemonic or private key copied to the clipboard: by name (`mnemonic`, `secret`, `words`, `keyBytes`, …, also inside string interpolation) or through a local variable assigned from one, or from the PIN or the device secret; values named as public (`address`, `xpub`, …) pass |
 | `device-secret` | error | `VaultConfig` without a device secret, or with `null`/`nil`; a secret cleared after construction (`copyWith(deviceSecret: null)`, `copy(deviceSecret = null)`, `config.deviceSecret = null`). A warning when the secret comes from a helper declared in the same file that returns a nullable type, or from `?.`, `as?`, `try?` or a platform-channel `invokeMethod<T>`, with no null check |
@@ -190,6 +202,12 @@ is a UI string, not a setting.
 | `android-recents` | warning | No `FLAG_SECURE` (outside `clearFlags`) / `setRecentsScreenshotEnabled(false)` or a known plugin for it; also when the manifest declares several Activities and some of them (and their superclasses) never set it; only Activities found in the sources are judged (library Activities and aliases are not) |
 | `ios-snapshot` | warning | No blur or cover for the app-switcher snapshot (`UIVisualEffectView`, a known plugin, or `AppLifecycleState.inactive` / `AppState.addEventListener` with a drawing construct such as `BackdropFilter`, `ImageFilter.blur` or a privacy-cover widget within about 1500 characters of it, …) |
 
+For `storage-key`, `file-name` and `keystore-alias` the name is judged by what lands on disk: string literals and
+the values of string constants defined in the scanned sources (`const val DIR = "decoy"`). A word that only an
+identifier carries, whose value the scan cannot see (`decoyStorage().name(…)`), is a warning. "hidden" counts only
+next to wallet, profile, vault, account, seed or PIN; a hidden balance is not a profile. `context.getString(R.string.…)`
+is a UI string, not a setting.
+
 The backup and screenshot rules only check that the protection exists somewhere in the app, not that it covers the
 right file or screen.
 
@@ -201,9 +219,12 @@ A finding can be wrong — for example a product called "Panic Button". Silence 
 debugPrint('Panic Button Ltd.'); // duress-check: ignore[log-leak]
 ```
 
-A comment on a line of its own covers the next line; `duress-check: ignore` without a rule list silences every rule
-on that line. Comments and string contents are parsed, so a commented-out `prefs.setBool('decoy', …)` is not
-reported.
+A comment on a line of its own covers the next line. `duress-check: ignore` without a rule list silences every rule on
+that line; it must be the last words of the comment. With a list, a reason may follow:
+`duress-check: ignore[log-leak, file-name] -- product name`. In XML use `<!-- duress-check: ignore[pin-keyboard] -->`.
+Only a real comment counts, not the same words in a string. Any other spelling keeps the finding and adds an
+`ignore-comment` warning. Every report format says how many findings comments and options hid, so a reviewer can see
+them; `--no-inline-ignore` shows them. Commented-out code, such as a `prefs.setBool('decoy', …)`, is not reported.
 
 ## Keyboard warnings
 
@@ -215,7 +236,33 @@ reported.
 - For React Native JSX, use `secureTextEntry` for PINs and explicitly disable `autoCorrect` and `spellCheck`
   for visible seeds. These options alone do not guarantee that a keyboard cannot retain input.
 
-## Not covered yet
+## Known gaps
+
+A pass means that none of the patterns the tool knows was found. It does not mean that the app leaks nothing. Not found:
+
+- **Background lock.** The scan does not check that the app locks its session when it goes to the background
+  ([INTEGRATION §3](../../docs/INTEGRATION.md#3-ui-behaviour-r14)). A lifecycle hook in the source does not show whether
+  it locks the wallet or only covers the screen, so a rule would pass apps that never lock. Test this by hand.
+- **Models and serialization.** A field such as `isDecoy` in a class that Room, Drift, Hive, Isar, SwiftData, `Codable`,
+  `@Serializable`, `json_serializable` or a Redux store writes to disk, and flags or lists that show how many profiles
+  exist (`isReal`, `primaryWallet`, `List<Profile>`). Only explicit column names, keys and SQL text are checked.
+- **Values the scan cannot work out:** `BuildConfig` fields, `String.fromEnvironment`, a `Duration`, a setting chosen by
+  a condition, a vault path that comes from dependency injection or a constructor parameter, and a device secret that
+  is new on each start or comes from a device identifier.
+- **Secrets in secure storage or a database.** A PIN or seed written to the Keychain, `FlutterSecureStorage` or a Room
+  table is not reported, and neither is a seed shown as selectable text.
+- **Other words:** `stealthMode`, `emergencyPin` and similar names for a duress feature.
+- **Neutral names.** A PIN or seed field named `code`, `words` or `input` with no telling label, a `UITextField` set up
+  through a lazy property or an outlet, a settings object whose type and name say nothing, and a secret whose name the
+  scan does not know.
+- **Other files:** storyboards, `Info.plist`, entitlements, Core Data models, SQLDelight `.sq`, `.proto`, Gradle files,
+  `.vue` and `.svelte`. Files named `*_test.dart` are skipped even inside `lib/`.
+- **Several apps in one repository.** Evidence found in one app counts for all of them. Scan each app's folder on its
+  own. A launcher activity declared in a library module makes that module's manifest the one that is judged.
+- **Known false positives:** "real account" or "active profile" as ordinary product words (a bank account, a user
+  profile type). Silence them with a comment.
+
+More limits, by area:
 
 - Compose call graphs, name resolution and arbitrary wrappers. UIKit checks only cover direct Swift constructor
   assignments and nearby property assignments. JSX checks look for literal `<TextInput>` tags and explicit
@@ -223,7 +270,7 @@ reported.
 - Notifications, network sync of several profiles, biometrics and PIN length policy (`docs/INTEGRATION.md` §3, §5).
   The library accepts any non-empty PIN: requiring 6 or more digits is the wallet's job, and the scan cannot see a
   length rule in UI code.
-- SDK files named another way. Files built with `session.blobName(...)` or a database or wallet file literal (`.db`,
+- SDK files named another way, among them directories from `getDir(name)`. Files built with `session.blobName(...)` or a database or wallet file literal (`.db`,
   `.sqlite`, `.realm`, `.isar`, `.hive`, `.wallet`, `.keys`) in a statement that starts in a known app directory are
   judged like the vault, and so is a name kept in a constant, getter or zero-argument function whose whole value is such
   a literal or one `blobName(...)` call (the same file, or one definition in another file of the same language;

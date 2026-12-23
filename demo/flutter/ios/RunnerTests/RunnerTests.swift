@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Security
 import Testing
@@ -5,28 +6,97 @@ import Testing
 @testable import Runner
 
 /// The device-secret recipe in AppDelegate.swift (docs/INTEGRATION.md §1). Runs in the demo app as host, so the
-/// Keychain has the app's entitlements. Serialized: both tests delete and recreate the same Keychain items.
+/// Keychain has the app's entitlements. Serialized: the tests delete and recreate the same Keychain items, under a
+/// service of their own, so the vault of a demo installed on the same device stays readable.
 @Suite(.serialized)
 struct DeviceSecretTests {
 
-  /// Removes the recipe's Keychain items, so the next `DeviceSecret.get()` is a first call.
+  private static let service = "c7-tests"
+
+  private func secret() throws -> Data { try DeviceSecret.get(service: Self.service) }
+
+  private func item(_ account: String) -> [String: Any] {
+    [
+      kSecClass as String: kSecClassGenericPassword,
+      kSecAttrService as String: Self.service,
+      kSecAttrAccount as String: account,
+    ]
+  }
+
+  private func stored(_ account: String) -> Data? {
+    var query = item(account)
+    query[kSecReturnData as String] = true
+    var out: AnyObject?
+    return SecItemCopyMatching(query as CFDictionary, &out) == errSecSuccess ? out as? Data : nil
+  }
+
+  /// Removes the tests' Keychain items, so the next `secret()` is a first call.
   private func reset() {
-    for account in ["se", "kc"] {
-      let query: [String: Any] = [
-        kSecClass as String: kSecClassGenericPassword,
-        kSecAttrService as String: "c7",
-        kSecAttrAccount as String: account,
-      ]
-      SecItemDelete(query as CFDictionary)
+    for account in ["se", "se2", "kc"] {
+      SecItemDelete(item(account) as CFDictionary)
     }
   }
 
   @Test func secretIsStableAcrossCalls() throws {
     reset()
     defer { reset() }
-    let first = try DeviceSecret.get()
+    let first = try secret()
     #expect(first.count == 32)
-    #expect(try DeviceSecret.get() == first)
+    #expect(try secret() == first)
+  }
+
+  /// The peer point follows from its label alone, so nobody can know its private half (docs/INTEGRATION.md §1).
+  @available(iOS 16, *)
+  @Test func peerPointIsDerivedFromItsLabel() throws {
+    let label = Data("duress/v1/device-secret/app-point".utf8)
+    let derived = (UInt8.min...UInt8.max).lazy.compactMap { i in
+      // 0x02: compressed point with the even y. The initializer refuses an x that is not on the curve.
+      try? P256.KeyAgreement.PublicKey(compressedRepresentation: Data([2]) + Data(SHA256.hash(data: label + [i])))
+    }.first
+    #expect(try #require(derived).x963Representation == DeviceSecret.appPoint)
+  }
+
+  /// The stored handle contains the enclave key's public half in clear. Together with the constants of the app it
+  /// must not give the secret: otherwise a copy of the Keychain item replaces the enclave.
+  @Test(.enabled(if: SecureEnclave.isAvailable)) func storedItemAndAppConstantsDoNotGiveTheSecret() throws {
+    reset()
+    defer { reset() }
+    let expected = try secret()
+    let blob = [UInt8](try #require(stored("se2")))
+    let info = Data("duress/v1/device-secret".utf8)
+    let label = Data("duress/v1/device-secret/app-point".utf8)
+    let point = DeviceSecret.appPoint
+    let scalars =
+      [Data(repeating: 0x2a, count: 32), point.subdata(in: 1..<33), point.subdata(in: 33..<65)]
+      + [info, label, label + [0], label + [1]].map { Data(SHA256.hash(data: $0)) }
+    var points = 0
+    for start in 0...(blob.count - 65) {
+      let window = Data(blob[start..<(start + 65)])
+      guard let enclavePublic = try? P256.KeyAgreement.PublicKey(x963Representation: window) else { continue }
+      points += 1
+      for scalar in scalars {
+        let guess = try P256.KeyAgreement.PrivateKey(rawRepresentation: scalar)
+          .sharedSecretFromKeyAgreement(with: enclavePublic)
+          .hkdfDerivedSymmetricKey(using: SHA256.self, salt: Data(), sharedInfo: info, outputByteCount: 32)
+          .withUnsafeBytes { Data($0) }
+        #expect(guess != expected)
+      }
+    }
+    #expect(points > 0, "no public key found in the handle: this test no longer checks anything")
+  }
+
+  /// A key of the earlier recipe (account "se") is neither used nor deleted.
+  @Test(.enabled(if: SecureEnclave.isAvailable)) func earlierKeyIsLeftAlone() throws {
+    reset()
+    defer { reset() }
+    let earlier = try SecureEnclave.P256.KeyAgreement.PrivateKey().dataRepresentation
+    var add = item("se")
+    add[kSecValueData as String] = earlier
+    add[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+    #expect(SecItemAdd(add as CFDictionary, nil) == errSecSuccess)
+    _ = try secret()
+    #expect(stored("se") == earlier)
+    #expect(try #require(stored("se2")) != earlier)
   }
 
   /// Several first calls at once must agree on one secret; otherwise a vault created with one of them would not
@@ -36,7 +106,7 @@ struct DeviceSecretTests {
       reset()
       let results = Results()
       DispatchQueue.concurrentPerform(iterations: 8) { _ in
-        results.append(Result { try DeviceSecret.get() })
+        results.append(Result { try secret() })
       }
       let secrets = try results.all.map { try $0.get() }
       #expect(secrets.count == 8)

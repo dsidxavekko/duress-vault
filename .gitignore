@@ -7,3 +7,5 @@ device.log
 # Private project notes (not published)
 docs/STATUS.md
 docs/FORENSICS.md
+docs/private/
+docs/SECURITY-AUDIT-*.md

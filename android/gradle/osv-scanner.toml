@@ -62,3 +62,9 @@ id = "GHSA-r937-wjx7-w2jp"
 effectiveUntil = 2027-03-31
 reason = """org.jetbrains.kotlin:kotlin-gradle-plugin 2.2.10: Gradle build classpath of the Android library only (AGP / lint / Kotlin Gradle plugin), not in \
 the AAR or any released package. AGP 9.5.3 is the newest release. Remove when AGP or Kotlin ships a fixed version."""
+
+[[IgnoredVulns]]
+id = "GHSA-cggx-vw4r-j93f"
+effectiveUntil = 2027-03-31
+reason = """org.bouncycastle:bcprov-jdk18on 1.80.2 (RSA signature check): Gradle build classpath of the Android library only (AGP / lint / Kotlin Gradle plugin), not in \
+the AAR or any released package. AGP 9.5.3 is the newest release. Remove when AGP or Kotlin ships a fixed version."""
