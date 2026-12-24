@@ -50,11 +50,12 @@ Dates depend on funding (grant applications are in progress) and on feedback fro
       fixes from a second internal review, `v0.1.0-alpha.6` with fixes from three more reviews and the provenance
       bundle as a release file, `v0.1.0-alpha.7` with the fixes from two independent reviews, and
       `v0.1.0-alpha.8` with session update and demo setup fixes, `v0.1.0-alpha.9` with the cross-process lock
-      file for app storage and the first signed tag, and `v0.1.0-alpha.10` with conditional saves and storage
-      conformance checks).
+      file for app storage and the first signed tag, `v0.1.0-alpha.10` with conditional saves and storage
+      conformance checks, and `v0.1.0-alpha.11` with the fixes from two more reviews, the new iOS device-secret recipe and
+      stricter checks).
 - [x] Required iOS checks on Intel, the iOS demo daily on Apple Silicon and the Android demo on code changes.
 - [x] [V1 compatibility checks](VALIDATION.md#compare-readers-and-writers) for released files, four host languages,
-      storage errors and the public Rust API. CI also reports performance against alpha.10.
+      storage errors and the public Rust API. CI also reports performance against alpha.11.
 - [x] [Release rehearsal](VALIDATION.md#rehearse-a-release) with archive verification, size comparisons
       and clean Android, Swift and Dart consumers. These tools are first released in alpha.9.
 - [x] Secrets wiped from memory on the Rust side of the bindings, including UniFFI's own copies; guidance for
@@ -67,7 +68,7 @@ Dates depend on funding (grant applications are in progress) and on feedback fro
 ## Experimental work
 
 - [x] Prototype [one-way v1 migration and profile PIN rotation](SPEC.md#experimental-v2-profile-pin-rotation)
-      in Rust and UniFFI. Released packages through alpha.10 remain v1 only.
+      in Rust and UniFFI. Released packages through alpha.11 remain v1 only.
 - [ ] Review the format, add independent v2 vectors, measure timing and verify migration and recovery
       on mobile before a release decision. Rollback protection remains separate work.
 

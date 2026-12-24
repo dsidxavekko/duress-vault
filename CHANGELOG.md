@@ -16,6 +16,38 @@ change the format ([SPEC §10.3](docs/SPEC.md#103-format-migration)).
 
 ## Unreleased
 
+### Experimental
+
+- Added explicit one-way migration from v1 to v2 and PIN changes through a primary or decoy session.
+  Creation still writes v1. Before testing migration, update every reader and allow 16,929 bytes in
+  custom storage. Released packages through alpha.11 cannot reopen v2. See the [API notes](docs/API.md#experimental-v2).
+- v2: a panic session holds the profile of the decoy it opens. `change_pin` replaces the PIN that was typed, so the old
+  panic PIN is refused afterwards and the decoy's own PIN stays; the session returns the decoy's result from
+  `upgrade_to_v2` and checks its envelopes on saves, so no call tells the two apart (except PINs of slots the panic
+  wiped, which only someone who knows them can test). `upgrade_to_v2` of a vault with decoys requires a device
+  secret. `change_pin` rejects an empty PIN before touching storage and runs Argon2id outside the storage lock;
+  `upgrade_to_v2` refreshes the migrating session's profile. `open_admin` rejects an empty PIN like `unlock`.
+  `FileStorage` refuses a path without a file name and a non-regular file at the vault path (a FIFO no longer blocks
+  the read).
+- v2: a session's `change_pin` is limited to 5 attempts between two primary unlocks, shared by all sessions, because
+  its `PinInUse` answer shows whether a guessed PIN is in use. Each attempt is stored before the PIN is compared and is
+  not given back; after the fifth the call returns the new error `PinChangeLimit`. Only a successful primary `unlock`
+  or `open_admin` resets the count. The call no longer counts a failed attempt and never wipes the vault, so retyping
+  your own PIN cannot destroy it. `Admin` PIN changes are not limited. Apps can read the limit with
+  `maxSessionRotations()`.
+- v2: a primary PIN change, and an admin change of a decoy or panic PIN, now replaces the slot's data key. A decoy or
+  panic session's change keeps it, as does an admin change while a damaged panic slot exists.
+- v2: the file now holds the count of session changes and is 16,929 bytes. Files written by earlier builds of this
+  preview (16,925 bytes) no longer open (`Corrupt`); create a new test vault.
+- v2: the migration also rewrites free slots, an `Admin` handle holding another profile's session can no longer change
+  or test PINs, and `check_storage` stores files of both lengths, so a storage limited to the v1 size fails it.
+
+## 0.1.0-alpha.11 — 2026-12-24
+
+Vault format v1 is unchanged and existing vault files open. An iOS app that copied the demo's device-secret recipe has to
+read the first entry below before it updates. New in the public API: `Vault.delete()`, `Vault.wipe()`,
+`Admin.blobNameOf` and the error `UnsupportedVersion`.
+
 ### Changed
 
 - **Breaking (iOS apps that copied the demo's device-secret recipe, 0.1.0-alpha.10 or earlier):** replace it. The old
@@ -136,32 +168,6 @@ change the format ([SPEC §10.3](docs/SPEC.md#103-format-migration)).
   that file refers to, recents protection is judged per Activity, and an iOS lifecycle hook counts only with a cover
   drawn next to it. A `pin-scenario` report with only one of the two state checks fails, and backup rules that exclude
   the vault file but not its `.tmp` and `.lock` files give a warning.
-
-### Experimental
-
-- Added explicit one-way migration from v1 to v2 and PIN changes through a primary or decoy session.
-  Creation still writes v1. Before testing migration, update every reader and allow 16,929 bytes in
-  custom storage. Released packages through alpha.10 cannot reopen v2. See the [API notes](docs/API.md#experimental-v2).
-- v2: a panic session holds the profile of the decoy it opens. `change_pin` replaces the PIN that was typed, so the old
-  panic PIN is refused afterwards and the decoy's own PIN stays; the session returns the decoy's result from
-  `upgrade_to_v2` and checks its envelopes on saves, so no call tells the two apart (except PINs of slots the panic
-  wiped, which only someone who knows them can test). `upgrade_to_v2` of a vault with decoys requires a device
-  secret. `change_pin` rejects an empty PIN before touching storage and runs Argon2id outside the storage lock;
-  `upgrade_to_v2` refreshes the migrating session's profile. `open_admin` rejects an empty PIN like `unlock`.
-  `FileStorage` refuses a path without a file name and a non-regular file at the vault path (a FIFO no longer blocks
-  the read).
-- v2: a session's `change_pin` is limited to 5 attempts between two primary unlocks, shared by all sessions, because
-  its `PinInUse` answer shows whether a guessed PIN is in use. Each attempt is stored before the PIN is compared and is
-  not given back; after the fifth the call returns the new error `PinChangeLimit`. Only a successful primary `unlock`
-  or `open_admin` resets the count. The call no longer counts a failed attempt and never wipes the vault, so retyping
-  your own PIN cannot destroy it. `Admin` PIN changes are not limited. Apps can read the limit with
-  `maxSessionRotations()`.
-- v2: a primary PIN change, and an admin change of a decoy or panic PIN, now replaces the slot's data key. A decoy or
-  panic session's change keeps it, as does an admin change while a damaged panic slot exists.
-- v2: the file now holds the count of session changes and is 16,929 bytes. Files written by earlier builds of this
-  preview (16,925 bytes) no longer open (`Corrupt`); create a new test vault.
-- v2: the migration also rewrites free slots, an `Admin` handle holding another profile's session can no longer change
-  or test PINs, and `check_storage` stores files of both lengths, so a storage limited to the v1 size fails it.
 
 ### Project
 

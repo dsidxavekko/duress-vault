@@ -3,7 +3,7 @@
 > **For:** wallet developers. **You get:** a working integration on Android (Kotlin), iOS (Swift) or Flutter
 > (Dart), from install to the checks before you ship.
 
-This guide targets **alpha.10 and format v1**. The [experimental migration](API.md#experimental-v2) requires a source build.
+This guide targets **alpha.11 and format v1**. The [experimental migration](API.md#experimental-v2) requires a source build.
 
 **Contents:** [The idea](#1-the-idea-in-five-sentences) · [What you call](#2-what-you-call-and-when) ·
 [Install](#3-install) · [Step by step](#4-step-by-step) · [Easy to get wrong](#5-things-that-are-easy-to-get-wrong) ·
@@ -64,7 +64,7 @@ Prebuilt packages are attached to each [GitHub release](https://github.com/dsidx
 `--source-ref` the command also accepts the files of an older release.
 
 ```bash
-TAG=v0.1.0-alpha.10
+TAG=v0.1.0-alpha.11
 shasum -a 256 -c SHA256SUMS --ignore-missing
 gh attestation verify "duress-android-${TAG#v}.aar" --repo dsidxavekko/duress-vault --source-ref "refs/tags/$TAG" \
   --signer-workflow dsidxavekko/duress-vault/.github/workflows/release.yml
@@ -74,7 +74,7 @@ gh attestation verify "duress-android-${TAG#v}.aar" --repo dsidxavekko/duress-va
 
 ```kotlin
 dependencies {
-    implementation(files("libs/duress-android-0.1.0-alpha.10.aar"))
+    implementation(files("libs/duress-android-0.1.0-alpha.11.aar"))
     implementation("net.java.dev.jna:jna:5.19.1@aar") // the Kotlin bindings call the native library through JNA
 }
 ```
@@ -95,7 +95,7 @@ a file-backed session. It needs alpha.9 or newer. Run it from the source checkou
 ```yaml
 dependencies:
   duress:
-    path: ../duress-dart-0.1.0-alpha.10
+    path: ../duress-dart-0.1.0-alpha.11
 ```
 
 The package's build hook (Dart native assets, Dart 3.10+) bundles the right prebuilt library for Android, iOS,

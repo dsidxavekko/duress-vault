@@ -124,7 +124,7 @@ Pick a test that can answer the question under review. All use throwaway files o
 | Question | Command | Scope of a pass |
 | --- | --- | --- |
 | Can the current reader still edit a released file? | `cargo test --locked -p duress-core --test released_v1` | The shared fixture opens, settings remain isolated, edits survive reopening and the panic scenario has the expected result. |
-| Which old writers produced this fixture? | `scripts/check-v1-writers.sh` | The ten local release tags from alpha.1 through alpha.10 reproduce identical bytes for one deterministic configuration. |
+| Which old writers produced this fixture? | `scripts/check-v1-writers.sh` | The eleven local release tags from alpha.1 through alpha.11 reproduce identical bytes for one deterministic configuration. |
 | Do the language bindings agree? | `scripts/interop-v1.sh` | Four writers × four readers give 16 passes on the macOS host. Each reader checks binary data and writer-specific settings. |
 | Does the independent reader agree? | `python3 -I reference/python/check_vectors.py` | The Python reference matches the six v1 vectors. |
 | Does a failed write leave the old state usable? | `cargo test --locked -p duress-core --test storage_faults` | Synthetic lock, read, full-storage and read-only failures exercise creation, retry, cached settings and persisted bytes. After the fault clears, the same session retries the write. A fresh session must read the new settings. |
@@ -148,7 +148,7 @@ cargo install cargo-semver-checks --version 0.52.0 --locked
 scripts/check-api.sh
 ```
 
-The [script](../scripts/check-api.sh) exports the pinned alpha.10 commit into a temporary directory.
+The [script](../scripts/check-api.sh) exports the pinned alpha.11 commit into a temporary directory.
 A shallow clone may lack that commit. Check that the release history is available before interpreting
 an archive error as an API change. Review any reported item in both `duress-core` and `duress-ffi`.
 This compares default-feature Rust interfaces. It cannot establish mobile ABI compatibility, file
@@ -162,7 +162,7 @@ replacement on disk.
 ## Interpret performance results
 
 ```bash
-scripts/bench-v1.sh v0.1.0-alpha.10
+scripts/bench-v1.sh v0.1.0-alpha.11
 ```
 
 The [benchmark](../crates/duress-core/examples/bench_v1.rs) measures creation, successful unlock and
@@ -207,7 +207,7 @@ Swift example. Set `version` to the filename version without a leading `v`.
 
 ```bash
 python3 -I scripts/verify_release.py "$version" dist
-python3 -I scripts/release_sizes.py dist --baseline tests/compat/sizes-alpha.10.json
+python3 -I scripts/release_sizes.py dist --baseline tests/compat/sizes-alpha.11.json
 python3 -I scripts/release_sizes.py dist > sizes.json
 ```
 
@@ -238,7 +238,7 @@ means there is no comparable pair, for example a new file, a removed file or a z
 Review changes in the build profile, toolchain and included architectures before drawing
 conclusions about a regression. The warning does not change the command's exit status.
 
-Use the [alpha.10 size baseline](../tests/compat/sizes-alpha.10.json) to distinguish compressed archive
+Use the [alpha.11 size baseline](../tests/compat/sizes-alpha.11.json) to distinguish compressed archive
 growth from changes in individual libraries. The XCFramework total includes the slices listed
 separately. Adding those rows together would double-count them. Record the compiler and target
 before comparing two builds.

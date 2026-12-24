@@ -127,9 +127,9 @@ jobs:
           toolchain: "1.100.1"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo install cargo-semver-checks --version 0.52.0 --locked
-      - name: Compare public API to alpha.10
+      - name: Compare public API to alpha.11
         run: scripts/check-api.sh
-      - name: Compare v1 performance to alpha.10
+      - name: Compare v1 performance to alpha.11
         run: scripts/bench-v1.sh | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash
 

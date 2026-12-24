@@ -32,7 +32,7 @@ Find these in the wallet and write them down. Every later step depends on them.
 Download `duress-android-<version>.aar` from the release and check it:
 
 ```bash
-TAG=v0.1.0-alpha.10
+TAG=v0.1.0-alpha.11
 shasum -a 256 -c SHA256SUMS --ignore-missing
 gh attestation verify "duress-android-${TAG#v}.aar" --repo dsidxavekko/duress-vault --source-ref "refs/tags/$TAG" \
   --signer-workflow dsidxavekko/duress-vault/.github/workflows/release.yml
