@@ -31,6 +31,9 @@ pub const MAX_PROFILE_DATA_LEN: usize = SLOT_PLAINTEXT_LEN - SLOT_HEADER_LEN - P
 const SLOT_AAD_LABEL: &[u8] = b"duress/v1/slot";
 
 /// Argon2id cost parameters, stored in the vault header.
+///
+/// The only lower bound is Argon2id's own (`m_cost_kib >= 8 * p_cost`), which suits tests and protects nothing. An
+/// application should keep the default unless it measured its slowest supported phone (`docs/API.md`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KdfParams {
     pub m_cost_kib: u32,
