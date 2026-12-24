@@ -10,6 +10,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 VERSION="$1"
+# The version becomes part of file names.
+[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "not a version: $VERSION" >&2; exit 1; }
 IN="$(cd "$2" && pwd)"
 mkdir -p "$3"
 OUT="$(cd "$3" && pwd)"

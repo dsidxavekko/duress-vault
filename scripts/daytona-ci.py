@@ -100,10 +100,11 @@ case "$(uname -m)" in
   aarch64|arm64) rustup_target=aarch64-unknown-linux-gnu; rustup_sha={RUSTUP_SHA256["aarch64-unknown-linux-gnu"]} ;;
   *) echo "unsupported sandbox architecture: $(uname -m)" >&2; exit 1 ;;
 esac
-curl -fsSLo /tmp/rustup-init "https://static.rust-lang.org/rustup/archive/{RUSTUP}/$rustup_target/rustup-init"
-echo "$rustup_sha  /tmp/rustup-init" | sha256sum -c -
-chmod +x /tmp/rustup-init
-/tmp/rustup-init -y --profile minimal --default-toolchain {RUST}
+rustup_init="$(mktemp)"
+curl -fsSLo "$rustup_init" "https://static.rust-lang.org/rustup/archive/{RUSTUP}/$rustup_target/rustup-init"
+echo "$rustup_sha  $rustup_init" | sha256sum -c -
+chmod +x "$rustup_init"
+"$rustup_init" -y --profile minimal --default-toolchain {RUST}
 export PATH="$HOME/.cargo/bin:$PATH"
 export CARGO_BUILD_JOBS=4 RUST_TEST_THREADS=4 RUSTFLAGS='-D warnings'
 {check_commands}

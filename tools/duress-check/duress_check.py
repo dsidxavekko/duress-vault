@@ -1662,7 +1662,8 @@ class Scanner:
     FLOW_VISITS = 2000
     FLOW_SITES = 2000
     FLOW_DECLS = 50000
-    STRING_LIT = re.compile(r"""(['"`])((?:(?!\1)[^\\\n]|\\.)*)\1""")
+    # An escaped quote opens nothing; without the lookbehind a long run of `\"` takes quadratic time.
+    STRING_LIT = re.compile(r"""(?<!\\)(['"`])((?:(?!\1)[^\\\n]|\\.)*)\1""")
     INTERP = re.compile(r"\$\{?\s*([A-Za-z_]\w*)|\\\(\s*([A-Za-z_]\w*)")
     # Names that are never a helper or field: keywords, the file and log calls themselves, common members.
     FLOW_SKIP = {
@@ -2165,7 +2166,7 @@ class Scanner:
         if w:
             return w
         # Only what is evaluated: string interpolation counts, the text of plain literals does not.
-        evaluated = re.sub(r"(['\"`])(?:(?!\1)[^\\$\n]|\\.)*\1", " ", args)
+        evaluated = re.sub(r"(?<!\\)(['\"`])(?:(?!\1)[^\\$\n]|\\.)*\1", " ", args)
         for name in re.findall(r"[A-Za-z_]\w*", args):
             if name in self._tainted(src):
                 return f"{self._tainted(src)[name]} (via '{name}')"

@@ -13,6 +13,7 @@ import time
 import urllib.request
 
 INDEX = "https://index.crates.io"
+MAX_INDEX_BYTES = 64 * 1024 * 1024  # far above any real entry; a larger answer is an error, not a pass
 SOURCE = "registry+https://github.com/rust-lang/crates.io-index"
 
 
@@ -37,12 +38,15 @@ def yanked(index, name, version):
     for attempt in range(3):
         try:
             with urllib.request.urlopen(f"{index}/{index_path(name)}", timeout=30) as response:
-                entries = [json.loads(line) for line in response.read().splitlines() if line]
+                body = response.read(MAX_INDEX_BYTES + 1)
             break
         except OSError:
             if attempt == 2:
                 raise
             time.sleep(attempt + 1)
+    if len(body) > MAX_INDEX_BYTES:
+        raise ValueError(f"index entry of {name} is larger than {MAX_INDEX_BYTES} bytes")
+    entries = [json.loads(line) for line in body.splitlines() if line]
     # A version that is missing from the index is an error, not a pass.
     return next(e["yanked"] for e in entries if e["vers"] == version)
 

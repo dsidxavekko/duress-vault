@@ -41,7 +41,7 @@ With duress-vault, a wallet app gives you more than one PIN:
 | --- | --- | --- |
 | 🔑 **Real PIN** | Your real wallet | Nothing |
 | 🎭 **Duress PIN** | A decoy: a complete, normal-looking wallet with its own balance, history and settings | Nothing |
-| 🔥 **Panic PIN** | The same decoy | The real wallet on this phone is silently destroyed. Funds that your seed backup restores are safe: [you restore them later](docs/INTEGRATION.md#after-a-panic). Anything else in the wallet is gone |
+| 🔥 **Panic PIN** | The same decoy | The real wallet is silently removed from the vault file on this phone (not a [forensic erase](docs/SPEC.md)). Funds that your seed backup restores are safe: [you restore them later](docs/INTEGRATION.md#after-a-panic). Anything else in the wallet is gone |
 
 **The vault does not show that there is anything more.** Every PIN takes the same time and opens a wallet in the same
 way. On the phone the data is one file of fixed size that, with a [device
@@ -83,8 +83,9 @@ flowchart LR
 
 - **One fixed-size file** (16,637 bytes) with four equal encrypted slots. Empty slots are random bytes, so a vault
   with one profile looks exactly like a vault with four.
-- **One Argon2id (64 MiB) per attempt**, then every slot is tried, so the work never depends on the outcome. Every
-  attempt is padded to a minimum time, and the file is re-encrypted on every write.
+- **One Argon2id (64 MiB) per attempt**, then every slot is tried whatever the outcome. A panic decrypts one slot more;
+  padding every attempt to a minimum time hides that while the minimum is above the slowest unlock. The file is
+  re-encrypted on every write.
 - **A device secret** from the phone's secure hardware (Android Keystore / StrongBox, iOS Secure Enclave) binds the
   file to the phone: a copied file cannot be brute-forced elsewhere, and the wrong-PIN counter in its header cannot
   be edited without the secret.
@@ -96,8 +97,9 @@ flowchart LR
   error and nothing is wiped ([SPEC §7](docs/SPEC.md#7-panic-r9)).
 - **Decoys from your main seed** via BIP-85 at Coldcard's indexes: a decoy restores from the same backup (but
   whoever later gets the main seed can prove the decoy came from it; use an independent seed where that matters).
-- **Secrets are wiped from memory** on the Rust side: derived keys and profiles on drop, and every Rust heap block
-  (including UniFFI's copies) before it is freed. Byte arrays handed to the app are its own to wipe, strings cannot
+- **Secrets are wiped from memory** on the Rust side: derived keys and profiles on drop, and, in the
+  mobile, Dart and Python bindings, every Rust heap block (including UniFFI's copies) before it is freed. Byte arrays
+  handed to the app are its own to wipe, strings cannot
   be wiped at all, and stack temporaries are not reached ([INTEGRATION.md §2](docs/INTEGRATION.md#2-what-to-store-and-where)).
 
 The full design, with every decision, is in the [specification](docs/SPEC.md).
@@ -245,7 +247,7 @@ and review the [decisions for the wallet team](docs/AGENTS.md#stop-and-ask-the-h
 | ✅ Protects against | ❌ Does not protect against |
 | --- | --- |
 | Someone who forces you to unlock the phone and the wallet | A forensic lab with long access to a seized phone |
-| Someone who copies the app's files and inspects them | Spyware or malware already running on the phone |
+| Someone who copies the app's files and inspects them (with the device secret) | Spyware or malware already running on the phone |
 | Someone who measures how long an unlock takes | An attacker who already knows your real balance or xpub |
 | Brute force of a copied vault file (with the device secret) | Losing the phone *and* the seed backup |
 | Someone who looks for a flag, a file name or a file size that gives a decoy away (if the app follows the guides) | Someone who tries a [management screen](docs/GETTING-STARTED.md#5-things-that-are-easy-to-get-wrong) that refuses a decoy's PIN |

@@ -1414,7 +1414,7 @@ mod tests {
         assert!(matches!(vault.unlock(PRIMARY), Err(Error::InvalidPin)), "the panic did not wipe");
     }
 
-    /// A panic re-encrypts the decoy it opens, as an ordinary unlock of that decoy does (SPEC §5 step 6, R6). A wipe
+    /// A panic re-encrypts the decoy it opens, as an ordinary unlock of that decoy does (SPEC §5 step 6). A wipe
     /// list that names the panic slot itself or its decoy does not destroy them.
     #[test]
     fn a_panic_reseals_its_decoy_and_spares_it_and_itself() {
