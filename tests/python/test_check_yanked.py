@@ -1,5 +1,6 @@
 """Run the yanked-crate check against a small index on disk."""
 
+import importlib.util
 import json
 from pathlib import Path
 import subprocess
@@ -37,6 +38,17 @@ class CheckYanked(unittest.TestCase):
             result = self.check(crate)
             self.assertEqual(result.returncode, 1)
             self.assertIn("could not be checked", result.stderr)
+
+    def test_an_oversized_index_entry_is_refused(self):
+        spec = importlib.util.spec_from_file_location("check_yanked", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        module.MAX_INDEX_BYTES = 8
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "3/l").mkdir(parents=True)
+            (Path(directory) / "3/l/log").write_text('{"vers": "1.0.1", "yanked": false}\n')
+            with self.assertRaisesRegex(ValueError, "larger than 8 bytes"):
+                module.yanked(Path(directory).as_uri(), "log", "1.0.1")
 
     def test_empty_lockfile_fails(self):
         self.assertEqual(self.check().returncode, 1)
