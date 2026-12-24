@@ -1,0 +1,19 @@
+{
+  "android.aar": 2016739,
+  "android/jni/arm64-v8a/libduress_ffi.so": 1588752,
+  "android/jni/armeabi-v7a/libduress_ffi.so": 1150840,
+  "android/jni/x86_64/libduress_ffi.so": 1548488,
+  "dart.zip": 4533657,
+  "dart/native/android/arm64-v8a/libduress_ffi.so": 1588752,
+  "dart/native/android/armeabi-v7a/libduress_ffi.so": 1150840,
+  "dart/native/android/x86_64/libduress_ffi.so": 1548488,
+  "dart/native/ios/iphoneos/libduress_ffi.dylib": 1239264,
+  "dart/native/ios/iphonesimulator/arm64/libduress_ffi.dylib": 1232832,
+  "dart/native/ios/iphonesimulator/x86_64/libduress_ffi.dylib": 1296064,
+  "dart/native/libduress_ffi.dylib": 1252432,
+  "dart/native/libduress_ffi.so": 1531760,
+  "ios.zip": 25578537,
+  "ios/DuressFFI.xcframework/ios-arm64/libduress_ffi.a": 24056560,
+  "ios/DuressFFI.xcframework/ios-arm64_x86_64-simulator/libduress_ffi.a": 47950080,
+  "ios/XCFramework": 72096526
+}
