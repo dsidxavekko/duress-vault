@@ -11,6 +11,8 @@
 [![Release](https://img.shields.io/github/v/release/dsidxavekko/duress-vault?include_prereleases&label=release)](https://github.com/dsidxavekko/duress-vault/releases)
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/17664/badge)](https://www.bestpractices.dev/projects/17664)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/dsidxavekko/duress-vault/badge)](https://scorecard.dev/viewer/?uri=github.com/dsidxavekko/duress-vault)
+[![Platforms: Android, iOS, Flutter, Python](https://img.shields.io/badge/platforms-Android%20%7C%20iOS%20%7C%20Flutter%20%7C%20Python-4f5b92)](#quick-start)
+[![External audit: not yet](https://img.shields.io/badge/external%20audit-not%20yet-orange)](SECURITY.md#status)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](#license)
 
 Rust core · Kotlin · Swift · Dart / Flutter · Python
@@ -279,6 +281,7 @@ and review the [decisions for the wallet team](docs/AGENTS.md#stop-and-ask-the-h
 [![Fuzz](https://github.com/dsidxavekko/duress-vault/actions/workflows/fuzz.yml/badge.svg)](https://github.com/dsidxavekko/duress-vault/actions/workflows/fuzz.yml)
 [![CodeQL](https://github.com/dsidxavekko/duress-vault/actions/workflows/codeql.yml/badge.svg)](https://github.com/dsidxavekko/duress-vault/actions/workflows/codeql.yml)
 [![OSV-Scanner](https://github.com/dsidxavekko/duress-vault/actions/workflows/osv-scanner.yml/badge.svg)](https://github.com/dsidxavekko/duress-vault/actions/workflows/osv-scanner.yml)
+[![Releases: build provenance attested](https://img.shields.io/badge/releases-build%20provenance%20attested-2ea44f)](docs/GETTING-STARTED.md#3-install)
 [![OpenSSF Baseline](https://www.bestpractices.dev/projects/17664/baseline)](https://www.bestpractices.dev/projects/17664)
 [![MSRV](https://img.shields.io/badge/MSRV-1.89-orange?logo=rust)](https://github.com/dsidxavekko/duress-vault/blob/main/Cargo.toml)
 
