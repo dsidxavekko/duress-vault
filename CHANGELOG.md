@@ -26,6 +26,8 @@ PIN is used ([SPEC §10.3](docs/SPEC.md#103-format-migration-full-only-in-a-mana
   lists every core test file.
 - INTEGRATION.md §6 and the checklist in GETTING-STARTED.md advise wallets to warn about the legal risk of a panic PIN on
   the screen that turns it on.
+- README, ASSURANCE.md, DEVELOPMENT.md and older entries here call the reviews of the library what they were: AI audits.
+  Some were described as external, independent or internal reviews. No independent professional audit has been done.
 - The README is reorganised, with new images, and [docs/README.md](docs/README.md) lists all guides.
 
 ### Project
@@ -379,7 +381,7 @@ Swift code needs `try` on the `Session` and `Admin` getters. The vault format st
 - New tests: the iOS device-secret recipe in the demo (stable secret, concurrent first calls agree); API docs build
   with `RUSTDOCFLAGS=-D warnings` in CI.
 - Release tags `v*` can no longer be deleted or moved.
-- `docs/DEVELOPMENT.md`: bugs found by the reviews, current test counts and timing numbers, and Argon2id timing on
+- `docs/DEVELOPMENT.md`: bugs found by the audits, current test counts and timing numbers, and Argon2id timing on
   a slow desktop CPU (Intel Celeron B830: 433 ms per attempt at the defaults).
 
 ## 0.1.0-alpha.6 — 2026-12-08
@@ -390,8 +392,8 @@ Swift code needs `try` on the `Session` and `Admin` getters. The vault format st
   PINs, secrets, settings and keys for every language (`duress-ffi`, global allocator).
 - Dart: argument scratch buffers are zeroed before they are freed (a patch over the generated code until the fix
   is merged upstream in uniffi-dart).
-- Fixes from the third and fourth internal reviews of the library, the checker and the release gate.
-- Fixes from the fifth internal review: Dart bindings check that the native library matches them before the
+- Fixes from two AI audits of the library, the checker and the release gate.
+- Fixes from a further AI audit: Dart bindings check that the native library matches them before the
   first call (they never did); BIP-85 wipes its BIP-32 keys; Dart zeroes the UTF-8 copy of `String` arguments;
   a decoy or panic unlock no longer lowers a saturated attempt counter (SPEC §5 step 6 wording updated).
 - `duress-core` forbids `unsafe` code (it had none).

@@ -692,13 +692,13 @@ part of the repository. Not covered: a physical iPhone, a shrunk build on a phon
   demo now keeps the vault in its own directory and excludes the directory; the iOS e2e test checks the flag after
   the PIN scenario (it fails when the exclusion is removed). INTEGRATION.md §4 now says to exclude the directory.
 
-- **External code review (2026-12-02)**, seven findings, all confirmed and fixed:
+- **AI audit (2026-12-02)**, seven findings, all confirmed and fixed:
   - *Dart FFI leaked native memory.* The uniffi-dart `v0.2.1` generator never freed the scratch memory used to pass
     values to Rust (so copies of PINs stayed on the native heap) nor the Rust buffers holding results and errors,
     and returned byte arrays as views into that Rust memory. Fixed upstream after the tag (uniffi-dart #164, #165,
     #180, #182); `duress-dart-gen` now pins main at `9e212d1`, which also brings fixed-width handles on 32-bit
     targets (#190, relevant to `armeabi-v7a`). The generator now also writes `lib/src/uniffi_runtime.dart`; the
-    release workflow ships it. The scratch copies were still freed without zeroing; since the third internal review
+    release workflow ships it. The scratch copies were still freed without zeroing; since a later AI audit
     `duress-dart-gen` zeroes them (see [Repository layout](#repository-layout); upstream PR uniffi-dart#200).
   - *Welch's t was 0 for constant samples with different means* (`timing_check.dart`, `tests/timing.rs`), so two
     completely separated outcomes passed. Now ±infinity, written as ±1e9 in the JSON report.
@@ -741,7 +741,7 @@ part of the repository. Not covered: a physical iPhone, a shrunk build on a phon
     `profiles()` lists a damaged decoy (#17), and what the BIP-85 helper still cannot wipe (#20; the intermediate
     `Mnemonic` now wipes itself).
 
-- **Second AI audit (2026-12-10)**, static reading of `1bb3b33`, 55 items. No cryptographic or logic bug;
+- **AI audit (2026-12-10)**, static reading of `1bb3b33`, 55 items. No cryptographic or logic bug;
   most of the severe-rated items restate the documented limits of a vault without a device secret. Acted on in
   #23–#26:
   - *Decoys without a device secret were allowed by default* (#24), although without one they are provable from two

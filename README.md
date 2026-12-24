@@ -271,7 +271,7 @@ and review the [decisions for the wallet team](docs/AGENTS.md#stop-and-ask-the-h
 | **Specification** | v0.1 draft · test vectors checked by an independent Python reader written from the spec alone |
 | **Testing** | Unit, model-based and property tests · continuous fuzzing · statistical timing tests · [v1 compatibility checks](docs/VALIDATION.md#compare-readers-and-writers) |
 | **Devices** | Pixel 10 Pro, Redmi Note 11, Redmi Note 12, Nothing Phone 2a Plus; iOS on the simulator (no physical iPhone yet) |
-| **Reviews** | One external code review and five internal security reviews, all findings fixed · external audit planned, subject to funding |
+| **Audits** | Several AI audits, confirmed findings fixed or documented · no independent professional audit yet; one is planned, subject to funding |
 | **Project health** | OpenSSF Best Practices silver · OpenSSF Baseline level 1 · every change to `main` through a pull request |
 | **In wallets** | First integration into a native Android wallet; wallet partners wanted |
 | **Next** | Wallet feedback, a Flutter plugin, the external audit ([roadmap](docs/ROADMAP.md)) |
