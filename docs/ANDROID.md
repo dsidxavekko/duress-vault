@@ -1,5 +1,7 @@
 # Integrating into an existing native Android wallet — step by step
 
+[← All documentation](README.md)
+
 > **For:** teams with a native Kotlin wallet that already has a PIN, a seed store and maybe its own decoy.
 > **You get:** the order of work, with a check at the end of every step.
 

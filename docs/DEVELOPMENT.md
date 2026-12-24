@@ -1,5 +1,7 @@
 # Development
 
+[← All documentation](README.md)
+
 > **For:** contributors and reviewers. **You get:** the repository layout, how to build and test every part, device
 > measurements, bugs found so far and known limitations.
 >
@@ -163,8 +165,9 @@ approve the deployment in the Actions run; a pushed tag builds the files but pub
 **Policy:** every change that adds functionality or fixes a bug adds tests to the automated suites below, in the
 same pull request; a bug fix comes with a test that fails without it. Pull requests must pass CI, which runs
 the style checks above (warnings are errors) and all suites, and keeps line coverage of the Rust workspace by its
-own tests at 80 % or more (`cargo llvm-cov --fail-under-lines 80`; 92.8 % on 2026-12-08: `duress-core` 93–100 % per
-file, the FFI layer 95 %, the build-time Dart generator 74 %). Notable changes go in
+own tests at 90 % or more (`cargo llvm-cov --fail-under-lines 90`; 92.9 % on 2026-12-24: `duress-core` 93–100 % per
+file, the FFI layer 95 % without the Dart isolate support, which only the Dart tests reach, the build-time Dart
+generator 78 %). Notable changes go in
 [CHANGELOG.md](../CHANGELOG.md).
 
 | Suite | What it checks | Count |
@@ -689,13 +692,13 @@ part of the repository. Not covered: a physical iPhone, a shrunk build on a phon
   demo now keeps the vault in its own directory and excludes the directory; the iOS e2e test checks the flag after
   the PIN scenario (it fails when the exclusion is removed). INTEGRATION.md §4 now says to exclude the directory.
 
-- **External code review (2026-12-02)**, seven findings, all confirmed and fixed:
+- **AI audit (2026-12-02)**, seven findings, all confirmed and fixed:
   - *Dart FFI leaked native memory.* The uniffi-dart `v0.2.1` generator never freed the scratch memory used to pass
     values to Rust (so copies of PINs stayed on the native heap) nor the Rust buffers holding results and errors,
     and returned byte arrays as views into that Rust memory. Fixed upstream after the tag (uniffi-dart #164, #165,
     #180, #182); `duress-dart-gen` now pins main at `9e212d1`, which also brings fixed-width handles on 32-bit
     targets (#190, relevant to `armeabi-v7a`). The generator now also writes `lib/src/uniffi_runtime.dart`; the
-    release workflow ships it. The scratch copies were still freed without zeroing; since the third internal review
+    release workflow ships it. The scratch copies were still freed without zeroing; since a later AI audit
     `duress-dart-gen` zeroes them (see [Repository layout](#repository-layout); upstream PR uniffi-dart#200).
   - *Welch's t was 0 for constant samples with different means* (`timing_check.dart`, `tests/timing.rs`), so two
     completely separated outcomes passed. Now ±infinity, written as ±1e9 in the JSON report.
@@ -707,7 +710,7 @@ part of the repository. Not covered: a physical iPhone, a shrunk build on a phon
     button disabled; both now show the error and allow a retry.
   - Two Python tests left files open (`ResourceWarning`).
 
-- **Independent review (2026-12-09)**, 12 findings and 3 bugs, all confirmed in the code and fixed in #15–#20
+- **AI audit (2026-12-09)**, 12 findings and 3 bugs, all confirmed in the code and fixed in #15–#20
   (details in [CHANGELOG.md](../CHANGELOG.md), "Unreleased"). Each fix has a regression test that fails without it.
   - *Write count told rare outcomes apart* (#15): a wrong PIN and a malformed primary or decoy slot wrote the file
     once, an auto-wipe, a malformed panic and every success twice. Every attempt now writes exactly twice.
@@ -738,7 +741,7 @@ part of the repository. Not covered: a physical iPhone, a shrunk build on a phon
     `profiles()` lists a damaged decoy (#17), and what the BIP-85 helper still cannot wipe (#20; the intermediate
     `Mnemonic` now wipes itself).
 
-- **Second independent review (2026-12-10)**, static reading of `1bb3b33`, 55 items. No cryptographic or logic bug;
+- **AI audit (2026-12-10)**, static reading of `1bb3b33`, 55 items. No cryptographic or logic bug;
   most of the severe-rated items restate the documented limits of a vault without a device secret. Acted on in
   #23–#26:
   - *Decoys without a device secret were allowed by default* (#24), although without one they are provable from two
@@ -797,7 +800,7 @@ part of the repository. Not covered: a physical iPhone, a shrunk build on a phon
   `MaterialApp` in a local build, `xcrun simctl status_bar <udid> override --time 9:41 --batteryState charged
   --batteryLevel 100`, `flutter run`, then `xcrun simctl io <udid> screenshot <file>` per screen and
   `sips -Z 874 <file>` to scale it to 402 × 874.
-- No external audit.
+- No independent professional audit. The AI audits above do not replace one.
 
 ## Development environment
 
@@ -826,7 +829,7 @@ part of the repository. Not covered: a physical iPhone, a shrunk build on a phon
   `dart/duress/native/` (recreated by `scripts/gen-bindings.sh`, `scripts/build-android.sh`, `scripts/build-ios.sh`),
   `android/duress/src/main/kotlin/uniffi/`, `android/duress/src/main/jniLibs/` (`scripts/build-android.sh`),
   `ios/DuressFFI.xcframework`, `ios/Sources/Duress/duress_ffi.swift` (`scripts/build-ios.sh`).
-- Contribution rules for AI assistants: `CLAUDE.md`.
+- Instructions for AI assistants: [AGENTS.md](../AGENTS.md).
 
 ### Run the Daytona Linux checks
 

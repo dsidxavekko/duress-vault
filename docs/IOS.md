@@ -1,5 +1,9 @@
 # Swift integration example
 
+[← All documentation](README.md)
+
+> **For:** iOS developers. **You get:** a runnable test that opens, switches, saves and locks a vault.
+
 The [executable example](../ios/Tests/DuressTests/IntegrationExample.swift) uses the public
 `Duress` module and a temporary file. It demonstrates the session lifecycle for v1. All PINs,
 secrets and reduced costs in the test are synthetic. For a real app, follow the

@@ -24,9 +24,15 @@ PIN is used ([SPEC §10.3](docs/SPEC.md#103-format-migration-full-only-in-a-mana
   format have their own error, `UnsupportedVersion`, so another first byte means damage, not "update the app".
 - README states the limits of the panic wipe, of equal work per attempt and of heap wiping more exactly. DEVELOPMENT.md
   lists every core test file.
+- INTEGRATION.md §6 and the checklist in GETTING-STARTED.md advise wallets to warn about the legal risk of a panic PIN on
+  the screen that turns it on.
+- README, ASSURANCE.md, DEVELOPMENT.md and older entries here call the reviews of the library what they were: AI audits.
+  Some were described as external, independent or internal reviews. No independent professional audit has been done.
+- The README is reorganised, with new images, and [docs/README.md](docs/README.md) lists all guides.
 
 ### Project
 
+- CI: line coverage of the Rust workspace must stay at 90 % or more (was 80 %).
 - `duress-check` no longer takes quadratic time on a long run of escaped quotes.
 - `scripts/demo-test.sh` takes a kernel lock, so two runs can no longer take over the same stale lock.
   `check_yanked.py` limits the size of an index answer, and `package-release.sh` refuses a malformed version.
@@ -367,7 +373,7 @@ Swift code needs `try` on the `Session` and `Admin` getters. The vault format st
 
 ### Project
 
-- Documentation of the limits found by two independent reviews (2026-12-09 and 2026-12-10): an unlock killed
+- Documentation of the limits found by two AI audits (2026-12-09 and 2026-12-10): an unlock killed
   between its two writes leaves the real profile in place ([SPEC §7](docs/SPEC.md)); what two copies of a vault
   without a device secret reveal, and the device secret as the single root of trust ([SPEC §9](docs/SPEC.md));
   BIP-85 decoys are linkable to the master seed by anyone who holds it ([INTEGRATION.md §6](docs/INTEGRATION.md));
@@ -375,7 +381,7 @@ Swift code needs `try` on the `Session` and `Admin` getters. The vault format st
 - New tests: the iOS device-secret recipe in the demo (stable secret, concurrent first calls agree); API docs build
   with `RUSTDOCFLAGS=-D warnings` in CI.
 - Release tags `v*` can no longer be deleted or moved.
-- `docs/DEVELOPMENT.md`: bugs found by the reviews, current test counts and timing numbers, and Argon2id timing on
+- `docs/DEVELOPMENT.md`: bugs found by the audits, current test counts and timing numbers, and Argon2id timing on
   a slow desktop CPU (Intel Celeron B830: 433 ms per attempt at the defaults).
 
 ## 0.1.0-alpha.6 — 2026-12-08
@@ -386,8 +392,8 @@ Swift code needs `try` on the `Session` and `Admin` getters. The vault format st
   PINs, secrets, settings and keys for every language (`duress-ffi`, global allocator).
 - Dart: argument scratch buffers are zeroed before they are freed (a patch over the generated code until the fix
   is merged upstream in uniffi-dart).
-- Fixes from the third and fourth internal reviews of the library, the checker and the release gate.
-- Fixes from the fifth internal review: Dart bindings check that the native library matches them before the
+- Fixes from two AI audits of the library, the checker and the release gate.
+- Fixes from a further AI audit: Dart bindings check that the native library matches them before the
   first call (they never did); BIP-85 wipes its BIP-32 keys; Dart zeroes the UTF-8 copy of `String` arguments;
   a decoy or panic unlock no longer lowers a saturated attempt counter (SPEC §5 step 6 wording updated).
 - `duress-core` forbids `unsafe` code (it had none).

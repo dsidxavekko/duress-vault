@@ -1,5 +1,7 @@
 # Getting started — for wallet teams
 
+[← All documentation](README.md)
+
 > **For:** wallet developers. **You get:** a working integration on Android (Kotlin), iOS (Swift) or Flutter
 > (Dart), from install to the checks before you ship.
 
@@ -332,6 +334,10 @@ try {
 }
 ```
 
+The screen that turns the panic PIN on also needs a [warning about the legal
+risk](INTEGRATION.md#6-seed-backup-and-the-risk-of-loss-g4): in some countries, erasing data during a search may be
+a crime. The library cannot show it for you.
+
 Other management calls: `profiles()` (ids, kinds, and which decoy each panic PIN opens), `readDecoy`,
 `updateDecoy`, `remove` (a decoy still opened by a panic PIN must lose that panic PIN first), `changePrimaryPin`,
 `changeProfilePin`, `setMaxAttempts`. The vault has four slots: the real profile plus up to three decoys and panic
@@ -437,6 +443,7 @@ returns before the bytes are on disk; that is yours to ensure.
       (§3).
 - [ ] Panic and auto-wipe only after a backup warning that names what the seed does not restore; a panic PIN close to
       another PIN is refused; "Erase this wallet and set up again" works the same in every profile (§3, §6).
+- [ ] The panic PIN is optional, and the screen that turns it on warns about the legal risk (§6).
 - [ ] Network sync only for the open profile (§5).
 - [ ] Help text of the duress mode says: turn the phone off before a checkpoint or a border (§7).
 - [ ] Byte arrays with seeds and PINs wiped after use; PINs and seeds never kept as strings; every `Session` and `Admin`

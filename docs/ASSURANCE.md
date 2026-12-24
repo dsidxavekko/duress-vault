@@ -1,5 +1,7 @@
 # Assurance case
 
+[← All documentation](README.md)
+
 > **For:** auditors, reviewers and wallet teams deciding whether to rely on the library. **You get:** the argument
 > that duress-vault meets its security requirements, and the evidence for each part.
 >
@@ -95,7 +97,7 @@ build and release path. Every input that crosses a boundary into the library is 
 | Timing side channels (CWE-208) | Fixed work per attempt, constant padding, AEAD tag checks are constant-time | Statistical timing tests in CI |
 | Sensitive data left in memory (CWE-226, -244) | `Zeroize` on keys, secrets and the Argon2id memory blocks; zeroing allocator for FFI copies; Dart scratch buffers zeroed | Allocator and binding tests; `tests/argon2_memory.rs` for the Argon2id blocks |
 | Race conditions on the file (CWE-362, -367) | Exclusive cross-process lock; atomic replace (temp file, fsync, rename, fsync directory) | `tests/locking.rs` |
-| Weak cryptography (CWE-327, -330) | Modern AEAD and KDF; OS randomness (`getrandom`); 192-bit random nonces | Code review; RFC vectors |
+| Weak cryptography (CWE-327, -330) | Modern AEAD and KDF; OS randomness (`getrandom`); 192-bit random nonces | AI audits; RFC vectors |
 | Vulnerable dependencies (CWE-1395) | Locked and pinned dependencies, Dependabot, weekly OSV scan, Gradle dependency verification | CI workflows |
 | Leaks in the app around the library | Integration guide, static scan, PIN scenario and timing checks for the app | Run in CI on the demo and in a real wallet |
 
@@ -122,8 +124,8 @@ one PIN, the kind of that PIN's slot is readable. A management screen, auto-wipe
 of SDK files can each reveal that a decoy exists; the guides describe how to avoid it and leave the choice to the
 wallet. A panic destroys whatever the seed backup does not restore. The installed app shows that it supports duress
 PINs. PIN length, KDF strength and the minimum unlock time are left to the wallet (`duress-check` warns about weak
-values). The library has had an external code review, internal reviews, an independent review on 2026-12-09 whose 15
-findings were all fixed with regression tests, and a second, static independent review on 2026-12-10 that led to
+values). The library has had several AI audits and no independent review by people. The audit of 2026-12-09 had 15
+findings, all fixed with regression tests; a static one on 2026-12-10 led to
 device secrets being required for decoys, `wipe()` on sessions and corrected documentation
-([DEVELOPMENT.md](DEVELOPMENT.md#bugs-found-and-fixed)), but no external audit yet; one is planned for 2027
-([ROADMAP.md](ROADMAP.md)).
+([DEVELOPMENT.md](DEVELOPMENT.md#bugs-found-and-fixed)). An independent professional audit is
+planned, subject to funding ([ROADMAP.md](ROADMAP.md)).
