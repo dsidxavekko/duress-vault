@@ -8,7 +8,7 @@ Versions follow [Semantic Versioning](https://semver.org); the vault file format
 [docs/SPEC.md](docs/SPEC.md).
 
 **Upgrading.** Only the latest release is supported ([SECURITY.md](SECURITY.md)); upgrade by replacing the package
-with the new one and checking its checksums and attestation. Every 0.1 pre-release uses vault format v1, so existing
+with the new one and checking its checksums and attestation. Every release through alpha.11 uses vault format v1, so existing
 vault files open unchanged, except one created with KDF costs above the current limits, which returns `Corrupt`.
 Changes that need action from an app are listed under **Changed** with the steps to take. A future format change will
 come with a migration in the library: the whole file during a management session, otherwise one slot at a time as each
@@ -20,9 +20,16 @@ PIN is used ([SPEC §10.3](docs/SPEC.md#103-format-migration-full-only-in-a-mana
 
 - README, SECURITY.md and SPEC §9 say that an older copy of the vault file, put back on the same phone, undoes a panic or
   an auto-wipe, and not only the failed-attempt count. The limit is not new; a test records it now.
+- API.md no longer tells apps to read the first byte of the file after `Corrupt`: files of a newer
+  format have their own error, `UnsupportedVersion`, so another first byte means damage, not "update the app".
+- README states the limits of the panic wipe, of equal work per attempt and of heap wiping more exactly. DEVELOPMENT.md
+  lists every core test file.
 
 ### Project
 
+- `duress-check` no longer takes quadratic time on a long run of escaped quotes.
+- `scripts/demo-test.sh` takes a kernel lock, so two runs can no longer take over the same stale lock.
+  `check_yanked.py` limits the size of an index answer, and `package-release.sh` refuses a malformed version.
 - `MemoryStorage` keeps working after a thread panicked while it held the bytes.
 - The iOS demo says that a vault made with the device-secret recipe of 0.1.0-alpha.10 or earlier cannot be opened before
   it asks for a PIN, as INTEGRATION.md §1 advises. Before, it said so only after a PIN was entered. It makes no new key

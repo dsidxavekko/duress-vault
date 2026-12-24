@@ -51,7 +51,7 @@ slot  = nonce(24) || XChaCha20-Poly1305(SK, nonce, slot_plaintext(4096), aad = s
 
 - **Outer key** `OK = HKDF-SHA256(ikm = D or 32 zero bytes, salt = "duress/v1/outer", info = "outer-key")`.
   The outer layer is re-encrypted with a fresh nonce on *every* write, so the whole file changes every time and
-  two copies do not reveal how many slots changed (R6). Without `D` this is whitening only, not protection.
+  two copies do not reveal how many slots changed. Without `D` this is whitening only, not protection.
 - **"salt = ∅"** in HKDF (RFC 5869) means 32 zero bytes.
 - **Slot AAD**: `"duress/v1/slot" || i(u8) || m_cost || t_cost || p_cost || salt`. The counters are not part of
   the AAD because they change without access to slot keys.
@@ -136,7 +136,7 @@ opened from several processes must serialise across them itself.
      overwrite **every** slot except `i` with random bytes, write the file (step 7) and return `Corrupt` (a panic
      PIN must fail safe, never fail open). Any other kind → change nothing, write the file (step 7) and return
      `Corrupt`. In both cases the attempt stays counted.
-   - Re-encrypt the opened slot with a fresh nonce (R6).
+   - Re-encrypt the opened slot with a fresh nonce.
 7. Write the file in **one** atomic write — the same I/O pattern for duress and panic (R9, R11, R12). **Every**
    attempt that reached step 2 writes here exactly once, whatever its outcome: a wrong PIN (with or without an
    auto-wipe), a malformed slot and a broken panic decoy included, even when nothing changed but the outer nonce.
@@ -394,6 +394,5 @@ It passes all test vectors, and files it rewrites (including after a panic) are 
 14. **R14** UI recommendations: manual PIN confirmation; locking in the background; biometrics behaviour; recent-apps
     screenshots, clipboard, notifications, Android auto-backup; what is visible after a session ends.
 
-Note on R6 in this draft: decoy seeds can be derived with BIP-85 (`duress_core::bip85`, Coldcard-compatible
-indexes), and re-encryption of the opened slot plus the outer layer on every write (§3, §5) addresses the
-"re-encrypt on every unlock" principle.
+Note on R6: decoy seeds can be derived with BIP-85 (`duress_core::bip85`, Coldcard-compatible indexes).
+Re-encryption of the opened slot and the outer layer on every write (§3, §5) is a separate rule without a number.

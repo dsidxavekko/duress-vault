@@ -171,6 +171,15 @@ class CleanApp(unittest.TestCase):
         # About 2 s locally and grows linearly with the input; the bound catches backtracking, not slow runners.
         self.assertLess(time.process_time() - start, 20)
 
+    def test_escaped_quotes_scan_in_linear_time(self):
+        run = '\\"' * 50000
+        start = time.process_time()
+        dc.Scanner.STRING_LIT.sub(" ", run)
+        files = good_app()
+        files["lib/clip.dart"] = "void a() { Clipboard.setData(ClipboardData(text: " + run + ")); }\n"
+        scan(files)
+        self.assertLess(time.process_time() - start, 20)
+
     def test_member_chain_root_is_linear(self):
         # A regex for the receiver of a member backtracked exponentially on `A.A .A .A …(` (CodeQL).
         start = time.process_time()

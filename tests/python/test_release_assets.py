@@ -243,6 +243,12 @@ class ReleaseAssets(unittest.TestCase):
         with ZipFile(path) as archive:
             self.assertNotIn(stale, archive.namelist())
 
+    def test_a_malformed_version_is_refused(self):
+        for version in ("../0.1.0", "0.1", "0.1.0-a/b", "0.1.0 x"):
+            result = subprocess.run(["bash", ROOT / "scripts/package-release.sh", version, self.root / "stage", self.dist],
+                                    capture_output=True, text=True)
+            self.assertEqual((result.returncode, result.stderr), (1, f"not a version: {version}\n"))
+
 
 if __name__ == "__main__":
     unittest.main()
