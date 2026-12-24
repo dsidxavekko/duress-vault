@@ -116,8 +116,9 @@ brute-forced offline. Use the recipes in [INTEGRATION.md §1](INTEGRATION.md#1-d
 Android Keystore (StrongBox when available), or a Secure Enclave key on iOS. Both are wired into the demo
 (`demo/flutter/android/.../MainActivity.kt`, `demo/flutter/ios/Runner/AppDelegate.swift`), which Flutter apps can
 copy (method channel `duress/device`, method `deviceSecret`; its argument is the path of the vault file as a string,
-because Android generates a key only while that file does not exist. The error code `device_secret_missing` means that
-the vault is there but its key is gone; every other error may pass. `deleteDeviceSecret` deletes the key: call it only
+because Android generates a key only while that file does not exist, and iOS recognises a vault of the earlier recipe by
+it. The error code `device_secret_missing` means that the vault is there but its key is gone, `device_secret_outdated`
+(iOS) that only the key of the earlier recipe is there; every other error may pass. `deleteDeviceSecret` deletes the key: call it only
 in a reset, after the vault file is gone). Never create a key while a vault file exists, and do not
 treat a passing Keystore error as a lost key: both rules are in INTEGRATION.md §1.
 An iOS app that copied the recipe from 0.1.0-alpha.10 or earlier has to replace it; the steps are in the same section.
@@ -157,14 +158,15 @@ withContext(Dispatchers.IO) {
 // Swift, in an actor or a background task
 import Duress
 
-let config = VaultConfig(deviceSecret: try DeviceSecret.get())
 var dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
     .appendingPathComponent("s", isDirectory: true)
 try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
 var noBackup = URLResourceValues()
 noBackup.isExcludedFromBackup = true
 try dir.setResourceValues(noBackup)  // on the directory: the vault file is replaced on every write
-let vault = try Vault.withFile(path: dir.appendingPathComponent("c7").path, config: config)
+let path = dir.appendingPathComponent("c7").path
+let config = VaultConfig(deviceSecret: try DeviceSecret.get(vaultFile: path))
+let vault = try Vault.withFile(path: path, config: config)
 if try !vault.isInitialized() {
     let admin = try vault.create(config: CreateConfig(kdf: KdfConfig()), primaryPin: realPin,
                                  profile: Profile(secret: seedBytes, settings: settingsJson))

@@ -136,7 +136,7 @@ printf '3039301306072a8648ce3d020106082a8648ce3d03010703220002%s' "$x" | xxd -r 
 > - The old vault file then returns `Corrupt` for every PIN. Do not show that as a wrong PIN, and do not create a new
 >   vault over the file. If the file is there and only the old account exists, say before asking for a PIN that the
 >   wallet has to be restored after this update. The message is the same for every user of the old version, so it says
->   nothing about decoys.
+>   nothing about decoys. The demo does this (`EarlierRecipe` in `AppDelegate.swift`).
 > - The user creates a new vault from the seed backup and sets up any decoys and panic PINs again. Delete the old file
 >   and the old Keychain item only after the user has confirmed having the backup and the new vault works.
 > - A copy of the old file and item taken earlier can still be attacked. If that may have happened, the funds belong
