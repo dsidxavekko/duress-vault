@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import re
 import shutil
 import struct
 import subprocess
@@ -184,6 +185,16 @@ class ReleaseAssets(unittest.TestCase):
         self.rewrite("*dart*.zip", "native/libduress_ffi.so", b"changed")
         self.verify("SHA256SUMS mismatch")
 
+    def test_exports_written_by_hand_are_known(self):
+        """The packager's check must accept every function that the FFI crate exports besides UniFFI's own."""
+        names = [name for source in sorted((ROOT / "crates/duress-ffi/src").rglob("*.rs"))
+                 for name in re.findall(r"#\[(?:unsafe\()?no_mangle\)?\]\s+pub (?:unsafe )?extern \"C\" fn (\w+)",
+                                        source.read_text(encoding="utf-8"))]
+        self.assertIn("duress_ffi_dart_enter", names)
+        self.rewrite("*.aar", "x86_64/libduress_ffi.so", elf("x86_64", names=[API, *names]))
+        subprocess.run([sys.executable, "-I", ROOT / "scripts/verify_release.py", VERSION, self.dist],
+                       check=True, stdout=subprocess.DEVNULL)
+
     def test_wrong_native_libraries(self):
         """Every one of these has valid checksums."""
         android, ios, dart = "*.aar", "*ios*.zip", "*dart*.zip"
@@ -195,6 +206,8 @@ class ReleaseAssets(unittest.TestCase):
             ("4 KB pages", android, "x86_64/libduress_ffi.so", elf("x86_64", align=0x1000), "aligned to 4096"),
             ("not our library", android, "x86_64/libduress_ffi.so", elf("x86_64", names=["other"]), "is not exported"),
             ("extra export", android, "x86_64/libduress_ffi.so", elf("x86_64", names=[API, "test_hook"]), "test_hook"),
+            ("unknown Dart export", android, "x86_64/libduress_ffi.so",
+             elf("x86_64", names=[API, "duress_ffi_dart_enter_test"]), "duress_ffi_dart_enter_test"),
             ("home folder", android, "x86_64/libduress_ffi.so", elf("x86_64", tail=b"/Users/someone/.cargo/a.rs"),
              "path of the build machine"),
             ("other CPU in Dart", dart, "android/x86_64/libduress_ffi.so", elf("arm64-v8a"), "wrong CPU"),
