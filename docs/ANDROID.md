@@ -146,7 +146,7 @@ Write one class behind the app's existing interface. The screens do not change.
 | read the seed for signing | as above, then the seed from that slot | Every signature costs one unlock (≥ 750 ms) |
 | change the real PIN | `vault.openAdmin(old).changePrimaryPin(new)` | A management function: it fails for a decoy (see below) |
 | set up / change / remove a decoy | `openAdmin(realPin)` → `addDecoy` / `changeProfilePin` / `remove`, then rewrite the real slot's settings | Lock the open wallet first. The screen itself reveals a decoy unless you follow [GETTING-STARTED.md §5](GETTING-STARTED.md#5-things-that-are-easy-to-get-wrong) |
-| add a panic PIN | `openAdmin(realPin)` → `addPanic` | Only after the backup warning; refuse a PIN that is a typing error away from the real or a decoy PIN (INTEGRATION.md §3) |
+| add a panic PIN | `openAdmin(realPin)` → `addPanic` | Only after the backup warning and a check of some recovery phrase words (INTEGRATION.md §6); refuse a PIN that is a typing error away from the real or a decoy PIN (INTEGRATION.md §3) |
 | "is this PIN used by the other wallet?" | none: `addDecoy`, `addPanic` and the PIN changes return `PinInUse` | Do not try the PIN with `unlock`: it could be a panic PIN |
 
 - Run every vault call off the main thread (Argon2id 64 MiB, padded to 750 ms).

@@ -78,6 +78,8 @@ These are product decisions. Present the options with your recommendation, then 
    which may mean that widgets, alerts and scheduled work show nothing while the app is locked. Ask **what the wallet
    holds that the seed does not restore** (Lightning channels, ecash, imported keys, multisig descriptors): a panic or
    auto-wipe destroys it for good. If there is any, it needs a separate confirmed backup, or neither feature is offered.
+   If a panic PIN or auto-wipe is offered, the app first makes the user enter some words of the recovery phrase
+   (INTEGRATION.md §6).
 4. **Biometrics:** the same switch in every profile, bound to the profile that is open (recommended), or no biometrics
    in the app at all. "Off while a decoy exists" is not an option: it shows the decoy.
 5. **How decoys get their seed:** a BIP-85 child of the real seed (one backup restores both) or an independent seed
