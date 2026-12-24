@@ -46,9 +46,8 @@ change the format ([SPEC §10.3](docs/SPEC.md#103-format-migration)).
 
 - README, SECURITY.md and SPEC §9 say that an older copy of the vault file, put back on the same phone, undoes a panic or
   an auto-wipe, and not only the failed-attempt count. The limit is not new; a test records it now.
-
-- API.md no longer tells apps to read the first byte of the file after `Corrupt`: a damaged v2 file would have been
-  reported as "update the app". Files of a newer format have their own error, `UnsupportedVersion`.
+- API.md no longer tells apps to read the first byte of the file after `Corrupt`: files of a newer
+  format have their own error, `UnsupportedVersion`, so another first byte means damage, not "update the app".
 - README states the limits of the panic wipe, of equal work per attempt and of heap wiping more exactly. DEVELOPMENT.md
   describes the migration as it works and lists every core test file.
 
