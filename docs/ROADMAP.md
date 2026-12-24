@@ -22,7 +22,7 @@ Dates depend on funding (grant applications are in progress) and on feedback fro
 | When | What |
 | --- | --- |
 | Q1 2027 | Feedback rounds with wallet teams; the Flutter plugin `duress_flutter` (below); publication of the review of existing duress implementations once the disclosure windows close; grant applications |
-| Q2 2027 | External audit of the specification, the Rust core and the FFI layer (quotes received; scheduled for spring or early summer 2027); fixes and a public report |
+| Q2 2027 | External audit of the specification, the Rust core and the FFI layer (provisional estimates received, subject to funding and scheduling); fixes and a public report |
 | Q3 2027 | Specification v1.0 after the audit; format v2 if the audit or wallet teams need it, with per-slot data keys so a decoy can change its own PIN (SPEC §10.5) and a migration path from v1; testing on physical iPhones |
 | Q4 2027 | First production integration with a wallet partner; UI components and the agent instructions revised from that integration; thin Kotlin and Swift adapters |
 
