@@ -249,6 +249,7 @@ and review the [decisions for the wallet team](docs/AGENTS.md#stop-and-ask-the-h
 | Someone who measures how long an unlock takes | An attacker who already knows your real balance or xpub |
 | Brute force of a copied vault file (with the device secret) | Losing the phone *and* the seed backup |
 | Someone who looks for a flag, a file name or a file size that gives a decoy away (if the app follows the guides) | Someone who tries a [management screen](docs/GETTING-STARTED.md#5-things-that-are-easy-to-get-wrong) that refuses a decoy's PIN |
+| | Someone who saved the vault file before a panic, puts it back on the same phone and learns the real PIN: the old file still holds the real wallet ([SPEC §9](docs/SPEC.md)) |
 | | Seeing that the app *supports* decoys: the library's name is in the installed app |
 
 > [!TIP]

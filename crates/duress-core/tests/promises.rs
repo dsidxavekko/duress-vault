@@ -144,3 +144,40 @@ fn bip85_from_seed_known_answers() {
         assert!(derive_bip39_from_seed(&vec![1; len], 12, 0).is_err(), "a seed of {len} bytes");
     }
 }
+
+/// A documented limit, not a goal (SPEC §9): nothing outside the file records that a newer version existed, so an older
+/// copy undoes a panic, an auto-wipe and the count. If this test fails, the limit is gone and the documents must change.
+#[test]
+fn an_older_copy_of_the_file_undoes_a_wipe() {
+    let storage = Arc::new(MemoryStorage::new());
+    let with_secret = VaultOptions {
+        device_secret: Some([7; 32]),
+        min_unlock_duration: Duration::ZERO,
+        allow_without_device_secret: false,
+    };
+    let vault = Vault::new(storage.clone(), with_secret);
+    let mut admin = vault.create(CreateOptions { kdf: KDF, max_attempts: 2 }, PRIMARY, profile("real")).unwrap();
+    let decoy = admin.add_decoy(DECOY, profile("decoy")).unwrap();
+    admin.add_panic(PANIC, decoy, &[]).unwrap();
+    let copy = storage.snapshot();
+
+    assert_eq!(vault.unlock(PANIC).unwrap().secret(), b"decoy");
+    assert!(matches!(vault.unlock(PRIMARY), Err(Error::InvalidPin)));
+    storage.replace(copy.clone());
+    assert_eq!(vault.unlock(PRIMARY).unwrap().secret(), b"real");
+
+    for _ in 0..2 {
+        assert!(matches!(vault.unlock(b"999999"), Err(Error::InvalidPin)));
+    }
+    assert!(matches!(vault.unlock(PRIMARY), Err(Error::InvalidPin)), "auto-wiped");
+    storage.replace(copy);
+    assert!(matches!(vault.unlock(b"999999"), Err(Error::InvalidPin)));
+    assert_eq!(vault.unlock(PRIMARY).unwrap().secret(), b"real", "the count went back as well");
+}
+
+/// The name comes from a random key, not from the profile: two vaults with the same wallet have different file names.
+#[test]
+fn blob_names_differ_between_vaults_with_the_same_profile() {
+    let name = || create(&Vault::new(MemoryStorage::new(), options(Duration::ZERO))).session().blob_name("bdk.sqlite");
+    assert_ne!(name(), name());
+}

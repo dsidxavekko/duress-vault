@@ -256,9 +256,10 @@ that have files.
 - Without `D` the outer key is public, so anyone who can **write** the vault file can also change `failed_attempts`
   and `max_attempts`: reset the counter (auto-wipe never triggers) or set it near the limit (the next wrong PIN
   wipes the vault). Slots stay protected by the PIN. With `D` the header cannot be changed without `D`.
-- Restoring an older copy of the file (from a backup, or storage that keeps snapshots or a write-ahead log) rolls the
-  counter back as well. R4 holds only if the storage never goes back to an older version; an application that
-  provides its own storage must guarantee this.
+- Restoring an older copy of the file (from a backup, or storage that keeps snapshots or a write-ahead log) brings back
+  the slots and PINs of that copy, a profile that a panic or auto-wipe has since destroyed included, and rolls the
+  counter back as well. The library has nothing outside the file to notice this with. R4 holds only if the
+  storage never goes back to an older version; an application that provides its own storage must guarantee this.
 - **Without `D`, slot kinds are not authenticated against someone who can write the file and knows one PIN.**
   Such an attacker derives that slot's key from the PIN alone, so they can re-seal the slot as any kind: as `Panic`
   (one unlock with that PIN then wipes the other slots) or as `Primary` with an empty directory (`open_admin` then
