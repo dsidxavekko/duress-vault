@@ -42,6 +42,12 @@ change the format ([SPEC §10.3](docs/SPEC.md#103-format-migration)).
 - v2: the migration also rewrites free slots, an `Admin` handle holding another profile's session can no longer change
   or test PINs, and `check_storage` stores files of both lengths, so a storage limited to the v1 size fails it.
 
+### Project
+
+- The iOS demo says that a vault made with the device-secret recipe of 0.1.0-alpha.10 or earlier cannot be opened before
+  it asks for a PIN, as INTEGRATION.md §1 advises. Before, it said so only after a PIN was entered. It makes no new key
+  while such a vault exists.
+
 ## 0.1.0-alpha.11 — 2026-12-24
 
 Vault format v1 is unchanged and existing vault files open. An iOS app that copied the demo's device-secret recipe has to

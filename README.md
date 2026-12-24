@@ -149,7 +149,7 @@ vault.close()
 
 ```swift
 // Swift, in an actor or a background task: this takes 750 ms or more
-let vault = try Vault.withFile(path: path, config: VaultConfig(deviceSecret: try DeviceSecret.get()))
+let vault = try Vault.withFile(path: path, config: VaultConfig(deviceSecret: try DeviceSecret.get(vaultFile: path)))
 if try !vault.isInitialized() {
     let admin = try vault.create(config: CreateConfig(kdf: KdfConfig()), primaryPin: realPin,
                                  profile: Profile(secret: seed, settings: settingsJson))

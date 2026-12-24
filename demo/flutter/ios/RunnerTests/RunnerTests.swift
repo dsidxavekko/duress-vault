@@ -13,7 +13,10 @@ struct DeviceSecretTests {
 
   private static let service = "c7-tests"
 
-  private func secret() throws -> Data { try DeviceSecret.get(service: Self.service) }
+  /// A path without a file: no vault yet.
+  private let noVault = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
+
+  private func secret() throws -> Data { try DeviceSecret.get(vaultFile: noVault, service: Self.service) }
 
   private func item(_ account: String) -> [String: Any] {
     [
@@ -97,6 +100,26 @@ struct DeviceSecretTests {
     _ = try secret()
     #expect(stored("se") == earlier)
     #expect(try #require(stored("se2")) != earlier)
+  }
+
+  /// A vault that only the earlier recipe's key belongs to is reported, and no new key is made. With the new key next to
+  /// the old one the vault is the new recipe's.
+  @Test(.enabled(if: SecureEnclave.isAvailable)) func vaultOfTheEarlierRecipeIsReported() throws {
+    reset()
+    defer { reset() }
+    var add = item("se")
+    add[kSecValueData as String] = try SecureEnclave.P256.KeyAgreement.PrivateKey().dataRepresentation
+    add[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+    #expect(SecItemAdd(add as CFDictionary, nil) == errSecSuccess)
+    let vault = noVault + "-vault"
+    #expect(FileManager.default.createFile(atPath: vault, contents: Data([1])))
+    defer { try? FileManager.default.removeItem(atPath: vault) }
+    #expect(throws: DeviceSecret.EarlierRecipe.self) {
+      try DeviceSecret.get(vaultFile: vault, service: Self.service)
+    }
+    #expect(stored("se2") == nil)
+    let fresh = try secret()
+    #expect(try DeviceSecret.get(vaultFile: vault, service: Self.service) == fresh)
   }
 
   /// Several first calls at once must agree on one secret; otherwise a vault created with one of them would not

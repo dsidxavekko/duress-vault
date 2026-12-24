@@ -89,6 +89,13 @@ const _device = MethodChannel('duress/device');
 /// must never lead to a new key or to deleting the vault.
 const deviceSecretMissing = 'device_secret_missing';
 
+/// The platform's error code for "the vault was made with an earlier device-secret recipe" (iOS). No PIN opens it, so the
+/// app says so before it asks for one. That is the same for every profile and says nothing about decoys.
+const deviceSecretOutdated = 'device_secret_outdated';
+
+/// The codes above: the vault stays closed whatever PIN is typed.
+const _vaultClosed = {deviceSecretMissing, deviceSecretOutdated};
+
 /// 32 bytes from the platform's hardware-backed key store; the same for every profile.
 ///
 /// The platform gets the path of the vault file and generates a key only while that file does not exist: a new key
@@ -271,7 +278,7 @@ class _RootState extends State<Root> {
   SetupState? _setupState;
   String? _loadError;
   bool _unreadable = false;
-  bool _keyLost = false;
+  String? _keyError; // one of [_vaultClosed]
   WalletView? _open;
   int _locks = 0; // counts every lock, so that an unlock knows whether the app was locked while it ran
   Timer? _idle;
@@ -330,7 +337,7 @@ class _RootState extends State<Root> {
           if (mounted) {
             setState(() {
               _unreadable = false;
-              _keyLost = false;
+              _keyError = null;
               _setupState = SetupFiles(_path!).state;
             });
           }
@@ -362,21 +369,21 @@ class _RootState extends State<Root> {
       final path = await vaultPath();
       // The files first: an unfinished setup is sealed to the key as well, so ask for no key while one is there.
       final state = SetupFiles(path).state;
-      var lost = false;
+      String? keyError;
       if (state != SetupState.interrupted) {
         try {
           // Only checks that the platform can provide the secret; each vault operation fetches its own copy.
           _wipe([await deviceSecret(path)]);
         } on PlatformException catch (e) {
-          if (e.code != deviceSecretMissing) rethrow;
-          lost = true;
+          if (!_vaultClosed.contains(e.code)) rethrow;
+          keyError = e.code;
         }
       }
       if (!mounted) return;
       setState(() {
         _path = path;
         _setupState = state;
-        _keyLost = lost;
+        _keyError = keyError;
       });
     } catch (e) {
       // Without the device secret the vault cannot be opened or created: say so instead of spinning forever. The
@@ -448,8 +455,12 @@ class _RootState extends State<Root> {
         ),
       );
     }
-    if (_keyLost) {
-      return UnreadableScreen(keyLost: true, onRetry: _load, onReset: _reset);
+    if (_keyError != null) {
+      return UnreadableScreen(
+        keyError: _keyError,
+        onRetry: _load,
+        onReset: _reset,
+      );
     }
     if (_setupState == SetupState.empty) {
       return SetupScreen(
@@ -482,8 +493,8 @@ class _RootState extends State<Root> {
         try {
           r = await _unlock(_path!, pin);
         } on PlatformException catch (e) {
-          if (e.code != deviceSecretMissing) rethrow;
-          if (mounted && locks == _locks) setState(() => _keyLost = true);
+          if (!_vaultClosed.contains(e.code)) rethrow;
+          if (mounted && locks == _locks) setState(() => _keyError = e.code);
           return false;
         }
         // Locked while the check ran: drop the result, whatever it was.
@@ -943,15 +954,15 @@ class WalletScreen extends StatelessWidget {
 /// comes from the file (or a damaged panic slot, after its wipe), so a separate screen for it is safe; never vary the
 /// wrong-PIN path by which PIN was typed.
 ///
-/// With [keyLost] the platform says that the device key itself is gone. Retrying comes first in both cases, and the
-/// reset asks before it deletes anything: the file may be healthy.
+/// With [keyError] the platform says why. After an update that replaced the device-secret recipe retrying cannot help, so
+/// it is not offered; otherwise it comes first. The reset asks before it deletes anything: the file may be healthy.
 class UnreadableScreen extends StatelessWidget {
-  final bool keyLost;
+  final String? keyError;
   final VoidCallback onRetry;
   final Future<void> Function() onReset;
   const UnreadableScreen({
     super.key,
-    this.keyLost = false,
+    this.keyError,
     required this.onRetry,
     required this.onReset,
   });
@@ -966,21 +977,34 @@ class UnreadableScreen extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             Text(
-              keyLost
-                  ? 'The key that opens this vault is missing from this device. Restart the phone and try again. '
-                        'If that does not help, a wallet has to be restored from its recovery phrase.'
-                  : 'This vault cannot be opened on this device. It may come from another phone or from an earlier '
-                        'version of this demo. Nothing has been deleted. Reset the demo to start again.',
-              key: Key(keyLost ? 'keyLost' : 'unreadable'),
+              switch (keyError) {
+                deviceSecretMissing =>
+                  'The key that opens this vault is missing from this device. Restart the phone and try again. '
+                      'If that does not help, a wallet has to be restored from its recovery phrase.',
+                deviceSecretOutdated =>
+                  'This version of the app protects the vault with a new key, so the vault of the earlier version '
+                      'cannot be opened any more, whatever the PIN. A wallet has to be restored from its recovery '
+                      'phrase. Nothing has been deleted. Reset the demo to start again.',
+                _ =>
+                  'This vault cannot be opened on this device. It may come from another phone or from an earlier '
+                      'version of this demo. Nothing has been deleted. Reset the demo to start again.',
+              },
+              key: Key(switch (keyError) {
+                deviceSecretMissing => 'keyLost',
+                deviceSecretOutdated => 'keyOutdated',
+                _ => 'unreadable',
+              }),
               textAlign: TextAlign.center,
             ),
             const SizedBox(height: 16),
-            FilledButton(
-              key: const Key('tryAgain'),
-              onPressed: onRetry,
-              child: const Text('Try again'),
-            ),
-            const SizedBox(height: 8),
+            if (keyError != deviceSecretOutdated) ...[
+              FilledButton(
+                key: const Key('tryAgain'),
+                onPressed: onRetry,
+                child: const Text('Try again'),
+              ),
+              const SizedBox(height: 8),
+            ],
             OutlinedButton(
               onPressed: () async {
                 if (await confirmReset(context)) await onReset();
