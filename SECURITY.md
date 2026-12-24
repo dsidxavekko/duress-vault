@@ -60,7 +60,9 @@ app are the app's own copies and are not zeroised by the library (the Rust side 
 `docs/INTEGRATION.md` §2); a concrete way to exploit this is still welcome. Without a device secret, someone who
 can replace the vault file and knows one PIN can re-seal that PIN's slot as another kind, as described in
 `docs/SPEC.md` §9; this is a documented limit of that mode, not a vulnerability, unless it lets them read a profile
-or reaches further than §9 says.
+or reaches further than §9 says. The library cannot detect that the vault file was replaced by an older copy of itself:
+on the same phone such a copy brings back the profiles, PINs and failed-attempt count it was saved with, also after a
+panic or an auto-wipe. Its slots still open only with their PINs.
 
 ## Testing
 

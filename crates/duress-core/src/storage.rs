@@ -397,11 +397,11 @@ impl MemoryStorage {
     }
 
     pub fn snapshot(&self) -> Option<Vec<u8>> {
-        self.data.lock().unwrap().clone()
+        self.data.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     pub fn replace(&self, bytes: Option<Vec<u8>>) {
-        *self.data.lock().unwrap() = bytes;
+        *self.data.lock().unwrap_or_else(|e| e.into_inner()) = bytes;
     }
 }
 
@@ -446,6 +446,22 @@ impl<S: Storage + ?Sized> Storage for std::sync::Arc<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn memory_storage_works_after_a_panic_while_its_bytes_were_held() {
+        let s = std::sync::Arc::new(MemoryStorage::new());
+        s.store(b"old").unwrap();
+        let held = s.clone();
+        let panicked = std::thread::spawn(move || {
+            let _bytes = held.data.lock().unwrap();
+            panic!("expected by this test");
+        });
+        assert!(panicked.join().is_err());
+        assert!(s.data.is_poisoned());
+        assert_eq!(s.load().unwrap().unwrap(), b"old");
+        s.store(b"new").unwrap();
+        assert_eq!(s.snapshot().unwrap(), b"new");
+    }
 
     #[test]
     fn an_interrupted_lock_call_is_repeated() {
