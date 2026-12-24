@@ -395,6 +395,13 @@ sets from the same IP — which links the decoy to the real wallet. Sync only th
 - Before setting up a panic PIN — a mandatory warning: panic **destroys** the real profile on the device; recovery
   is only possible from the seed backup. Funds that the seed backup restores are safe. Anything else in the wallet is
   gone.
+- **Warn about the legal risk on the same screen, before the user turns the panic PIN on.** In some countries, erasing
+  data while officials search or seize a phone may be treated as destroying evidence. In the United States a traveller
+  was charged after border officers entered a code that, prosecutors allege, wiped the phone. The traveller has
+  pleaded not guilty ([Freedom of the Press Foundation, July 2026](https://freedom.press/digisec/blog/protester-targeted-by-doj-over-phone-wiping-duress-passcode/)).
+  Keep the panic PIN optional and off by default. A possible text: "Using this PIN erases your real wallet from this
+  phone. In some countries, erasing data during a search can be a crime. Check the law where you live and travel." This
+  is general information, not legal advice; have the wording reviewed for the countries you serve.
 - **List what the seed does not restore in your wallet:** Lightning channel state, ecash tokens, imported private
   keys, multisig descriptors, a BIP-39 passphrase, labels. Both the profile and the key of its SDK files are destroyed.
   If the wallet holds any of these with value, keep a separate backup of it that the user has confirmed, or offer
