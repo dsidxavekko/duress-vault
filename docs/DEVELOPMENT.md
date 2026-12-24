@@ -1,5 +1,7 @@
 # Development
 
+[← All documentation](README.md)
+
 > **For:** contributors and reviewers. **You get:** the repository layout, how to build and test every part, device
 > measurements, bugs found so far and known limitations.
 >
@@ -826,7 +828,7 @@ part of the repository. Not covered: a physical iPhone, a shrunk build on a phon
   `dart/duress/native/` (recreated by `scripts/gen-bindings.sh`, `scripts/build-android.sh`, `scripts/build-ios.sh`),
   `android/duress/src/main/kotlin/uniffi/`, `android/duress/src/main/jniLibs/` (`scripts/build-android.sh`),
   `ios/DuressFFI.xcframework`, `ios/Sources/Duress/duress_ffi.swift` (`scripts/build-ios.sh`).
-- Contribution rules for AI assistants: `CLAUDE.md`.
+- Instructions for AI assistants: [AGENTS.md](../AGENTS.md).
 
 ### Run the Daytona Linux checks
 

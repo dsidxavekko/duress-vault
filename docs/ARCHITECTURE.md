@@ -1,5 +1,7 @@
 # Architecture
 
+[← All documentation](README.md)
+
 > **For:** contributors, reviewers and auditors. **You get:** the parts of the software, how data flows through
 > them on an unlock, and where the trust boundaries are.
 >

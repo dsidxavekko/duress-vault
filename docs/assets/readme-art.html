@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<!-- Source of the README images. To render: open with ?theme=light or ?theme=dark in Chromium at device scale 2 and
+     screenshot #hero to hero-<theme>.png and #pins to pins-<theme>.png, with a transparent page background. -->
+<meta charset="utf-8">
+<title>README images</title>
+<style>
+  :root { --ink:#1b1d2a; --mute:#5b6072; --line:#d5d8e4; --card:#f5f6fb; --dot:79,91,146; --accent:#4f5b92;
+          --real:#1f7a53; --decoy:#4f5b92; --panic:#b3401f; --bezel:#1b1d2a; }
+  :root[data-theme=dark] { --ink:#eef0f8; --mute:#a3a9bd; --line:#343a4d; --card:#161a26; --dot:158,170,228;
+          --accent:#a9b4ea; --real:#5cc596; --decoy:#a9b4ea; --panic:#f08a66; --bezel:#4a5168; }
+  * { box-sizing:border-box; margin:0 }
+  body { font-family:Inter,system-ui,sans-serif; color:var(--ink); background:transparent; width:1280px }
+  #hero { position:relative; width:1280px; height:320px; background:var(--card); border:1px solid var(--line);
+          border-radius:20px; overflow:hidden }
+  #hero canvas { position:absolute; inset:0 }
+  #hero div { position:absolute; left:64px; top:50%; transform:translateY(-50%) }
+  h1 { font:600 76px/1 "Inter Display",Inter,sans-serif; letter-spacing:-.03em }
+  #hero p { font-size:29px; line-height:1.35; color:var(--mute); margin-top:22px }
+  #pins { width:1280px; margin-top:40px; display:grid; grid-template-columns:repeat(5,1fr); gap:22px; padding:4px }
+  figure { display:flex; flex-direction:column }
+  figcaption { height:104px }
+  b { display:block; font-size:25px; font-weight:600; color:var(--c); letter-spacing:-.01em }
+  span { display:block; font-size:20px; line-height:1.3; color:var(--mute); margin-top:4px }
+  .phone { height:392px; border:7px solid var(--bezel); border-bottom:0; border-radius:34px 34px 0 0; overflow:hidden;
+           -webkit-mask:linear-gradient(#000 82%,transparent) }
+  .phone img { display:block; width:100% }
+</style>
+<div id="hero"><canvas width="2560" height="640" style="width:1280px;height:320px"></canvas>
+  <div><h1>duress-vault</h1><p>Decoy and panic PINs<br>for any crypto wallet</p></div></div>
+<div id="pins">
+  <figure style="--c:var(--mute)"><figcaption><b>One lock screen</b><span>The same for every PIN</span></figcaption>
+    <div class="phone"><img src="../demo/demo-2-lock.png"></div></figure>
+  <figure style="--c:var(--real)"><figcaption><b>Real PIN</b><span>Opens the real wallet</span></figcaption>
+    <div class="phone"><img src="../demo/demo-4-real-pin.png"></div></figure>
+  <figure style="--c:var(--decoy)"><figcaption><b>Duress PIN</b><span>Opens a decoy</span></figcaption>
+    <div class="phone"><img src="../demo/demo-3-duress-pin.png"></div></figure>
+  <figure style="--c:var(--panic)"><figcaption><b>Panic PIN</b><span>Opens the decoy, wipes the real wallet</span></figcaption>
+    <div class="phone"><img src="../demo/demo-5-panic-pin.png"></div></figure>
+  <figure style="--c:var(--panic)"><figcaption><b>Real PIN after</b><span>Is now just a wrong PIN</span></figcaption>
+    <div class="phone"><img src="../demo/demo-6-real-pin-after-panic.png"></div></figure>
+</div>
+<script>
+  const theme = new URLSearchParams(location.search).get("theme") || "light";
+  document.documentElement.dataset.theme = theme;
+  // Four equal slots of random cells: an empty slot looks like a used one.
+  const c = document.querySelector("canvas").getContext("2d");
+  const rgb = getComputedStyle(document.documentElement).getPropertyValue("--dot");
+  let s = 20261224;
+  const rnd = () => (s = Math.imul(s ^ (s >>> 15), 0x2c1b3c6d) + 0x9e3779b9 | 0, (s >>> 8) / 16777216);
+  c.scale(2, 2);
+  for (let slot = 0; slot < 4; slot++)
+    for (let y = 0; y < 16; y++)
+      for (let x = 0; x < 8; x++) {
+        c.fillStyle = `rgba(${rgb},${(0.08 + 0.82 * rnd() ** 2).toFixed(3)})`;
+        c.beginPath();
+        c.roundRect(652 + slot * 146 + x * 15, 41 + y * 15, 12, 12, 2.5);
+        c.fill();
+      }
+</script>

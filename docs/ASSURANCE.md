@@ -1,5 +1,7 @@
 # Assurance case
 
+[← All documentation](README.md)
+
 > **For:** auditors, reviewers and wallet teams deciding whether to rely on the library. **You get:** the argument
 > that duress-vault meets its security requirements, and the evidence for each part.
 >
@@ -125,5 +127,5 @@ PINs. PIN length, KDF strength and the minimum unlock time are left to the walle
 values). The library has had an external code review, internal reviews, an independent review on 2026-12-09 whose 15
 findings were all fixed with regression tests, and a second, static independent review on 2026-12-10 that led to
 device secrets being required for decoys, `wipe()` on sessions and corrected documentation
-([DEVELOPMENT.md](DEVELOPMENT.md#bugs-found-and-fixed)), but no external audit yet; one is planned for 2027
-([ROADMAP.md](ROADMAP.md)).
+([DEVELOPMENT.md](DEVELOPMENT.md#bugs-found-and-fixed)), but no external audit yet; one is planned, subject to
+funding ([ROADMAP.md](ROADMAP.md)).

@@ -1,5 +1,7 @@
 # API reference (bindings)
 
+[← All documentation](README.md)
+
 > **For:** developers looking up a call or an error. For a walkthrough, start with
 > [GETTING-STARTED.md](GETTING-STARTED.md).
 

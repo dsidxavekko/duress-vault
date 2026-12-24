@@ -1,13 +1,16 @@
 # Start with an AI assistant
 
-Open the folder containing `Cargo.toml`, `AGENTS.md` and `demo/` in a coding agent such as
-Claude Code, Codex, Cursor, GitHub Copilot or Gemini CLI. Ask **“What do I do here?”** in your
-own language. You can also start with a specific goal below. Claude Code, Codex, Cursor and
-GitHub Copilot read [the instructions](../AGENTS.md) on their own; other agents, Gemini CLI
-included, read them when you give them the file path.
+[← All documentation](README.md)
 
-**Use a disposable test app and synthetic data.** The library is a pre-release awaiting an
-independent audit. Never paste a PIN, seed phrase, private key, wallet file or raw device log
+> **For:** anyone who works with a coding agent. **You get:** a first conversation, a demo run and a prompt for
+> integrating the library into an existing app.
+
+Open the folder containing `Cargo.toml`, `AGENTS.md` and `demo/` in your coding agent. Ask
+**“What do I do here?”** in your own language. You can also start with a specific goal below.
+Many agents read [the instructions](../AGENTS.md) on their own; give the others the file path.
+
+**Use a disposable test app and synthetic data.** The library is a pre-release and has
+not been independently audited. Never paste a PIN, seed phrase, private key, wallet file or raw device log
 into a chat. Some integration tests deliberately erase a test profile.
 
 | Your goal | What to ask | First useful result |

@@ -1,5 +1,7 @@
 # Integrating into a wallet — checklist (R10, R13, R14)
 
+[← All documentation](README.md)
+
 > **For:** wallet developers, before shipping. **You get:** everything *outside* the library that the app must get
 > right so it does not undo the protection.
 

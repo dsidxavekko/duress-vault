@@ -1,5 +1,7 @@
 # Getting started — for wallet teams
 
+[← All documentation](README.md)
+
 > **For:** wallet developers. **You get:** a working integration on Android (Kotlin), iOS (Swift) or Flutter
 > (Dart), from install to the checks before you ship.
 
