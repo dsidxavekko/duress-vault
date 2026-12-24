@@ -14,7 +14,11 @@ Changes that need action from an app are listed under **Changed** with the steps
 come with a migration in the library: the whole file during a management session, otherwise one slot at a time as each
 PIN is used ([SPEC §10.3](docs/SPEC.md#103-format-migration-full-only-in-a-management-session-otherwise-per-slot)).
 
-## Unreleased
+## 0.1.0-alpha.11 — 2026-12-24
+
+Vault format v1 is unchanged and existing vault files open. An iOS app that copied the demo's device-secret recipe has to
+read the first entry below before it updates. New in the public API: `Vault.delete()`, `Vault.wipe()`,
+`Admin.blobNameOf` and the error `UnsupportedVersion`.
 
 ### Changed
 

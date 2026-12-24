@@ -27,8 +27,9 @@ DYLIBS = {
 }
 PAGE = 16 * 1024  # Android devices with 16 KB pages do not load a 64-bit library aligned to less
 API = "ffi_duress_ffi_uniffi_contract_version"
-# The UniFFI interface and what the secp256k1 C library exports; anything else was not meant to be public.
-EXPORTS = re.compile(r"(uniffi|ffi|UNIFFI_META)_\w+|rustsecp256k1\w*")
+# The UniFFI interface, the two functions the Dart bindings call directly (crates/duress-ffi/src/dart_isolates.rs) and
+# what the secp256k1 C library exports; anything else was not meant to be public.
+EXPORTS = re.compile(r"(uniffi|ffi|UNIFFI_META)_\w+|duress_ffi_dart_(enter|new_isolate)|rustsecp256k1\w*")
 HOME = re.compile(rb"/(?:Users|home)/[\w.-]+/")
 
 
