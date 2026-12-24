@@ -395,10 +395,12 @@ sets from the same IP — which links the decoy to the real wallet. Sync only th
 - Before setting up a panic PIN — a mandatory warning: panic **destroys** the real profile on the device; recovery
   is only possible from the seed backup. Funds that the seed backup restores are safe. Anything else in the wallet is
   gone.
-- **Warn about the legal risk on the same screen, before the user turns the panic PIN on.** In some countries, erasing
-  data while officials search or seize a phone may be treated as destroying evidence. In the United States a traveller
-  was charged after border officers entered a code that, prosecutors allege, wiped the phone. The traveller has
-  pleaded not guilty ([Freedom of the Press Foundation, July 2026](https://freedom.press/digisec/blog/protester-targeted-by-doj-over-phone-wiping-duress-passcode/)).
+- **Warn about the legal risk on the same screen, before the user turns the panic PIN on.** The library
+  cannot show it; your app has to. In some countries, erasing data while officials search or seize a phone may be a
+  crime. In the United States a traveller was charged with destroying property to prevent its seizure, after border
+  officers entered a code that, prosecutors allege, wiped the phone. The traveller has pleaded not guilty, and no
+  ruling was known in August 2026 ([Freedom of the Press Foundation](https://freedom.press/digisec/blog/protester-targeted-by-doj-over-phone-wiping-duress-passcode/),
+  [UNC School of Government](https://nccriminallaw.sog.unc.edu/2026/08/03/giving-police-a-duress-code-instead-of-a-passcode-to-a-phone/)).
   Keep the panic PIN optional and off by default. A possible text: "Using this PIN erases your real wallet from this
   phone. In some countries, erasing data during a search can be a crime. Check the law where you live and travel." This
   is general information, not legal advice; have the wording reviewed for the countries you serve.

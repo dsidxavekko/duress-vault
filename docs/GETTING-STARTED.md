@@ -336,7 +336,7 @@ try {
 
 The screen that turns the panic PIN on also needs a [warning about the legal
 risk](INTEGRATION.md#6-seed-backup-and-the-risk-of-loss-g4): in some countries, erasing data during a search may be
-treated as destroying evidence.
+a crime. The library cannot show it for you.
 
 Other management calls: `profiles()` (ids, kinds, and which decoy each panic PIN opens), `readDecoy`,
 `updateDecoy`, `remove` (a decoy still opened by a panic PIN must lose that panic PIN first), `changePrimaryPin`,
