@@ -51,6 +51,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+          verify-signature: true # a failed check of a downloaded JDK stops the job; the default only warns
       - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1.8.2
         with:
           sdk: stable
