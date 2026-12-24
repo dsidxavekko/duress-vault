@@ -176,7 +176,7 @@ bindings also zero the scratch copies they make of arguments on the way to Rust,
 `Uint8List`, never as `String`). The BIP-85 helper wipes the BIP-32 master and child keys it derives before it
 returns; key schedules inside the `bitcoin` crate and stack temporaries cannot be reached, and the seed you pass in is
 yours to wipe. The Argon2id working memory, which holds state derived from the PIN, is wiped by the core itself, also
-without the zeroing allocator (on `main`; up to alpha.10 only the zeroing allocator wipes it). The arrays your code
+without the zeroing allocator (since alpha.11; before, only the zeroing allocator wiped it). The arrays your code
 receives or passes in are copies the platform owns, and only the app can clear them. Hold them as briefly as possible
 and overwrite them when done:
 
