@@ -710,7 +710,7 @@ part of the repository. Not covered: a physical iPhone, a shrunk build on a phon
     button disabled; both now show the error and allow a retry.
   - Two Python tests left files open (`ResourceWarning`).
 
-- **Independent review (2026-12-09)**, 12 findings and 3 bugs, all confirmed in the code and fixed in #15–#20
+- **AI audit (2026-12-09)**, 12 findings and 3 bugs, all confirmed in the code and fixed in #15–#20
   (details in [CHANGELOG.md](../CHANGELOG.md), "Unreleased"). Each fix has a regression test that fails without it.
   - *Write count told rare outcomes apart* (#15): a wrong PIN and a malformed primary or decoy slot wrote the file
     once, an auto-wipe, a malformed panic and every success twice. Every attempt now writes exactly twice.
@@ -741,7 +741,7 @@ part of the repository. Not covered: a physical iPhone, a shrunk build on a phon
     `profiles()` lists a damaged decoy (#17), and what the BIP-85 helper still cannot wipe (#20; the intermediate
     `Mnemonic` now wipes itself).
 
-- **Second independent review (2026-12-10)**, static reading of `1bb3b33`, 55 items. No cryptographic or logic bug;
+- **Second AI audit (2026-12-10)**, static reading of `1bb3b33`, 55 items. No cryptographic or logic bug;
   most of the severe-rated items restate the documented limits of a vault without a device secret. Acted on in
   #23–#26:
   - *Decoys without a device secret were allowed by default* (#24), although without one they are provable from two
@@ -800,7 +800,7 @@ part of the repository. Not covered: a physical iPhone, a shrunk build on a phon
   `MaterialApp` in a local build, `xcrun simctl status_bar <udid> override --time 9:41 --batteryState charged
   --batteryLevel 100`, `flutter run`, then `xcrun simctl io <udid> screenshot <file>` per screen and
   `sips -Z 874 <file>` to scale it to 402 × 874.
-- No external audit.
+- No independent professional audit. The AI audits above do not replace one.
 
 ## Development environment
 

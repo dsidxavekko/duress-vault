@@ -371,7 +371,7 @@ Swift code needs `try` on the `Session` and `Admin` getters. The vault format st
 
 ### Project
 
-- Documentation of the limits found by two independent reviews (2026-12-09 and 2026-12-10): an unlock killed
+- Documentation of the limits found by two AI audits (2026-12-09 and 2026-12-10): an unlock killed
   between its two writes leaves the real profile in place ([SPEC §7](docs/SPEC.md)); what two copies of a vault
   without a device secret reveal, and the device secret as the single root of trust ([SPEC §9](docs/SPEC.md));
   BIP-85 decoys are linkable to the master seed by anyone who holds it ([INTEGRATION.md §6](docs/INTEGRATION.md));

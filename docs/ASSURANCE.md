@@ -124,8 +124,8 @@ one PIN, the kind of that PIN's slot is readable. A management screen, auto-wipe
 of SDK files can each reveal that a decoy exists; the guides describe how to avoid it and leave the choice to the
 wallet. A panic destroys whatever the seed backup does not restore. The installed app shows that it supports duress
 PINs. PIN length, KDF strength and the minimum unlock time are left to the wallet (`duress-check` warns about weak
-values). The library has had an external code review, internal reviews, an independent review on 2026-12-09 whose 15
-findings were all fixed with regression tests, and a second, static independent review on 2026-12-10 that led to
+values). The library has had an external code review, internal reviews, an AI audit on 2026-12-09 whose 15
+findings were all fixed with regression tests, and a second, static AI audit on 2026-12-10 that led to
 device secrets being required for decoys, `wipe()` on sessions and corrected documentation
-([DEVELOPMENT.md](DEVELOPMENT.md#bugs-found-and-fixed)), but no external audit yet; one is planned, subject to
-funding ([ROADMAP.md](ROADMAP.md)).
+([DEVELOPMENT.md](DEVELOPMENT.md#bugs-found-and-fixed)), but no independent professional audit yet; one is
+planned, subject to funding ([ROADMAP.md](ROADMAP.md)).
