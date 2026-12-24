@@ -493,6 +493,12 @@ the speed comparison. The separate statistical timing job tests differences betw
 Before preparing a tag, follow the [rehearsal checklist](VALIDATION.md#rehearse-a-release).
 It covers the manual workflow, installation tests, archive verification and size report.
 The rehearsal renders the Unreleased section. Run it before renaming that section for the tag.
+Repeat it after every change to the packaging, the release checks or the functions the FFI crate exports: pull request CI does not
+pack the real libraries.
+
+GitHub cancels a job that finds no free macOS runner for 15 minutes. The job then shows "cancelled", its annotation says "The job was not
+acquired by Runner", and no test has run. `gh run rerun <run> --failed` repeats only the jobs that did not finish, in a release run
+too. `gh pr checks --watch` can end with code 0 although a check was cancelled, so read the list before merging.
 
 Once the candidate commit is on `main`, also run the three extended
 [Daytona checks](#run-the-daytona-linux-checks) on it. Start each one only after the previous run has finished: the workflow
@@ -659,6 +665,23 @@ Not covered: a real iPhone, and the demo on the Redmi Note 12. Traps met on the 
 - **A demo that hangs at "loading"** may have no network access. LineageOS can block it per app, an update keeps that rule, and then the
   Dart VM service cannot bind to 127.0.0.1 (`Could not start Dart VM service` in logcat). Uninstall the demo first.
 - **Gradle can print `BUILD SUCCESSFUL` when no test ran**, for example after HyperOS refused the install. Check the number of tests.
+
+### Release checks before alpha.11, 2026-12-23 and 2026-12-24
+
+`main` @ `39716b6`, on an emulator and a simulator. Synthetic data only.
+
+| Check | Environment | Result |
+| --- | --- | --- |
+| Kotlin bindings (JNA) in an app shrunk by R8, without Android's default rules | Android 16 emulator, BE2A.250530.026.D1 | 7 of 7 steps: file vault with a Keystore secret and default cost, real, decoy, wrong and panic PINs, storage callbacks, an exception from a callback, typed errors |
+| Demo as a release APK (R8 on, arm64), by hand | same emulator | real and decoy PINs open their wallets, a wrong PIN is refused; after the panic PIN the real PIN is a wrong one and the decoy still opens |
+| Update of the iOS demo from alpha.10 with an existing vault | iPhone 17 simulator, iOS 27.2 | the vault made with the old device-secret recipe does not open; its file is unchanged and its key is kept; a reset removes both, and a new vault is created and opens |
+| Release rehearsal | GitHub Actions | the [first run](https://github.com/dsidxavekko/duress-vault/actions/runs/51439107074) stopped at the export check, the [second](https://github.com/dsidxavekko/duress-vault/actions/runs/51549985598) passed |
+
+The first rehearsal failed because `verify_release.py` did not know two functions that the Dart bindings call directly. The library was
+right and the check was wrong; `test_release_assets.py` now compares the check with the functions the crate exports (#82).
+
+The consumer in `tests/consumers/android` is only built, never started. The first row used a copy of it that calls the library; it is not
+part of the repository. Not covered: a physical iPhone, a shrunk build on a phone, and unlock timing in a shrunk build.
 
 ## Bugs found and fixed
 
