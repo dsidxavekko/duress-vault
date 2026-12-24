@@ -150,7 +150,7 @@ jobs:
       - run: cargo test --locked -p duress-core --release --test timing -- --ignored --test-threads=1 --nocapture
 
   coverage:
-    # Statement (line) coverage of the Rust workspace by its own tests; fails below 80 %. The bindings' tests in
+    # Statement (line) coverage of the Rust workspace by its own tests; fails below 90 %. The bindings' tests in
     # other languages are not counted here.
     name: Rust test coverage
     needs: changes
@@ -167,7 +167,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # Pinned like the other tools installed with cargo install; Dependabot cannot bump it.
       - run: cargo install cargo-llvm-cov --locked --version 0.9.4
-      - run: cargo llvm-cov --locked --workspace --features duress-core/insecure-test-rng --summary-only --fail-under-lines 80
+      - run: cargo llvm-cov --locked --workspace --features duress-core/insecure-test-rng --summary-only --fail-under-lines 90
 
   msrv:
     name: Minimum supported Rust

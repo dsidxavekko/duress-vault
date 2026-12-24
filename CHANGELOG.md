@@ -24,9 +24,13 @@ PIN is used ([SPEC §10.3](docs/SPEC.md#103-format-migration-full-only-in-a-mana
   format have their own error, `UnsupportedVersion`, so another first byte means damage, not "update the app".
 - README states the limits of the panic wipe, of equal work per attempt and of heap wiping more exactly. DEVELOPMENT.md
   lists every core test file.
+- INTEGRATION.md §6 and the checklist in GETTING-STARTED.md advise wallets to warn about the legal risk of a panic PIN on
+  the screen that turns it on.
+- The README is reorganised, with new images, and [docs/README.md](docs/README.md) lists all guides.
 
 ### Project
 
+- CI: line coverage of the Rust workspace must stay at 90 % or more (was 80 %).
 - `duress-check` no longer takes quadratic time on a long run of escaped quotes.
 - `scripts/demo-test.sh` takes a kernel lock, so two runs can no longer take over the same stale lock.
   `check_yanked.py` limits the size of an index answer, and `package-release.sh` refuses a malformed version.

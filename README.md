@@ -11,8 +11,7 @@
 [![Release](https://img.shields.io/github/v/release/dsidxavekko/duress-vault?include_prereleases&label=release)](https://github.com/dsidxavekko/duress-vault/releases)
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/17664/badge)](https://www.bestpractices.dev/projects/17664)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/dsidxavekko/duress-vault/badge)](https://scorecard.dev/viewer/?uri=github.com/dsidxavekko/duress-vault)
-[![Platforms: Android, iOS, Flutter, Python](https://img.shields.io/badge/platforms-Android%20%7C%20iOS%20%7C%20Flutter%20%7C%20Python-4f5b92)](#quick-start)
-[![External audit: not yet](https://img.shields.io/badge/external%20audit-not%20yet-orange)](SECURITY.md#status)
+[![Rust coverage: at least 90 %](https://img.shields.io/badge/Rust%20coverage-%E2%89%A5%2090%25-brightgreen)](docs/DEVELOPMENT.md#tests)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](#license)
 
 Rust core · Kotlin · Swift · Dart / Flutter · Python

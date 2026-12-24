@@ -165,8 +165,9 @@ approve the deployment in the Actions run; a pushed tag builds the files but pub
 **Policy:** every change that adds functionality or fixes a bug adds tests to the automated suites below, in the
 same pull request; a bug fix comes with a test that fails without it. Pull requests must pass CI, which runs
 the style checks above (warnings are errors) and all suites, and keeps line coverage of the Rust workspace by its
-own tests at 80 % or more (`cargo llvm-cov --fail-under-lines 80`; 92.8 % on 2026-12-08: `duress-core` 93–100 % per
-file, the FFI layer 95 %, the build-time Dart generator 74 %). Notable changes go in
+own tests at 90 % or more (`cargo llvm-cov --fail-under-lines 90`; 92.9 % on 2026-12-24: `duress-core` 93–100 % per
+file, the FFI layer 95 % without the Dart isolate support, which only the Dart tests reach, the build-time Dart
+generator 78 %). Notable changes go in
 [CHANGELOG.md](../CHANGELOG.md).
 
 | Suite | What it checks | Count |
