@@ -70,7 +70,7 @@ def mobile_examples(directory):
     setup, unlock, manage = snippets("docs/GETTING-STARTED.md", "swift")
     setup = setup.replace("import Duress", "")  # Compiled in the same module.
     (directory / "Examples.swift").write_text("""import Foundation
-private enum DeviceSecret { static func get() throws -> Data { fatalError() } }
+private enum DeviceSecret { static func get(vaultFile: String) throws -> Data { fatalError() } }
 private func showWallet(_ profile: Profile) {}
 private func showWrongPin() {}
 private func overview(path: String, realPin: Data, seed: Data, settingsJson: Data, pin: Data) throws {

@@ -310,6 +310,18 @@ void main() {
       expect(vault.existsSync(), isTrue);
     });
 
+    testWidgets('of an earlier recipe is reported before a PIN is asked for', (
+      t,
+    ) async {
+      secret = (_) => throw PlatformException(code: 'device_secret_outdated');
+      await start(t, find.byKey(const Key('keyOutdated')));
+      expect(_pinField, findsNothing);
+      expect(find.byKey(const Key('tryAgain')), findsNothing);
+      expect(find.text('Reset demo'), findsOneWidget);
+      expect(vault.existsSync(), isTrue);
+      everyCallNamesTheVault();
+    });
+
     testWidgets('is deleted by a reset, after the vault', (t) async {
       final existed = <bool>[];
       await start(t, _unlock);

@@ -20,8 +20,13 @@ import UIKit
     channel.setMethodCallHandler { call, result in
       switch call.method {
       case "deviceSecret":
+        guard let vault = call.arguments as? String else {
+          return result(FlutterError(code: "device_secret", message: "path expected", details: nil))
+        }
         do {
-          result(FlutterStandardTypedData(bytes: try DeviceSecret.get()))
+          result(FlutterStandardTypedData(bytes: try DeviceSecret.get(vaultFile: vault)))
+        } catch is DeviceSecret.EarlierRecipe {
+          result(FlutterError(code: "device_secret_outdated", message: nil, details: nil))
         } catch {
           result(FlutterError(code: "device_secret", message: "\(error)", details: nil))
         }
@@ -103,8 +108,8 @@ enum DeviceSecret {
   private static let info = Data("duress/v1/device-secret".utf8)
 
   /// Account of the enclave key's handle. Earlier versions of this recipe used the account "se" with a peer point
-  /// whose private half was known. That item is never read, and only a reset deletes it: a vault made with it reports
-  /// `Corrupt` for every PIN, and the app says so and asks before it deletes anything (docs/INTEGRATION.md §1).
+  /// whose private half was known. That key is never used, and only a reset deletes it: no PIN can open a vault made with
+  /// it, so the app says so before it asks for one, and asks before it deletes anything (docs/INTEGRATION.md §1).
   private static let enclaveAccount = "se2"
 
   /// The fixed peer point, uncompressed (X9.63). Nobody knows its private half, because x is a hash:
@@ -122,11 +127,20 @@ enum DeviceSecret {
   /// Serialises first calls in this process: two of them must not both create a key (docs/INTEGRATION.md §1).
   private static let lock = NSLock()
 
-  /// `service` is a parameter only for the tests, which must not touch the items of an installed app.
-  static func get(service: String = defaultService) throws -> Data {
+  /// The vault file is there, but only the key of the earlier recipe is.
+  struct EarlierRecipe: Error {}
+
+  /// Throws `EarlierRecipe`, and makes no key, if `vaultFile` was made with the earlier recipe. `service` is a parameter
+  /// only for the tests, which must not touch the items of an installed app.
+  static func get(vaultFile: String, service: String = defaultService) throws -> Data {
     lock.lock()
     defer { lock.unlock() }
     if SecureEnclave.isAvailable {
+      if FileManager.default.fileExists(atPath: vaultFile), try load(service, enclaveAccount) == nil,
+        try load(service, "se") != nil
+      {
+        throw EarlierRecipe()
+      }
       let blob = try loadOrAdd(service, enclaveAccount) {
         try SecureEnclave.P256.KeyAgreement.PrivateKey().dataRepresentation
       }
