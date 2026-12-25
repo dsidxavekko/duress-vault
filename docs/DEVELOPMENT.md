@@ -250,6 +250,14 @@ second needed the seeded RNG and id-aware operations (`known` ids in `vault_ops.
 fuzzer could not predict which slot a new profile lands in. First local runs: `decode_slot` 4.3 M, `parse_inner` 1.4 M,
 `vault_ops` 0.4 M executions without findings.
 
+All of `duress-core` was run through `cargo-mutants` 27.1.0 on 2026-12-25 (511 mutants, 52 minutes): 376 caught, 7 timed out, 95 did not
+compile and 33 survived. Ten of those needed a test and have one now. The other 23 are fuzzing and test helpers, the wording and
+counters of the storage check, and changes with no effect. It is not part of CI; to repeat it:
+
+```bash
+cargo mutants -p duress-core --features insecure-test-rng -j 3 --timeout 180
+```
+
 ### V1 validation record, 2026-12-13
 
 The following local checks covered the changes merged in [PR #37](https://github.com/dsidxavekko/duress-vault/pull/37)
