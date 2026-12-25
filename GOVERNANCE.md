@@ -33,6 +33,12 @@ maintainer, this file will change to a documented consensus process, with requir
 | **Security reporter** | anyone who finds a vulnerability | Reports it privately (SECURITY.md); is credited in the advisory unless they prefer anonymity |
 | **Wallet integrator** | wallet teams using the library | Gives feedback on the API and guides; runs the integration checker; reports problems found in their integration |
 
+### Access to sensitive resources
+
+[@dsidxavekko](https://github.com/dsidxavekko) is the only person with write or admin access to the repository, its
+settings and secrets, the approval of the `release` environment, the release tags and private vulnerability reports.
+The account successor (below) has no access while the maintainer is active.
+
 ## Continuity
 
 The project has one maintainer today (bus factor 1); finding a second maintainer is a goal of the roadmap, through

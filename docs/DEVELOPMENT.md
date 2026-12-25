@@ -85,6 +85,9 @@ generation depends on it; `duress-core` and `duress-ffi` build without it.
 
 ### Supply chain
 
+- A dependency is added only when the standard library or an existing one cannot do the job, from the ecosystem's own
+  registry (crates.io, Maven Central, Google Maven, pub.dev), with a licence compatible with MIT OR Apache-2.0. Cryptography
+  comes from the RustCrypto crates. A Git dependency is pinned to a commit, with the reason next to it in `Cargo.toml`.
 - `--locked` on every cargo build, test and lint, in CI and in `scripts/`; CI also fails if `Cargo.lock` changed.
   Tools installed with `cargo install` are pinned by version (`cargo-ndk` 4.1.2, `cargo-fuzz` 0.13.2,
   `cargo-llvm-cov` 0.9.4); Dependabot
@@ -169,9 +172,10 @@ approve the deployment in the Actions run; a pushed tag builds the files but pub
 **Policy:** every change that adds functionality or fixes a bug adds tests to the automated suites below, in the
 same pull request; a bug fix comes with a test that fails without it. Pull requests must pass CI, which runs
 the style checks above (warnings are errors) and all suites, and keeps line coverage of the Rust workspace by its
-own tests at 90 % or more (`cargo llvm-cov --fail-under-lines 90`; 92.9 % on 2026-12-24: `duress-core` 93–100 % per
-file, the FFI layer 95 % without the Dart isolate support, which only the Dart tests reach, the build-time Dart
-generator 78 %). Notable changes go in
+own tests at 95 % or more (`cargo llvm-cov --fail-under-lines 95`; 98.4 % on 2026-12-25, macOS, test modules inside the
+source files included). That is close to the most these tests can reach: what is left is `panic!` branches of the tests
+themselves, a race on the lock file, a storage warning the FFI layer cannot produce, and lines of the Dart isolate
+router that its tests run but the tool does not credit. Measure in a clean target folder: binaries built before an edit stay in the report and lower it. Notable changes go in
 [CHANGELOG.md](../CHANGELOG.md).
 
 | Suite | What it checks | Count |

@@ -699,3 +699,28 @@ fn storage_checks_refuse_storage_that_holds_data_and_report_broken_storage() {
     assert_eq!(round_trip.outcome, CheckOutcome::Failed);
     assert!(round_trip.detail.contains("disk full"), "{round_trip:?}");
 }
+
+#[test]
+fn admin_names_a_decoys_files_and_refuses_unknown_or_used_profiles() {
+    let (_, v, decoy, panic) = setup();
+    let admin = v.open_admin(b"482915".to_vec()).unwrap();
+    let from_session = v.unlock(b"1379".to_vec()).unwrap().blob_name("wallet.db".into()).unwrap();
+    assert_eq!(admin.blob_name_of(decoy, "wallet.db".into()).unwrap(), from_session);
+    assert!(matches!(admin.blob_name_of(panic, "wallet.db".into()), Err(DuressError::InvalidArgument { .. })));
+
+    assert!(matches!(admin.remove(decoy), Err(DuressError::InUse)), "a panic PIN still opens it");
+    admin.remove(panic).unwrap();
+    admin.remove(decoy).unwrap();
+    assert!(matches!(admin.remove(decoy), Err(DuressError::UnknownProfile)));
+    assert!(matches!(admin.blob_name_of(decoy, "wallet.db".into()), Err(DuressError::UnknownProfile)));
+}
+
+/// The app tells "update the app" from "damaged" and "no memory" by these, so none may turn into another.
+#[test]
+fn rare_core_and_callback_errors_keep_their_meaning() {
+    use duress_core::Error as Core;
+    assert!(matches!(DuressError::from(Core::UnsupportedVersion), DuressError::UnsupportedVersion));
+    assert!(matches!(DuressError::from(Core::Kdf), DuressError::Kdf));
+    let StorageError::Failed { msg } = uniffi::UnexpectedUniFFICallbackError::new("the callback threw").into();
+    assert_eq!(msg, "the callback threw");
+}

@@ -1336,3 +1336,33 @@ fn delete_is_an_error_where_the_storage_does_not_support_it() {
     assert!(matches!(v.delete(), Err(Error::Io(e)) if e.kind() == io::ErrorKind::Unsupported));
     assert!(st.inner.snapshot().is_some());
 }
+
+/// Giving up management leaves an ordinary session of the primary profile that still saves.
+#[test]
+fn an_admin_handle_becomes_the_primary_session() {
+    let (v, _, _) = setup();
+    let admin = v.open_admin(PRIMARY).unwrap();
+    let name = admin.session().blob_name("db");
+    let mut session = admin.into_session();
+    assert_eq!(session.blob_name("db"), name);
+    session.save(p("saved")).unwrap();
+    assert_eq!(v.unlock(PRIMARY).unwrap().secret(), b"saved");
+}
+
+/// A panic PIN wipes the other decoys it was told to, once each, and keeps the one it opens.
+#[test]
+fn panic_also_wipes_the_listed_decoys() {
+    let (v, _, opens) = setup();
+    let mut admin = v.open_admin(PRIMARY).unwrap();
+    let panics: Vec<_> =
+        admin.profiles().unwrap().into_iter().filter(|i| i.kind == ProfileKind::Panic).map(|i| i.id).collect();
+    for id in panics {
+        admin.remove(id).unwrap();
+    }
+    let other = admin.add_decoy(b"5550", p("other")).unwrap();
+    admin.add_panic(b"9119", opens, &[other, other]).unwrap();
+    v.unlock(b"9119").unwrap();
+    assert!(matches!(v.unlock(b"5550"), Err(Error::InvalidPin)));
+    assert!(matches!(v.unlock(PRIMARY), Err(Error::InvalidPin)));
+    assert!(v.unlock(DECOY).is_ok());
+}

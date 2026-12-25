@@ -41,6 +41,12 @@ A useful report says:
   the report. If a fix needs longer (for example a format change), we agree a date with you.
 - Credit in the advisory, under the name you choose, unless you prefer to stay anonymous.
 
+## Published vulnerabilities
+
+Vulnerabilities in a release are published as
+[GitHub security advisories](https://github.com/dsidxavekko/duress-vault/security/advisories), with the affected
+versions and what to do. Security fixes are also listed under "Security" in [CHANGELOG.md](CHANGELOG.md).
+
 ## Scope
 
 In scope:

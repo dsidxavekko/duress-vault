@@ -273,3 +273,178 @@ fn a_lock_that_covers_only_one_instance_fails_lock_excludes() {
     assert_eq!(outcome(&checks, "same_location"), Outcome::Passed);
     assert_eq!(outcome(&checks, "lock_excludes"), Outcome::Failed);
 }
+
+#[test]
+fn a_storage_that_deletes_before_it_writes_fails_whole_files_while_writing() {
+    let checks = run(Fake::new(plain_load, |d, b| {
+        *d.lock().unwrap() = None;
+        std::thread::sleep(Duration::from_millis(2));
+        plain_store(d, b)
+    }));
+    assert_eq!(outcome(&checks, "whole_files_while_writing"), Outcome::Failed);
+    assert_eq!(outcome(&checks, "replaces"), Outcome::Passed, "only a load during the store can see it");
+}
+
+/// Its lock cannot be taken, as with a lock file in a directory that is gone.
+struct NoLock(MemoryStorage);
+
+impl Storage for NoLock {
+    fn load(&self) -> io::Result<Option<Vec<u8>>> {
+        self.0.load()
+    }
+    fn store(&self, bytes: &[u8]) -> io::Result<()> {
+        self.0.store(bytes)
+    }
+    fn lock(&self) -> io::Result<StorageLock> {
+        Err(io::Error::other("no lock today"))
+    }
+}
+
+#[test]
+fn a_lock_that_fails_is_reported_with_its_reason() {
+    let checks = check_storage(Arc::new(NoLock(MemoryStorage::new())), None, false);
+    for name in ["lock_excludes", "vault_round_trip"] {
+        assert_eq!(outcome(&checks, name), Outcome::Failed);
+    }
+    let lock = checks.iter().find(|c| c.name == "lock_excludes").unwrap();
+    assert!(lock.detail.contains("no lock today"), "{lock:?}");
+}
+
+type Lock = dyn Fn() -> io::Result<StorageLock> + Send + Sync;
+
+/// Memory storage in which each call can be made to misbehave.
+struct Scripted {
+    data: Arc<MemoryStorage>,
+    load: Box<dyn Fn() -> io::Result<()> + Send + Sync>,
+    store: Box<dyn Fn() -> io::Result<()> + Send + Sync>,
+    lock: Box<Lock>,
+}
+
+impl Scripted {
+    fn new(data: Arc<MemoryStorage>) -> Self {
+        let lock = InProcessLock::new();
+        Self { data, load: Box::new(|| Ok(())), store: Box::new(|| Ok(())), lock: Box::new(move || Ok(lock.acquire())) }
+    }
+}
+
+impl Storage for Scripted {
+    fn load(&self) -> io::Result<Option<Vec<u8>>> {
+        (self.load)()?;
+        self.data.load()
+    }
+    fn store(&self, bytes: &[u8]) -> io::Result<()> {
+        (self.store)()?;
+        self.data.store(bytes)
+    }
+    fn lock(&self) -> io::Result<StorageLock> {
+        (self.lock)()
+    }
+}
+
+/// Whether a call comes from another thread than the one that called this.
+fn elsewhere() -> impl Fn() -> bool + Send + Sync {
+    let here = std::thread::current().id();
+    move || std::thread::current().id() != here
+}
+
+fn assert_only_failure(checks: &[Check], name: &str, reason: &str) {
+    for c in checks {
+        assert_eq!(c.outcome == Outcome::Failed, c.name == name, "{c:?}");
+    }
+    let failed = checks.iter().find(|c| c.name == name).unwrap();
+    assert!(failed.detail.contains(reason), "{failed:?}");
+}
+
+#[test]
+fn a_load_that_fails_during_a_store_is_reported() {
+    let busy = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut s = Scripted::new(Arc::default());
+    let (other, b) = (elsewhere(), busy.clone());
+    s.store = Box::new(move || {
+        if other() {
+            b.store(true, std::sync::atomic::Ordering::SeqCst); // the writer thread of the check
+        }
+        Ok(())
+    });
+    s.load = Box::new(move || match busy.load(std::sync::atomic::Ordering::SeqCst) {
+        true => Err(io::Error::other("file is busy")),
+        false => Ok(()),
+    });
+    let checks = check_storage(Arc::new(s), None, true);
+    assert_only_failure(&checks, "whole_files_while_writing", "load during a store failed: file is busy");
+}
+
+#[test]
+fn a_store_that_fails_on_another_thread_is_reported() {
+    let mut s = Scripted::new(Arc::default());
+    let other = elsewhere();
+    s.store = Box::new(move || if other() { Err(io::Error::other("wrong thread")) } else { Ok(()) });
+    let checks = check_storage(Arc::new(s), None, true);
+    assert_only_failure(&checks, "whole_files_while_writing", "store while another thread loads failed: wrong thread");
+}
+
+#[test]
+fn a_second_lock_that_fails_or_never_comes_is_reported() {
+    // Fails at once, fails only after the first holder has let go, and is never granted.
+    for (case, reason) in ["failed: no lock", "failed: no lock", "still blocked"].into_iter().enumerate() {
+        let mut s = Scripted::new(Arc::default());
+        let (other, lock) = (elsewhere(), InProcessLock::new());
+        s.lock = Box::new(move || {
+            if other() {
+                match case {
+                    0 => {}
+                    1 => drop(lock.acquire()),
+                    _ => loop {
+                        std::thread::park();
+                    },
+                }
+                return Err(io::Error::other("no lock"));
+            }
+            Ok(lock.acquire())
+        });
+        assert_only_failure(&check_storage(Arc::new(s), None, false), "lock_excludes", reason);
+    }
+}
+
+/// A second instance that shows some other vault: the round trip must compare what the PINs open, not only that they do.
+#[test]
+fn a_second_instance_with_another_vault_fails_the_round_trip() {
+    let elsewhere = |primary: &[u8], extra: Option<&[u8]>| {
+        let st = Arc::new(MemoryStorage::new());
+        let options =
+            VaultOptions { device_secret: Some([0x5a; 32]), min_unlock_duration: Duration::ZERO, ..Default::default() };
+        let create = CreateOptions { kdf: KdfParams { m_cost_kib: 64, t_cost: 1, p_cost: 1 }, max_attempts: 0 };
+        let mut admin = Vault::new(st.clone(), options)
+            .create(create, b"conformance-primary", Profile::new(primary, vec![]))
+            .unwrap();
+        admin.add_decoy(b"conformance-decoy", Profile::new(b"decoy".to_vec(), vec![])).unwrap();
+        if let Some(pin) = extra {
+            admin.add_decoy(pin, Profile::new(b"extra".to_vec(), vec![])).unwrap();
+        }
+        st
+    };
+    for (other, reason) in [
+        (elsewhere(b"not this one", None), "a PIN opened the wrong profile"),
+        (elsewhere(b"primary", Some(b"conformance-wrong")), "a wrong PIN opened a profile"),
+    ] {
+        let checks = check_storage(Arc::new(MemoryStorage::new()), Some(other), false);
+        let c = checks.iter().find(|c| c.name == "vault_round_trip").unwrap();
+        assert_eq!((c.outcome, c.detail.as_str()), (Outcome::Failed, reason));
+    }
+}
+
+#[test]
+fn a_wrong_pin_must_be_refused_as_such_and_not_by_an_io_error() {
+    let data = Arc::new(MemoryStorage::new());
+    let mut second = Scripted::new(data.clone());
+    let loads = std::sync::atomic::AtomicUsize::new(0);
+    // One load for each unlock: the two right PINs work, the wrong one meets an error, everything later works again.
+    second.load = Box::new(move || match loads.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+        2 => Err(io::Error::other("read error")),
+        _ => Ok(()),
+    });
+    let checks = check_storage(Arc::new(Scripted::new(data)), Some(Arc::new(second)), false);
+    let c = checks.iter().find(|c| c.name == "vault_round_trip").unwrap();
+    assert_eq!(c.outcome, Outcome::Failed);
+    assert!(c.detail.starts_with("a wrong PIN failed") && c.detail.contains("read error"), "{c:?}");
+}

@@ -604,4 +604,61 @@ mod tests {
         let distinct = SlotContent::Panic { decoy_index: 1, decoy_key: key(1), wipe: vec![0, 2] };
         assert!(SlotContent::decode(&distinct.encode().unwrap()).is_ok());
     }
+
+    /// More directory entries or wipe targets than a vault has slots are refused on writing and `Corrupt` on reading.
+    #[test]
+    fn oversized_lists_are_refused() {
+        let entry = |index| DirEntry { index, kind: SlotKind::Decoy, key: key(1) };
+        let full = |n: u8| SlotContent::Primary { profile: profile(vec![], vec![]), dir: (0..n).map(entry).collect() };
+        assert!(matches!(full(SLOT_COUNT as u8).encode(), Err(Error::NoFreeSlot)));
+        let panic = |wipe| SlotContent::Panic { decoy_index: 1, decoy_key: key(1), wipe };
+        assert!(matches!(panic(vec![0; SLOT_COUNT + 1]).encode(), Err(Error::Corrupt)));
+
+        // The count byte follows storage key and two empty lengths (primary), or index and key (panic).
+        let mut pt = full(0).encode().unwrap();
+        pt[SLOT_HEADER_LEN + 32 + 4 + 4] = SLOT_COUNT as u8;
+        assert!(matches!(SlotContent::decode(&pt), Err(Error::Corrupt)));
+        let mut pt = panic(vec![]).encode().unwrap();
+        pt[SLOT_HEADER_LEN + 1 + 32] = SLOT_COUNT as u8 + 1;
+        assert!(matches!(SlotContent::decode(&pt), Err(Error::Corrupt)));
+    }
+
+    /// The debug form ends up in logs and panic messages: sizes and slot numbers only.
+    #[test]
+    fn debug_output_shows_no_secrets_or_keys() {
+        let p = || profile(b"seed words".to_vec(), b"EUR".to_vec());
+        let dir = vec![DirEntry { index: 2, kind: SlotKind::Decoy, key: key(1) }];
+        let shown = |c: SlotContent| format!("{c:?}");
+        assert_eq!(
+            shown(SlotContent::Primary { profile: p(), dir }),
+            "Primary { secret: 10B, settings: 3B, dir: [(2, Decoy)] }"
+        );
+        assert_eq!(shown(SlotContent::Decoy { profile: p() }), "Decoy { secret: 10B, settings: 3B }");
+        assert_eq!(
+            shown(SlotContent::Panic { decoy_index: 2, decoy_key: key(1), wipe: vec![0, 1] }),
+            "Panic { opens: 2, wipe: [0, 1] }"
+        );
+    }
+
+    /// Someone who knows a PIN can seal an envelope of any length under it; only a 32-byte data key is one.
+    #[test]
+    fn an_envelope_with_a_key_of_the_wrong_length_does_not_open() {
+        let inner = vec![0; INNER_LEN];
+        let mut file = VaultFile {
+            wraps: None,
+            session_rotations: 0,
+            header: Header { kdf: KdfParams::default(), max_attempts: 0, failed_attempts: 0, salt: [7; 32] },
+            slots: inner[HEADER_LEN..].chunks(SLOT_LEN).map(<[u8]>::to_vec).collect(),
+        };
+        file.init_wraps();
+        let (pin, data) = (key(1), key(2));
+        file.bind_pin(0, &pin, &data);
+        assert!(file.resolve(0, &pin).is_some_and(|k| k == data));
+        for len in [0, 31, 33] {
+            let envelope = crypto::seal(&pin, &file.wrap_aad(0), &vec![2; len]);
+            file.wraps.as_mut().unwrap()[0] = envelope;
+            assert!(file.resolve(0, &pin).is_none(), "{len} bytes");
+            assert!(!file.any_opens(&pin));
+        }
+    }
 }

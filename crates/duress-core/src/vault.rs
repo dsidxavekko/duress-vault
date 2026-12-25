@@ -1438,4 +1438,110 @@ mod tests {
         assert_eq!(vault.unlock(DECOY).unwrap().secret(), b"decoy");
         assert!(matches!(vault.unlock(PRIMARY), Err(Error::InvalidPin)));
     }
+
+    /// Storage whose bytes another program replaces between two loads of one call.
+    #[derive(Default)]
+    struct Replaced {
+        now: MemoryStorage,
+        /// Loads still to serve before `next` takes over.
+        next: Mutex<Option<(usize, Vec<u8>)>>,
+    }
+
+    impl Storage for Replaced {
+        fn load(&self) -> std::io::Result<Option<Vec<u8>>> {
+            let mut next = self.next.lock().unwrap();
+            match next.take() {
+                Some((0, bytes)) => self.now.replace(Some(bytes)),
+                Some((n, bytes)) => *next = Some((n - 1, bytes)),
+                None => {}
+            }
+            self.now.load()
+        }
+        fn store(&self, bytes: &[u8]) -> std::io::Result<()> {
+            self.now.store(bytes)
+        }
+    }
+
+    /// Argon2id for a new PIN runs without the storage lock. If the file is meanwhile replaced by its v1 copy, or by one
+    /// with other KDF parameters or another salt, the key does not fit it: nothing is written and the old PIN stays.
+    #[test]
+    fn a_file_replaced_during_a_pin_change_is_not_written() {
+        let storage = Arc::new(Replaced::default());
+        let vault = Vault::new(storage.clone(), options(Some([7; 32])));
+        let kdf = KdfParams { m_cost_kib: 8, t_cost: 1, p_cost: 1 };
+        let mut admin = vault.create(CreateOptions { kdf, max_attempts: 0 }, PRIMARY, profile(b"real")).unwrap();
+        let v1 = storage.now.snapshot().unwrap();
+        admin.session_mut().upgrade_to_v2().unwrap();
+        let v2 = storage.now.snapshot().unwrap();
+        let (own, key) = (admin.session.index as usize, admin.session.key.clone());
+        let changed = |change: fn(&mut VaultFile)| {
+            // Sealed again under the changed header, so that only the comparison of the parameters can refuse it.
+            let mut file = vault.shared.load().unwrap();
+            let content = file.read_slot(own, &key).unwrap();
+            change(&mut file);
+            file.write_slot(own, &key, &content).unwrap();
+            write(&vault, &file);
+            let bytes = storage.now.snapshot().unwrap();
+            storage.now.replace(Some(v2.clone()));
+            bytes
+        };
+        let other_kdf = changed(|f| f.header.kdf.t_cost = 2);
+        let other_salt = changed(|f| f.header.salt[0] ^= 1);
+
+        for (replacement, old_version) in [(v1, true), (other_kdf, false), (other_salt, false)] {
+            storage.now.replace(Some(v2.clone()));
+            *storage.next.lock().unwrap() = Some((1, replacement.clone()));
+            let e = admin.session_mut().change_pin(b"777777").unwrap_err();
+            assert!(
+                if old_version { matches!(e, Error::InvalidArgument(_)) } else { matches!(e, Error::Corrupt) },
+                "{e}"
+            );
+            assert_eq!(storage.now.snapshot().unwrap(), replacement, "written after the replacement");
+        }
+        storage.now.replace(Some(v2));
+        assert_eq!(vault.unlock(PRIMARY).unwrap().secret(), b"real");
+    }
+
+    /// A migration gives every slot a new key. A panic PIN that holds another key than the directory's for its decoy
+    /// could not be carried over: it would wipe and then open nothing.
+    #[test]
+    fn migration_refuses_a_panic_pin_with_a_wrong_decoy_key() {
+        let (vault, mut admin, _, panic) = populated();
+        let mut file = vault.shared.load().unwrap();
+        let key = vault.shared.slot_key(PANIC, &file).unwrap();
+        let SlotContent::Panic { decoy_index, wipe, .. } = file.read_slot(panic, &key).unwrap() else { unreachable!() };
+        let forged = SlotContent::Panic { decoy_index, decoy_key: crypto::random_key(), wipe };
+        file.write_slot(panic, &key, &forged).unwrap();
+        write(&vault, &file);
+        assert!(matches!(admin.session_mut().upgrade_to_v2(), Err(Error::Corrupt)));
+        assert!(vault.shared.load().unwrap().wraps.is_none());
+        assert_eq!(vault.unlock(PRIMARY).unwrap().secret(), b"real");
+    }
+
+    /// A slot re-sealed as another kind under the same key, on v1 and v2: open handles neither manage nor save, and the
+    /// file stays as it was.
+    #[test]
+    fn handles_refuse_a_slot_that_changed_its_kind() {
+        for v2 in [false, true] {
+            let (vault, mut admin, _, _) = populated();
+            if v2 {
+                admin.session_mut().upgrade_to_v2().unwrap();
+            }
+            let mut decoy = vault.unlock(DECOY).unwrap();
+            let mut file = vault.shared.load().unwrap();
+            let forged = SlotContent::Panic { decoy_index: 0, decoy_key: crypto::random_key(), wipe: vec![] };
+            file.write_slot(decoy.index as usize, &decoy.key, &forged).unwrap();
+            let (own, key) = (admin.session.index as usize, admin.session.key.clone());
+            let SlotContent::Primary { profile: real, .. } = file.read_slot(own, &key).unwrap() else { unreachable!() };
+            file.write_slot(own, &key, &SlotContent::Decoy { profile: real }).unwrap();
+            write(&vault, &file);
+            let slots = vault.shared.load().unwrap().slots;
+
+            assert!(matches!(decoy.save(profile(b"new")), Err(Error::Corrupt)), "v2: {v2}");
+            assert!(matches!(admin.profiles(), Err(Error::Corrupt)), "v2: {v2}");
+            assert!(matches!(admin.set_max_attempts(3), Err(Error::Corrupt)), "v2: {v2}");
+            assert!(matches!(admin.change_pin(PinTarget::Primary, b"777777"), Err(Error::Corrupt)), "v2: {v2}");
+            assert!(vault.shared.load().unwrap().slots == slots, "v2: {v2}: something was written");
+        }
+    }
 }

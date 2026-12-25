@@ -128,3 +128,19 @@ pub(crate) mod work {
         (KDF_RUNS.take(), OPENS.take())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Data too short to hold a nonce or a tag is refused like any other forgery, without a panic.
+    #[test]
+    fn truncated_data_does_not_open() {
+        let key = [3; 32];
+        let sealed = seal(&key, b"aad", b"");
+        assert!(open(&key, b"aad", &sealed).is_some());
+        for len in 0..sealed.len() {
+            assert!(open(&key, b"aad", &sealed[..len]).is_none(), "{len} bytes");
+        }
+    }
+}
