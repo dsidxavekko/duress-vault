@@ -66,6 +66,11 @@ change the format ([SPEC §10.3](docs/SPEC.md#103-format-migration)).
 - CI: line coverage of the Rust workspace must stay at 90 % or more (was 80 %).
 - CI: the iOS checks use the JDK 21 of the runner image and download one only if it is missing.
 - `duress-check` no longer takes quadratic time on a long run of escaped quotes.
+- `duress-check` has a new warning, `background-lock`, for an app in which no code reacts to the background. A hook that
+  exists is not judged. With `--strict` the new warning fails the check.
+- `duress-check` finds fields such as `isDecoy` in stored classes (Room, Hive, Drift, Isar, SwiftData and others),
+  `minUnlockMs` lowered through a `Duration` or a condition, and a device secret made of new random bytes or a device
+  identifier.
 - `duress-check` follows a file name or log message into a helper that another Dart, Kotlin, Java or Swift file declares,
   when exactly one definition fits. In Objective-C it checks `NSUserDefaults` keys and values, and `[pin length]` in a log is
   no longer reported.
