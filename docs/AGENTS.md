@@ -1,5 +1,7 @@
 # Instructions for coding agents: integrating duress-vault into a wallet
 
+[← All documentation](README.md)
+
 > **For:** AI coding agents, and the people who hand them the task. **You get:** rules, the decisions to ask the
 > human about, a plan and a definition of done.
 
@@ -7,12 +9,12 @@ For a fresh clone, start with the [first conversation](../AGENTS.md) and the
 [walkthrough](AI-INTEGRATION.md). The phases below apply when integrating a wallet.
 Editing documentation alone does not require running a wallet integration.
 
-This file is for an AI coding assistant (Claude Code, Codex, Cursor and others) that a wallet team asks to
+This file is for an AI coding assistant that a wallet team asks to
 integrate duress-vault. Keep the library checkout available so the assistant can resolve links
 and run the tools. Point it to this file by path. Preserve the target app's own instructions.
 
-For an optional Claude Code skill, copy the instructions into the wallet's
-`.claude/skills/duress-vault/SKILL.md` with front matter fields `name: duress-vault` and
+If your assistant supports skills, you can copy the instructions into a `SKILL.md` in its skills
+folder, with front matter fields `name: duress-vault` and
 `description: Integrate the duress-vault PIN vault into this wallet`. Point relative links
 back to the library checkout before using the copy.
 
@@ -27,7 +29,7 @@ those, and to prove it.
 3. [INTEGRATION.md](INTEGRATION.md) (the checklist the result is judged by).
 4. The platform guide: [ANDROID.md](ANDROID.md) for native Android; the Flutter demo (`demo/flutter`) for Flutter;
    GETTING-STARTED.md §4 for iOS.
-5. The wallet's own `CLAUDE.md`, `AGENTS.md`, `CONTRIBUTING.md` and security notes. Their rules about commits,
+5. The wallet's own `AGENTS.md` or similar agent rules, `CONTRIBUTING.md` and security notes. Their rules about commits,
    dependencies, builds and languages win over this file.
 
 ## Rules
@@ -76,6 +78,8 @@ These are product decisions. Present the options with your recommendation, then 
    which may mean that widgets, alerts and scheduled work show nothing while the app is locked. Ask **what the wallet
    holds that the seed does not restore** (Lightning channels, ecash, imported keys, multisig descriptors): a panic or
    auto-wipe destroys it for good. If there is any, it needs a separate confirmed backup, or neither feature is offered.
+   If a panic PIN or auto-wipe is offered, the app first makes the user enter some words of the recovery phrase
+   (INTEGRATION.md §6).
 4. **Biometrics:** the same switch in every profile, bound to the profile that is open (recommended), or no biometrics
    in the app at all. "Off while a decoy exists" is not an option: it shows the decoy.
 5. **How decoys get their seed:** a BIP-85 child of the real seed (one backup restores both) or an independent seed

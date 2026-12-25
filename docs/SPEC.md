@@ -1,5 +1,7 @@
 # Duress Vault — specification v0.1 (draft)
 
+[← All documentation](README.md)
+
 > [!WARNING]
 > Draft, not externally audited yet. Reference implementation: `crates/duress-core`; test vectors in
 > [`test-vectors/v1`](../test-vectors/v1).

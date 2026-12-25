@@ -73,6 +73,14 @@ class Workflows(unittest.TestCase):
                 if not use.startswith("./"):
                     self.assertRegex(use, r"@[0-9a-f]{40}$", name)
 
+    def test_downloaded_java_must_pass_the_signature_check(self):
+        """Without the input, setup-java only warns about a bad signature."""
+        found = [(name, step) for name in WORKFLOWS for job in jobs(name).values() for step in steps(job)
+                 if "actions/setup-java@" in step]
+        self.assertTrue(found)
+        for name, step in found:
+            self.assertRegex(step, r"(?m)^ +verify-signature: true\b", name)
+
     def test_documentation_filter_is_shared_with_the_gate(self):
         self.assertIn("scripts/docs-only.sh HEAD", jobs("ci.yml")["changes"])
         for name, text in WORKFLOWS.items():

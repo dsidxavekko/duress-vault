@@ -1,5 +1,7 @@
 # Integrating into a wallet — checklist (R10, R13, R14)
 
+[← All documentation](README.md)
+
 > **For:** wallet developers, before shipping. **You get:** everything *outside* the library that the app must get
 > right so it does not undo the protection.
 
@@ -414,6 +416,31 @@ sets from the same IP — which links the decoy to the real wallet. Sync only th
 - Before setting up a panic PIN — a mandatory warning: panic **destroys** the real profile on the device; recovery
   is only possible from the seed backup. Funds that the seed backup restores are safe. Anything else in the wallet is
   gone.
+- **Do not turn the panic PIN on until the user has proved that the backup exists.** A warning and an "I have a backup"
+  checkbox are not enough: a user without a backup loses the money at the first panic, or at the first panic PIN
+  typed by mistake. The library cannot check this, so `addPanic` must be unreachable in your app until the check
+  passes:
+  - after `openAdmin(realPin)`, ask for a few words of the *real* wallet's recovery phrase at random positions, for
+    example words 3, 7 and 11, and compare them with the phrase in the real profile. Do not show the phrase on this
+    screen or offer words to choose from;
+  - on a wrong word, leave the panic PIN off, ask for other positions and offer to make the backup now;
+  - repeat the check each time a panic PIN is added. The paper may have been lost since the wallet was created;
+  - if the wallet uses a BIP-39 passphrase, ask for it too: the words alone do not restore that wallet. A wallet
+    without a recovery phrase needs an equivalent test of whatever restores it;
+  - treat the typed words like the seed: no keyboard learning, screenshots, logs or clipboard (§3), and wipe them after
+    the comparison. Keep no "backup confirmed" flag outside the vault (§2).
+
+  A few correct words show that the user has the phrase at hand, not that the whole copy is right. Recommend a full
+  test restore on another device before relying on the panic PIN. Use the same check before turning on auto-wipe.
+- **Warn about the legal risk on the same screen, before the user turns the panic PIN on.** The library
+  cannot show it; your app has to. In some countries, erasing data while officials search or seize a phone may be a
+  crime. In the United States a traveller was charged with destroying property to prevent its seizure, after border
+  officers entered a code that, prosecutors allege, wiped the phone. The traveller has pleaded not guilty, and no
+  ruling was known in August 2026 ([Freedom of the Press Foundation](https://freedom.press/digisec/blog/protester-targeted-by-doj-over-phone-wiping-duress-passcode/),
+  [UNC School of Government](https://nccriminallaw.sog.unc.edu/2026/08/03/giving-police-a-duress-code-instead-of-a-passcode-to-a-phone/)).
+  Keep the panic PIN optional and off by default. A possible text: "Using this PIN erases your real wallet from this
+  phone. In some countries, erasing data during a search can be a crime. Check the law where you live and travel." This
+  is general information, not legal advice; have the wording reviewed for the countries you serve.
 - **List what the seed does not restore in your wallet:** Lightning channel state, ecash tokens, imported private
   keys, multisig descriptors, a BIP-39 passphrase, labels. Both the profile and the key of its SDK files are destroyed.
   If the wallet holds any of these with value, keep a separate backup of it that the user has confirmed, or offer
@@ -422,8 +449,8 @@ sets from the same IP — which links the decoy to the real wallet. Sync only th
   no separate backup. The price: whoever later obtains the real seed can re-derive the decoy and prove it came from
   the real wallet. Offer an independent decoy seed (with its own backup) to users for whom that matters, and say so
   when offering BIP-85.
-- Auto-wipe after N failed attempts (`max_attempts`) is disabled by default; enable it only after confirming a
-  backup exists. **It does not go well with decoys.** The library counts wrong PINs since the last unlock with the
+- Auto-wipe after N failed attempts (`max_attempts`) is disabled by default; enable it only after the
+  backup check above. **It does not go well with decoys.** The library counts wrong PINs since the last unlock with the
   *real* PIN; opening a decoy does not reset the count. This has two effects:
   - an owner who uses the decoy for weeks loses the real wallet through ordinary typing errors, even with a successful
     unlock after each one. After a panic nothing resets the count, so in the end the decoy is wiped too;
