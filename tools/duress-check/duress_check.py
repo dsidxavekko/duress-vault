@@ -180,6 +180,8 @@ RULES = {
 MIN_UNLOCK_MS = 750
 KDF_DEFAULT_M = 64 * 1024
 KDF_DEFAULT_T = 3
+# What `create` accepts (KdfParams in format.rs); outside it the vault is not made.
+KDF_MAX_M, KDF_MAX_T, KDF_MAX_P = 256 * 1024, 8, 4
 
 
 CODE_EXT = {
@@ -1165,12 +1167,44 @@ class Scanner:
         if depth >= 4 or name in seen:
             return None
         value = self._definition(src, name)
+        if self._varies(src, name):
+            return None
         if value is not None:
             return self._eval_int(src, value, depth + 1, seen | {name})
         found = self._elsewhere(src, name)
-        if found is None or found == "many":
+        if found is None or found == "many" or self._varies(found[0], name, members=True):
             return None
         return self._eval_int(found[0], found[1], depth + 1, seen | {name})
+
+    def _varies(self, src: Source, name: str, members: bool = False) -> bool:
+        """True if `name` can hold more than its first definition says: it is assigned again, defined twice in the
+        file or also the name of a number parameter. Telling the scopes apart is beyond this scan. With `members`
+        (a name used from another file) local definitions and parameters do not count."""
+        cache = src.__dict__.setdefault("_varying", {})
+        if (name, members) not in cache:
+            cache[name, members] = self._find_varies(src, name, members)
+        return cache[name, members]
+
+    def _find_varies(self, src: Source, name: str, members: bool) -> bool:
+        n = re.escape(name)
+        declared = 0
+        for m in self._around(src, name, self.VAR_DEF + n + r"\s*(?::\s*[\w?<>.]+\s*)?=(?![=>])"):
+            declared += not members or src.type_scope(m.start())
+        if declared > 1:
+            return True
+        for m in self._around(src, name, r"(?<!\w)" + n + r"\s*(?:=(?![=>])|(?:[-+*/%|&^]|<<|>>|\?\?)=|\+\+|--)|"
+                                         r"(?:\+\+|--)\s*" + n + r"\b"):
+            before = src.line_before(m.start())
+            # Not a declaration, and not a named argument (`f(ms = 3)`).
+            if src.in_block(m.start()) and not re.search(r"\b(?:val|var|let|final|const|int|long|num|late)\s+"
+                                                         r"(?:[\w<>?.]+\s+)?$", before):
+                return True
+        if members:
+            return False
+        types = r"(?:U?Int(?:8|16|32|64)?|U?Long|U?Short|int|long|num)\b\??"
+        return any(not src.in_block(m.start()) for m in self._around(
+            src, name, r"(?<![\w.])" + n + r"\s*:\s*" + types + r"\s*(?=[,)=])|\b" + types + r"\s+" + n +
+            r"\s*(?=[,)}\]=])"))
 
     def _arg_value(self, src: Source, a: int, b: int, name: str) -> str:
         """The whole expression of the named argument `name` inside the call arguments src.code[a:b]."""
@@ -1235,7 +1269,7 @@ class Scanner:
         return f"`{fn}()`, which returns `{rtype}` and is not checked for null"
 
     GUARD_FIELD = re.compile(r"(?:([\w)\]])\s*[?!]?\.\s*)?(?<!\w)`?(deviceSecret|device_secret|minUnlockMs|"
-                             r"allowWithoutDeviceSecret|mCostKib|tCost)`?\s*=(?!=)\s*")
+                             r"allowWithoutDeviceSecret|mCostKib|tCost|pCost)`?\s*=(?!=)\s*")
 
     def _scan_guard_assignments(self, src: Source) -> None:
         """`config.deviceSecret = null`, `config.apply { minUnlockMs = 0uL }` (Kotlin and Swift records are mutable;
@@ -1259,11 +1293,13 @@ class Scanner:
                 self._judge_padding(src, m.start(), self._eval_int(src, value, 0, frozenset()), "the configuration")
             else:
                 n = self._eval_int(src, value, 0, frozenset())
-                self._judge_kdf(src, m.start(), *((n, None) if name == "mCostKib" else (None, n)), "the KDF settings")
+                self._judge_kdf(src, m.start(), *(n if name == field else None for field in ("mCostKib", "tCost", "pCost")),
+                                "the KDF settings")
 
     def _judge_allow(self, src: Source, pos: int, value: str, what: str) -> None:
         if re.fullmatch(r"(?:\w+\s*\.\s*)*[A-Za-z_]\w*", value) and value not in ("true", "True"):
-            value = (self._definition(src, value.split(".")[-1].strip()) or "").strip()
+            name = value.split(".")[-1].strip()
+            value = "" if self._varies(src, name) else (self._definition(src, name) or "").strip()
         if value in ("true", "True"):
             self.add_at("device-secret", src, pos, f"{what} allows decoys and panic PINs without a device secret")
 
@@ -1273,7 +1309,7 @@ class Scanner:
                         if ms == 0 else f"{what} lowers minUnlockMs to {ms} ms (default {MIN_UNLOCK_MS})",
                         severity=None if ms == 0 else "warning")
 
-    def _judge_kdf(self, src: Source, pos: int, m: int | None, t: int | None, what: str) -> None:
+    def _judge_kdf(self, src: Source, pos: int, m: int | None, t: int | None, p: int | None, what: str) -> None:
         weak = []
         if m is not None and m < KDF_DEFAULT_M:
             weak.append(f"mCostKib {m} < {KDF_DEFAULT_M}")
@@ -1281,6 +1317,18 @@ class Scanner:
             weak.append(f"tCost {t} < {KDF_DEFAULT_T}")
         if weak:
             self.add_at("weak-kdf", src, pos, f"{what} below the defaults: {', '.join(weak)}")
+        refused = []
+        if m is not None and m > KDF_MAX_M:
+            refused.append(f"mCostKib {m} > {KDF_MAX_M}")
+        if t is not None and (t < 1 or t > KDF_MAX_T):
+            refused.append(f"tCost {t} is not 1 to {KDF_MAX_T}")
+        if p is not None and (p < 1 or p > KDF_MAX_P):
+            refused.append(f"pCost {p} is not 1 to {KDF_MAX_P}")
+        elif p is not None and m is not None and m < 8 * p:
+            refused.append(f"mCostKib {m} < 8 * pCost {p}")
+        if refused:
+            self.add_at("weak-kdf", src, pos, f"{what} outside what the library accepts, so no vault is made: "
+                        f"{', '.join(refused)}")
 
     # A whole expression that is the same bytes in every copy of the app: zeros, or a literal and its conversion.
     ZERO_SECRET = re.compile(r"(?:ByteArray|Uint8List|new\s+byte)\s*[(\[]\s*\d+\s*[)\]]|Data\s*\(\s*(?:count|repeating)\s*:"
@@ -1332,12 +1380,14 @@ class Scanner:
     def _check_kdf_config(self, src: Source, start: int, a: int, b: int, full: str) -> None:
         m = self._int_arg(src, a, b, "mCostKib", "m_cost_kib")
         t = self._int_arg(src, a, b, "tCost", "t_cost")
+        p = self._int_arg(src, a, b, "pCost", "p_cost")
         if src.lang in ("kt", "java") and full.endswith("KdfConfig"):
             order = [src.code[x:y] for x, y in self._args(src.skel, a, b)]
             if order and not re.search(r"[A-Za-z_]\w*\s*=", src.skel[a:b]):
                 m = self._eval_int(src, order[0], 0, frozenset())
                 t = self._eval_int(src, order[1], 0, frozenset()) if len(order) > 1 else None
-        self._judge_kdf(src, start, m, t, f"{full}(…)")
+                p = self._eval_int(src, order[2], 0, frozenset()) if len(order) > 2 else None
+        self._judge_kdf(src, start, m, t, p, f"{full}(…)")
 
     # ---- calls
     def _stores(self, src: Source) -> set[str]:
@@ -2032,33 +2082,71 @@ class Scanner:
             return f"profile data ('{w}')", "warning"
         return None
 
+    # A call that hands the value out: `getPin()`, `vault.readPin()`. `clearPin()` or `getPin(id)` says less.
+    FLOW_GETTER = re.compile(r"(?:get|read|load|fetch|current)(?:_|(?=[A-Z]))")
+    FLOW_NO_ARGS = re.compile(r"\s*\(\s*\)")
+    FLOW_COMPARE = re.compile(r"[=!]==?|<=|>=")
+
+    def _sink_sees(self, name: str, text: str, end: int) -> bool:
+        """Whether a sink gets the value of `name`, which ends at `end` in text: not its length, and a call only when
+        the name says that it returns the value."""
+        rest = text[end:end + 40]
+        if rest.lstrip().startswith("("):
+            call = self.FLOW_NO_ARGS.match(rest)
+            if not call or not self.FLOW_GETTER.match(name):
+                return False
+            rest = rest[call.end():]
+        return not self.FLOW_PROPERTY.match(rest)
+
     FLOW_PROPERTY = re.compile(r"\s*[?!]?\s*\.\s*(?:length|size|count|isEmpty|isNotEmpty|isBlank|hashCode)\b")
 
     def _flow_idents(self, src: Source, a: int, b: int, passing: bool, sink: bool = False) -> list[str]:
         """Names used in src[a:b], with those in string interpolations. `passing`: only names whose value can still
         be the secret, that is outside calls except the conversions in FLOW_PASS."""
         out: list[str] = []
-        stack: list[bool] = []
-        prev = ""
-        for m in re.finditer(r"[A-Za-z_]\w*|[(\[{)\]}]", src.skel[a:b]):
-            t = m.group(0)
-            if t in "([{":
-                stack.append(t == "(" and prev in self.FLOW_PASS)
-            elif t in ")]}":
-                if stack:
-                    stack.pop()
-            elif not passing or all(stack):
-                # A sink sees the value itself: not its length, not a call to a function named after it.
-                rest = src.skel[a + m.end():a + m.end() + 40]
-                if not (sink and (self.FLOW_PROPERTY.match(rest) or rest.lstrip().startswith("("))):
+        if sink:
+            # A comparison is a boolean, so the names in it are not what the sink gets. It covers its own operand
+            # (up to a comma, a `? :` or `&&`) with everything inside that operand's brackets, and nothing else.
+            parent, compared, current, open_at = [-1], [False], 0, []
+            seen: list[tuple[str, int]] = []
+            for m in re.finditer(r"[A-Za-z_]\w*|=>|[=!]==?|<=|>=|\?\?|\?\.|\?:|&&|\|\||[(\[{)\]},;?:]", src.skel[a:b]):
+                t = m.group(0)
+                if t[0].isalpha() or t[0] == "_":
+                    if self._sink_sees(t, src.skel, a + m.end()):
+                        seen.append((t, current))
+                elif self.FLOW_COMPARE.fullmatch(t):
+                    compared[current] = True
+                elif t in ")]}":
+                    if open_at:
+                        current = open_at.pop()
+                elif t in "([{" or t in (",", ";", "?", ":", "&&", "||", "=>"):
+                    if t in "([{":
+                        open_at.append(current)
+                    parent.append(current if t in "([{" else parent[current])
+                    compared.append(False)
+                    current = len(parent) - 1
+            for i, up in enumerate(parent):  # a parent always comes before its children
+                compared[i] = compared[i] or (up >= 0 and compared[up])
+            out = [name for name, at in seen if not compared[at]]
+        else:
+            stack: list[bool] = []
+            prev = ""
+            for m in re.finditer(r"[A-Za-z_]\w*|[(\[{)\]}]", src.skel[a:b]):
+                t = m.group(0)
+                if t in "([{":
+                    stack.append(t == "(" and prev in self.FLOW_PASS)
+                elif t in ")]}":
+                    if stack:
+                        stack.pop()
+                elif not passing or all(stack):
                     out.append(t)
-            prev = t
-        if sink and re.search(r"==|!=|<=|>=", src.skel[a:b]):
-            return []  # a comparison is a boolean
+                prev = t
         for m in self.FLOW_INTERP.finditer(src.code[a:b]):
             inner = " ".join(g or "" for g in m.groups())
+            if sink and (test := self.FLOW_COMPARE.search(inner)):
+                inner = inner[test.end():].partition(" ? ")[2]  # `${a == b ? pin : ''}` still gives the PIN
             out += [n.group(0) for n in re.finditer(r"[A-Za-z_]\w*", inner)
-                    if not (sink and self.FLOW_PROPERTY.match(inner[n.end():]))]
+                    if not sink or self._sink_sees(n.group(0), inner, n.end())]
         return out
 
     def _flow(self, src: Source) -> dict[str, list[list]]:

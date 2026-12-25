@@ -36,6 +36,9 @@ PIN is used ([SPEC §10.3](docs/SPEC.md#103-format-migration-full-only-in-a-mana
 
 - CI: line coverage of the Rust workspace must stay at 90 % or more (was 80 %).
 - `duress-check` no longer takes quadratic time on a long run of escaped quotes.
+- `duress-check` reports a secret that a getter returns (`print(getPin())`), and a comparison in one argument no longer
+  hides a secret in another. It does not guess the value of a constant that is assigned again, defined twice or
+  shadowed by a parameter, and it reports KDF values the library refuses, `pCost` included.
 - `scripts/demo-test.sh` takes a kernel lock, so two runs can no longer take over the same stale lock.
   `check_yanked.py` limits the size of an index answer, and `package-release.sh` refuses a malformed version.
 - `MemoryStorage` keeps working after a thread panicked while it held the bytes.
