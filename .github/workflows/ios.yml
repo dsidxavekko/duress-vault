@@ -47,7 +47,18 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.x"
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+      # setup-java asks the Adoptium API even though the macOS images carry JDK 21, and an outage there failed the job.
+      - name: Use the JDK 21 of the runner image
+        id: jdk
+        run: |
+          home="${JAVA_HOME_21_arm64:-${JAVA_HOME_21_X64:-}}"
+          if [[ -n $home ]] && "$home/bin/java" -version 2>&1 | grep 'version "21\.' >/dev/null; then
+            echo "JAVA_HOME=$home" >> "$GITHUB_ENV"
+            echo "$home/bin" >> "$GITHUB_PATH"
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.jdk.outputs.found != 'true'
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: "21"
