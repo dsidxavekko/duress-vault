@@ -10,7 +10,6 @@
 [![CI](https://github.com/dsidxavekko/duress-vault/actions/workflows/ci.yml/badge.svg)](https://github.com/dsidxavekko/duress-vault/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/dsidxavekko/duress-vault?include_prereleases&label=release)](https://github.com/dsidxavekko/duress-vault/releases)
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/17664/badge)](https://www.bestpractices.dev/projects/17664)
-[![OpenSSF Baseline](https://www.bestpractices.dev/projects/17664/baseline)](https://www.bestpractices.dev/projects/17664/baseline-1)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/dsidxavekko/duress-vault/badge)](https://scorecard.dev/viewer/?uri=github.com/dsidxavekko/duress-vault)
 [![Rust coverage: at least 95 %](https://img.shields.io/badge/Rust%20coverage-%E2%89%A5%2095%25-brightgreen)](docs/DEVELOPMENT.md#tests)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](#license)
@@ -277,7 +276,7 @@ and review the [decisions for the wallet team](docs/AGENTS.md#stop-and-ask-the-h
 | **Testing** | Unit, model-based and property tests · continuous fuzzing · statistical timing tests · [v1 compatibility checks](docs/VALIDATION.md#compare-readers-and-writers) |
 | **Devices** | Pixel 10 Pro, Redmi Note 11, Redmi Note 12, Nothing Phone 2a Plus; iOS on the simulator (no physical iPhone yet) |
 | **Audits** | Several AI audits, confirmed findings fixed or documented · no independent professional audit yet; one is planned, subject to funding |
-| **Project health** | OpenSSF Best Practices silver · OpenSSF Baseline level 1 · every change to `main` through a pull request |
+| **Project health** | OpenSSF Best Practices silver · OpenSSF Baseline level 2 · every change to `main` through a pull request |
 | **In wallets** | First integration into a native Android wallet; wallet partners wanted |
 | **Next** | Wallet feedback, a Flutter plugin, the external audit ([roadmap](docs/ROADMAP.md)) |
 
