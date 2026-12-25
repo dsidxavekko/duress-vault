@@ -18,6 +18,8 @@ PIN is used ([SPEC §10.3](docs/SPEC.md#103-format-migration-full-only-in-a-mana
 
 ### Documentation
 
+- SPEC §3.1 says that a writer must name the real profile's slot in the `wipe` list of every panic PIN. The library always
+  did, but the text did not require it, so another implementation could write a panic PIN that wipes nothing.
 - README, SECURITY.md and SPEC §9 say that an older copy of the vault file, put back on the same phone, undoes a panic or
   an auto-wipe, and not only the failed-attempt count. The limit is not new; a test records it now.
 - API.md no longer tells apps to read the first byte of the file after `Corrupt`: files of a newer
@@ -34,6 +36,7 @@ PIN is used ([SPEC §10.3](docs/SPEC.md#103-format-migration-full-only-in-a-mana
 
 ### Project
 
+- `reference/python/write_v1.py` writes vault files from the specification alone, and the Rust tests unlock and manage them.
 - CI: line coverage of the Rust workspace must stay at 90 % or more (was 80 %).
 - CI: the iOS checks use the JDK 21 of the runner image and download one only if it is missing.
 - `duress-check` no longer takes quadratic time on a long run of escaped quotes.

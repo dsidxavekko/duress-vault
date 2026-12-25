@@ -209,6 +209,7 @@ jobs:
         with:
           python-version: "3.x"
       - run: python3 -I reference/python/check_vectors.py
+      - run: python3 -I reference/python/write_v1.py --check
 
   checker:
     name: Integration checker (Python ${{ matrix.python }})

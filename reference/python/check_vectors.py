@@ -1,4 +1,4 @@
-"""Runs test-vectors/v1 through the independent Python reference.
+"""Runs test-vectors/v1 and test-vectors/v1-python through the independent Python reference.
 
     python3 -I reference/python/check_vectors.py
 """
@@ -18,8 +18,11 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
 
 def main():
     primitives.self_test()
-    paths = sorted(glob.glob(os.path.join(ROOT, "test-vectors", "v1", "*.json")))
-    assert paths, "no test vectors found"
+    paths = []
+    for folder in ("v1", "v1-python"):
+        found = sorted(glob.glob(os.path.join(ROOT, "test-vectors", folder, "*.json")))
+        assert found, f"no {folder} test vectors found"
+        paths += found
     failures = 0
     for path in paths:
         v = json.load(open(path))
@@ -35,6 +38,7 @@ def main():
                 got = {"pin": pin, "result": "invalid_pin"}
             except Corrupt:
                 got = {"pin": pin, "result": "corrupt"}
+            exp = {k: value for k, value in exp.items() if k != "blob_name_db"}  # the Rust tests check it
             if got != exp:
                 failures += 1
                 print(f"FAIL {v['name']} pin {pin}: expected {exp}, got {got}")
