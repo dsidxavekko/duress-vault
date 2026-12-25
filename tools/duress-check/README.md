@@ -183,15 +183,15 @@ identifiers (`package:duress`, `…DuressException`, the `duress/v1/device-secre
 
 | Rule | Severity | What it finds |
 | --- | --- | --- |
-| `storage-key` | error | SharedPreferences / UserDefaults / DataStore / secure storage / Hive / AsyncStorage keys or values that name a profile; the PIN, the device secret or a seed, by its own name or in a neutrally named variable, that goes to preferences, UserDefaults or a plain file (`writeAsString`, `writeBytes`, `write(to:)`); secure storage is where a device secret belongs and is not reported |
+| `storage-key` | error | SharedPreferences / UserDefaults / DataStore / secure storage / Hive / AsyncStorage keys or values that name a profile; the PIN, the device secret or a seed, by its own name or in a neutrally named variable, that goes to preferences, UserDefaults or a plain file (`writeAsString`, `writeBytes`, `write(to:)`); a key or value naming a duress, decoy or panic feature that a hand-written `toJson`, `toMap` or `toDictionary` writes (warning); such a field in a zustand store with `persist`, in state that redux-persist writes, or in a WatermelonDB column. A warning for a PIN or a seed written as a value to secure storage (`FlutterSecureStorage.write`, `EncryptedSharedPreferences`, Keychain `kSecValueData`, react-native-keychain, expo-secure-store, react-native-encrypted-storage): it is a copy outside the vault, though a migrating wallet may still read it. The device secret belongs there and is not reported, nor are reads and deletes. Names such as `stealthMode` and `emergencyPin` are a warning |
 | `file-name` | error | File, directory or database names that name a profile (`File(…)`, `getDatabasePath(…)`, `appendingPathComponent(…)`, `"decoy.db"`, …), also when a helper returns the name, a parameter carries it or a field holds it |
 | `per-profile-name` | error | File names, settings keys or Keystore/Keychain names built from a profile id (reveals how many profiles exist); use `session.blobName(…)` |
 | `keystore-alias` | error | Android Keystore aliases or Keychain service/account/label/tag that name a profile (Swift and Objective-C dictionary literals, `CFDictionarySetValue`, `setObject:forKey:`) |
 | `not-scanned` | warning | Something that should have been checked was not: a source file over 2 MiB, broken layout or backup-rule XML, a dangling symlink, an unreadable, non-regular or non-text file, an unreadable directory, or a symlinked directory that leads outside the scanned root. Also a comment or string that never closes, a call or file too large to follow to the end, and app code without its platform project. Reported once per path, so `--strict` fails |
 | `ignore-comment` | warning | A `duress-check: ignore` comment that is not written as [below](#false-positives), or that names an unknown rule. It hides nothing |
 | `log-leak` | error | Logs, crash reports and analytics (`print`, `debugPrint`, `debugPrintSynchronously`, `Log.d`, `Timber` (also `Timber.tag(…)`), `NSLog`, `logger.*`, `log?.call`, `logEvent`, Crashlytics, Sentry, …) that name a profile, or that take the PIN, the device secret or a seed by its own name (`Log.d("t", pin)`, `"pin=$pin"`; `getPin()`; not `pin.length`, a comparison or a plain string) or a neutrally named variable holding the PIN, the device secret, a seed or a profile word (`val x = pin; Log.d("t", x)`); also when a helper returns the message, a parameter carries it or a field holds it |
-| `clipboard-seed` | error | A seed phrase, mnemonic or private key copied to the clipboard: by name (`mnemonic`, `secret`, `words`, `keyBytes`, …, also inside string interpolation) or through a local variable assigned from one, or from the PIN or the device secret; values named as public (`address`, `xpub`, …) pass |
-| `device-secret` | error | `VaultConfig` without a device secret, or with `null`/`nil`; a secret cleared after construction (`copyWith(deviceSecret: null)`, `copy(deviceSecret = null)`, `config.deviceSecret = null`); a constant, new random bytes on every start, or a device identifier (`identifierForVendor`, `ANDROID_ID`) in its place. A warning when the secret comes from a helper declared in the same file that returns a nullable type, or from `?.`, `as?`, `try?` or a platform-channel `invokeMethod<T>`, with no null check |
+| `clipboard-seed` | error | A seed phrase, mnemonic or private key copied to the clipboard: by name (`mnemonic`, `secret`, `words`, `keyBytes`, …, also inside string interpolation) or through a local variable assigned from one, or from the PIN or the device secret; values named as public (`address`, `xpub`, …) pass. A warning for a seed, mnemonic or recovery phrase shown as selectable text (`SelectableText`, `SelectionContainer`, `textIsSelectable`, `.textSelection(.enabled)`, `<Text selectable>`) |
+| `device-secret` | error | `VaultConfig` without a device secret, or with `null`/`nil`; a secret cleared after construction (`copyWith(deviceSecret: null)`, `copy(deviceSecret = null)`, `config.deviceSecret = null`); a constant, new random bytes on every start, or a device identifier (`identifierForVendor`, `ANDROID_ID`) in its place, also when a variable of the same function or file holds it before the call (Kotlin, Java, Dart, Swift). Random bytes that are stored, returned, passed elsewhere or possibly loaded first are not reported. A warning when the secret comes from a helper declared in the same file that returns a nullable type, or from `?.`, `as?`, `try?` or a platform-channel `invokeMethod<T>`, with no null check |
 | `unlock-padding` | error | `VaultConfig(minUnlockMs: 0)` (the padding that hides which PIN was entered is off); a value below the default 750 ms is a warning; the value may be a literal, an expression such as `64 * 1024` or `1 << 16`, a cast (`UInt64(750)`, `750.toULong()`) or a named constant defined in the file or once in another file of the same language, a `Duration` in milliseconds, or a condition (its lower branch; with a condition about a debug build the higher one) |
 | `weak-kdf` | warning | `KdfConfig` with an `mCostKib` (resolved like `minUnlockMs`) below 65536 (64 MiB) or `tCost` below 3: every PIN becomes cheaper to guess; also values outside what the library accepts (`mCostKib` above 262144 or below 8 × `pCost`, `tCost` not 1 to 8, `pCost` not 1 to 4), with which no vault is made |
 | `app-storage` | warning | `Vault.withStorage(…)` or `Vault.withStorageAndLockFile(…)`: the app's storage must replace bytes atomically and never go back to an older copy; with `withStorage` it must also be opened from one process only; `Vault.withFile` does all of this |
@@ -246,15 +246,18 @@ A pass means that none of the patterns the tool knows was found. It does not mea
   ([INTEGRATION §3](../../docs/INTEGRATION.md#3-ui-behaviour-r14)), so a pass does not mean that the app locks. Test this
   by hand.
 - **Models and serialization.** Fields are checked in classes marked for Room, Hive, Drift, Isar, ObjectBox, Realm,
-  SwiftData and Core Data, and with a warning in `@Serializable`, `@JsonClass`, `@JsonSerializable` and `Codable` ones. Not
-  found: a hand-written `toJson`, Redux, zustand, WatermelonDB and other JS stores, and flags or lists that show how many
-  profiles exist (`isReal`, `primaryWallet`, `List<Profile>`).
+  SwiftData and Core Data, with a warning in `@Serializable`, `@JsonClass`, `@JsonSerializable` and `Codable` ones, in
+  hand-written `toJson`, `toMap` and `toDictionary` methods (warning), and in zustand `persist`, redux-persist and
+  WatermelonDB. Not found: Swift `encode(to:)`, serializers with other names, keys held in constants, a zustand creator
+  or options passed by name, redux state reached through a package alias or `configureStore`, MobX, Jotai, Pinia and
+  other stores, and flags or lists that show how many profiles exist (`isReal`, `primaryWallet`, `List<Profile>`).
 - **Values the scan cannot work out:** `BuildConfig` fields, `String.fromEnvironment`, a vault path that comes from
-  dependency injection or a constructor parameter, and a device secret made from random bytes or a device identifier
-  outside the `VaultConfig` call.
-- **Secrets in secure storage or a database.** A PIN or seed written to the Keychain, `FlutterSecureStorage` or a Room
-  table is not reported, and neither is a seed shown as selectable text.
-- **Other words:** `stealthMode`, `emergencyPin` and similar names for a duress feature.
+  dependency injection or a constructor parameter, and a device secret that a helper function makes from random bytes or
+  a device identifier.
+- **Secrets in a database or behind a wrapper.** A PIN or seed written to a Room table or through another secure storage
+  wrapper is not reported. `EncryptedSharedPreferences` is recognised only when the same file creates it.
+- **Selectable text** is judged by the name of what it shows. A seed in a neutrally named variable, Flutter
+  `SelectionArea` and UIKit text views are not found.
 - **Neutral names.** A PIN or seed field named `code`, `words` or `input` with no telling label, a `UITextField` set up
   through a lazy property or an outlet, a settings object whose type and name say nothing, and a secret whose name the
   scan does not know.
@@ -286,10 +289,12 @@ More limits, by area:
 - Data flow for file names and log messages: a helper that returns the name or message, a parameter up to two call
   steps away (call sites in other files count) and a field of the same class are followed. In Dart, Kotlin, Java and
   Swift a helper may be declared in another file of the same language if exactly one definition fits: a top-level one
-  for a bare name (`message()`), a member for `Names.file()` or for a variable that the file declares with that type.
-  Not followed: an inherited or extension member, a member of a variable whose type the file does not show, a name
-  defined in two places, a third parameter step, a closure or function reference, and a helper in another JS/TS or
-  Objective-C file.
+  for a bare name (`message()`), a member for `Names.file()` or for a variable that the file declares with that type,
+  including a member that the type inherits or gets from an extension. In JS/TS a bare name is followed through a
+  relative named import to the one exported top-level definition. Not followed: an overridden or overloaded inherited
+  member, `super.name()`, a member of a variable whose type the file does not show, a name defined in two places, a
+  third parameter step, a closure or function reference, default and namespace imports, `require`, path aliases,
+  re-exports, and a helper in another Objective-C file.
 - Objective-C messages: only `NSUserDefaults` keys and values, the clipboard, Keychain attributes and logs. A
   store of your own is judged by the code inside it.
 - Data flow beyond one step inside a file for anything else: a device secret from a helper declared in another file or

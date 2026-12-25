@@ -1945,6 +1945,183 @@ struct S: Codable {
         self.assertLess(time.process_time() - start, 20)
 
 
+class SerializersAndStores(unittest.TestCase):
+    """Hand-written serializers and persisted JavaScript stores."""
+
+    @staticmethod
+    def found(files):
+        app = good_app()
+        app.update(files)
+        names = {os.path.basename(rel) for rel in files}
+        return sorted((os.path.basename(f.path), f.line, f.severity) for f in scan(app)
+                      if f.rule == "storage-key" and os.path.basename(f.path) in names)
+
+    def lines(self, rel, text):
+        return [(line, severity) for _, line, severity in self.found({rel: text})]
+
+    def test_dart(self):
+        self.assertEqual(self.lines("lib/w.dart", """\
+class W {
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'isDecoy': flag,
+        'mode': wallet.isDuress,
+      };
+  Map<String, Object?> toMap() {
+    final map = <String, Object?>{'id': id, if (x) 'panic_on': true};
+    map['kind'] = 'decoy';
+    return map;
+  }
+}
+"""), [(4, "warning"), (5, "warning"), (8, "warning"), (9, "warning")])
+
+    def test_kotlin_java_swift(self):
+        self.assertEqual(self.lines("android/app/src/main/kotlin/w/W.kt", """\
+class W {
+  fun toJson(): JSONObject = JSONObject()
+      .put("id", id)
+      .put("isDecoy", flag)
+  fun toMap() = mapOf(
+      "id" to id,
+      "duress" to on,
+  )
+  fun W.toJSONObject(): JSONObject {
+      return JSONObject().apply { put("mode", isPanic) }
+  }
+}
+"""), [(4, "warning"), (7, "warning"), (10, "warning")])
+        self.assertEqual(self.lines("android/app/src/main/java/w/W.java", """\
+class W {
+  public JSONObject toJson() throws JSONException {
+    JSONObject o = new JSONObject();
+    o.put("isDecoy", decoy);
+    return o;
+  }
+}
+"""), [(4, "warning")])
+        self.assertEqual(self.lines("ios/Runner/W.swift", """\
+struct W {
+  func toDictionary() -> [String: Any] {
+    return ["id": id, "isDecoy": flag]
+  }
+  var dictionaryRepresentation: [String: Any] {
+    ["duressOn": on]
+  }
+}
+"""), [(3, "warning"), (6, "warning")])
+
+    def test_what_is_not_serialized_is_not_reported(self):
+        for rel, text in (
+                ("lib/w.dart", "class W {\n  Map<String, dynamic> toJson() => {'isReal': r, 'profiles': list,\n"
+                               "      'primaryWallet': p, 'hint': 'Panic button help'};\n}\n"),
+                ("lib/w.dart", "void f() {\n  show({'isDecoy': x});\n  w.toJson();\n  if (w.toMap() != null) {\n"
+                               "    g({'duress': 1});\n  }\n}\n"),
+                ("lib/w.dart", "class W {\n  String toJson() {\n    log('isDecoy');\n    return t == 'decoy' ? a : b;\n"
+                               "  }\n}\n"),
+                ("lib/w.dart", "class W {\n  String toJson() => x ? 'decoy' : other;\n}\n"),
+                ("android/app/src/main/kotlin/w/W.kt", "fun f() = JSONObject().put(\"isDecoy\", 1)\n"),
+                ("ios/Runner/W.swift", "func f() {\n  let a = [\"isDecoy\": true]\n}\n")):
+            self.assertEqual(self.lines(rel, text), [], text)
+
+    def test_zustand(self):
+        head = "import { create } from 'zustand';\nimport { persist } from 'zustand/middleware';\n"
+        self.assertEqual(self.lines("src/store.ts", head + """\
+export const useStore = create<S>()(
+  persist(
+    (set, get) => ({
+      id: '',
+      isDecoy: false,
+      panicCount: 0,
+      enterDuress: () => set({ on: true }),
+      wipeDecoy(x: string) { return x; },
+      isReal: true,
+      profiles: [] as Profile[],
+    }),
+    { name: 'app', storage: createJSONStorage(() => AsyncStorage) },
+  ),
+);
+"""), [(7, "error"), (8, "error")])
+        self.assertEqual(self.lines("src/store.ts", head + "const s = create(persist((set) => {\n  const a = 1;\n"
+                                    "  return { duressPin: a };\n}, { name: 'a' }));\n"), [(5, "error")])
+        self.assertEqual(self.lines("src/store.ts", head + "create(persist((set) => ({ isDecoy: false, n: 1 }),\n"
+                                    "  { name: 'a', partialize: (s) => ({ n: s.n,\n  m: s.isDuress }) }));\n"),
+                         [(5, "error")])
+
+    def test_zustand_not_persisted(self):
+        head = "import { create } from 'zustand';\nimport { persist, devtools } from 'zustand/middleware';\n"
+        for text in (
+                "create(devtools((set) => ({ isDecoy: false })));\ncreate(persist((set) => ({ n: 1 }), {name: 'a'}));\n",
+                "create(persist((set) => ({ isDecoy: false }), { name: 'a', storage: j(() => sessionStorage) }));\n",
+                "create(persist((set) => ({ isDecoy: false }), options));\n",
+                "create(persist((set) => ({ isDecoy: false }), { ...base, name: 'a' }));\n",
+                "create(persist((set) => ({ isDecoy: false }), { name: 'a', partialize: ({ isDecoy, ...r }) => r }));\n",
+                "create(persist((set) => ({ n: 1, f: async (v: string) => set({ isDecoy: v }) }), { name: 'a' }));\n"):
+            self.assertEqual(self.lines("src/store.ts", head + text), [], text)
+        self.assertEqual(self.lines("src/store.ts", "import { create } from 'zustand';\n"
+                                    "create((set) => ({ isDecoy: false }));\n"), [])
+
+    def test_redux_persist(self):
+        slice_ = """\
+const initialState: S = {
+  isDecoy: false,
+  theme: 'a',
+};
+const walletSlice = createSlice({ name: 'wallet', initialState, reducers: {} });
+export default walletSlice.reducer;
+"""
+        root = ("import { persistReducer } from 'redux-persist';\nimport wallet from './walletSlice';\n"
+                "const root = combineReducers({ wallet, decoyUi: ui });\n")
+        for config, expected in (
+                ("{ key: 'root', storage }", [("root.ts", 3, "error"), ("walletSlice.ts", 2, "error")]),
+                ("{ key: 'root', storage, whitelist: ['wallet'] }", [("walletSlice.ts", 2, "error")]),
+                ("{ key: 'root', storage, blacklist: ['wallet', 'decoyUi'] }", []),
+                ("{ key: 'root', storage, whitelist: keys }", []),
+                ("{ ...base, key: 'root' }", [])):
+            files = {"src/walletSlice.ts": slice_,
+                     "src/root.ts": root + f"export default persistReducer({config}, root);\n"}
+            self.assertEqual(self.found(files), expected, config)
+        self.assertEqual(self.found({"src/walletSlice.ts": slice_}), [])
+
+    def test_redux_persist_one_reducer(self):
+        head = "import { persistReducer } from 'redux-persist';\n"
+        self.assertEqual(self.lines("src/r.js", head + "function r(state = { duressOn: false, n: 1 }, action) {\n"
+                                    "  return state;\n}\nexport default persistReducer({ key: 'r', storage }, r);\n"),
+                         [(2, "error")])
+        text = (head + "const config = { key: 'r', storage, blacklist: ['isDecoy'] };\n"
+                "const slice = createSlice({ name: 's', initialState: {\n  isDecoy: 1,\n"
+                "  panicOn: 0 } });\n"
+                "export default persistReducer(config, slice.reducer);\n")
+        self.assertEqual(self.lines("src/r.js", text), [(5, "error")])
+
+    def test_watermelon(self):
+        self.assertEqual(self.lines("src/model.ts", """\
+import { Model, tableSchema } from '@nozbe/watermelondb';
+import { field } from '@nozbe/watermelondb/decorators';
+export class Wallet extends Model {
+  @field('is_decoy') flag;
+  @field('name') name;
+}
+export const t = tableSchema({ name: 'wallets', columns: [
+  { name: 'duress_on', type: 'boolean' },
+  { name: 'is_real', type: 'boolean' },
+] });
+"""), [(4, "error"), (8, "error")])
+        self.assertEqual(self.lines("src/model.ts", "const t = tableSchema({ name: 'duress' });\n"), [])
+
+    def test_hostile_text_scans_fast(self):
+        app = good_app()
+        app["lib/a.dart"] = "toJson() {" * 5000 + "\n" + "toJson()" + " " * 30000 + "\n" + "{'a': " * 5000
+        app["android/app/src/main/kotlin/w/A.kt"] = "fun a." * 20000 + "\nfun toMap() = " + "x(" * 5000
+        app["lib/b.dart"] = "toJson() {" + "(a) 'k': " * 20000 + "x['k'] = " * 20000 + "}\n"
+        app["src/a.ts"] = ("import 'zustand/middleware';\nimport 'redux-persist';\nimport" + " " * 30000 + "\n"
+                           + "persist(" * 3000 + "\n" + "persist((s) => { " * 2000)
+        app["src/b.ts"] = ("import 'redux-persist';\nconst r = combineReducers({ " + "a: r, " * 5000 + "});\n"
+                           + "persistReducer({ key: 'k' }, r);\n" * 3000 + "const" + " " * 30000 + "\n")
+        start = time.process_time()
+        scan(app)
+        self.assertLess(time.process_time() - start, 30)
+
+
 class GuardrailValues(unittest.TestCase):
     """minUnlockMs written as a Duration or a condition, and device secrets that are none."""
 
@@ -2108,6 +2285,162 @@ void a(Names names, Other other) {
             files[f"lib/n{i}.dart"] = "".join(f"String h{i}_{j}() => h{(i + 1) % 150}_{j}();\n" for j in range(20)) + \
                 "void a() {\n" + "".join(f"  print(h{(i + 7) % 150}_{j}());\n" for j in range(20)) + "}\n"
         files["lib/chain.dart"] = "void c() { print('${" + "a." * 20000 + "'); print('${a" + "(" * 20000 + "'); }\n"
+        start = time.process_time()
+        scan(files)
+        self.assertLess(time.process_time() - start, 20)
+
+
+class FollowedValues(unittest.TestCase):
+    """A device secret made before the VaultConfig call, and helpers that are inherited, extensions or imported."""
+
+    KT = "android/app/src/main/kotlin/w/"
+
+    def secret(self, rel, text, extra=None):
+        app = good_app()
+        app[rel] = text
+        app.update(extra or {})
+        return [(f.rule, f.line) for f in scan(app) if f.path.endswith(os.path.basename(rel))]
+
+    def kotlin(self, body, extra=None):
+        return self.secret(self.KT + "V.kt", f"fun c() {{\n{body}\n  VaultConfig(deviceSecret = secret)\n}}\n", extra)
+
+    def test_random_bytes_made_before_the_call(self):
+        for body in ("val secret = Random.nextBytes(32)", "val secret = SecureRandom().generateSeed(32)",
+                     "val secret = ByteArray(32).also { SecureRandom().nextBytes(it) }",
+                     "val secret = ByteArray(32)\n  SecureRandom().nextBytes(secret)",
+                     "val secret: ByteArray = Random.nextBytes(32)\n  check(secret.size == 32)"):
+            self.assertEqual([r for r, _ in self.kotlin("  " + body)], ["device-secret"], body)
+        java = ("class V {\n void a() {\n  byte[] secret = new byte[32];\n  new SecureRandom().nextBytes(secret);\n"
+                "  new VaultConfig(secret, 750);\n }\n}\n")
+        self.assertEqual(self.secret("android/app/src/main/java/w/V.java", java), [("device-secret", 5)])
+        dart = ("void a() {\n  final secret = List<int>.generate(32, (_) => Random.secure().nextInt(256));\n"
+                "  VaultConfig(deviceSecret: Uint8List.fromList(secret));\n}\n")
+        self.assertEqual(self.secret("lib/v.dart", dart), [("device-secret", 3)])
+        swift = ("func a() {\n  var bytes = [UInt8](repeating: 0, count: 32)\n"
+                 "  _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)\n"
+                 "  let c = VaultConfig(deviceSecret: Data(bytes))\n}\n")
+        self.assertEqual(self.secret("ios/Runner/V.swift", swift), [("device-secret", 4)])
+        key = ("func a() {\n  let key = SymmetricKey(size: .bits256)\n"
+               "  let c = VaultConfig(deviceSecret: key.withUnsafeBytes { Data($0) })\n}\n")
+        self.assertEqual(self.secret("ios/Runner/V.swift", key), [("device-secret", 3)])
+
+    def test_random_bytes_that_may_be_stored_are_the_recipe(self):
+        make = "  val secret = Random.nextBytes(32)\n  "
+        for body in (make + "store.save(secret)", make + "prefs.put(\"s\", Base64.encode(secret))",
+                     make + "val wrapped = cipher.doFinal(secret)", make + "Log.d(\"t\", \"n ${secret.toList()}\")",
+                     "  val secret = load() ?: Random.nextBytes(32)",
+                     "  var secret = Random.nextBytes(32)\n  secret = load()",
+                     "  val secret = Random.nextBytes(32).also { save(it) }",
+                     "  val secret = loadOrCreate()", "  val secret = ByteArray(32)\n  storage.read(secret)",
+                     "  val secret = ByteArray(32)"):
+            self.assertEqual(self.kotlin(body), [], body)
+        returned = ("fun c(): ByteArray {\n  val secret = Random.nextBytes(32)\n"
+                    "  VaultConfig(deviceSecret = secret)\n  return secret\n}\n")
+        self.assertEqual(self.secret(self.KT + "V.kt", returned), [])
+        saved = {self.KT + "S.kt": "fun s(c: VaultConfig) = keystore.save(c.deviceSecret)\n"}
+        self.assertEqual(self.kotlin(make, saved), [])
+        parameter = "fun c(secret: ByteArray) {\n  VaultConfig(deviceSecret = secret)\n}\nval secret = Random.nextBytes(1)\n"
+        self.assertEqual(self.secret(self.KT + "V.kt", parameter), [])
+
+    def test_a_field_of_random_bytes(self):
+        text = "class V {\n  %sval secret = Random.nextBytes(32)\n  fun c() = VaultConfig(deviceSecret = secret)\n}\n"
+        other = {self.KT + "S.kt": "fun s(v: V) = save(v.secret)\n"}
+        self.assertEqual(self.secret(self.KT + "V.kt", text % "private "), [("device-secret", 3)])
+        self.assertEqual(self.secret(self.KT + "V.kt", text % "private ", other), [("device-secret", 3)])
+        self.assertEqual(self.secret(self.KT + "V.kt", text % "", other), [])
+        self.assertEqual(self.secret(self.KT + "V.kt", text % ""), [("device-secret", 3)])
+
+    def test_device_identifier_made_before_the_call(self):
+        self.assertEqual(self.kotlin("  val id = Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID)\n"
+                                     "  val secret = id.toByteArray()"), [("device-secret", 4)])
+        swift = ("func a() {\n  let id = UIDevice.current.identifierForVendor!.uuidString\n"
+                 "  let c = VaultConfig(deviceSecret: Data(id.utf8))\n}\n")
+        self.assertEqual(self.secret("ios/Runner/V.swift", swift), [("device-secret", 3)])
+        # Mixed with something the scan does not know, which may be a stored secret.
+        self.assertEqual(self.kotlin("  val secret = hmac(storedKey, Settings.Secure.ANDROID_ID)"), [])
+        self.assertEqual(self.kotlin("  var secret: ByteArray = Settings.Secure.ANDROID_ID.toByteArray()\n"
+                                     "  secret = mix(secret)"), [])
+
+    def follow(self, files, name):
+        app = good_app()
+        app.update(files)
+        return [r for r in rules(scan(app)) if os.path.basename(name) in r]
+
+    def test_inherited_member(self):
+        base = {self.KT + "Base.kt": 'open class Base {\n  fun storeName() = "decoy_store"\n'
+                                     '  fun note() = "duress unlocked"\n}\nclass Sub : Base()\n'}
+        use = ('class Use(private val s: Sub) : Base() {\n  fun a(ctx: Context) {\n    File(ctx.filesDir, storeName())\n'
+               '    Log.d("t", note())\n    Log.d("t", s.note())\n  }\n}\n')
+        self.assertEqual(self.follow({**base, self.KT + "Use.kt": use}, "Use.kt"),
+                         [("file-name", "Use.kt", 3), ("log-leak", "Use.kt", 4), ("log-leak", "Use.kt", 5)])
+        dart = {"lib/base.dart": "mixin Naming {\n  String note() => 'duress unlocked';\n}\n"
+                                 "class Base with Naming {}\n",
+                "lib/use.dart": "class Use extends Base {\n  void a() {\n    print(note());\n  }\n}\n"}
+        self.assertEqual(self.follow(dart, "use.dart"), [("log-leak", "use.dart", 3)])
+        swift = {"ios/Runner/Base.swift": 'class Base {\n  var label: String { "decoy open" }\n}\n',
+                 "ios/Runner/Use.swift": "class Use: Base {\n  func a() {\n    print(label)\n  }\n}\n"}
+        self.assertEqual(self.follow(swift, "Use.swift"), [("log-leak", "Use.swift", 3)])
+
+    def test_extension_member(self):
+        kotlin = {self.KT + "Names.kt": "class Names\n",
+                  self.KT + "Ext.kt": 'fun Names.note() = "duress unlocked"\n',
+                  self.KT + "Use.kt": 'fun a(names: Names, other: Other) {\n  Log.d("t", names.note())\n'
+                                      '  Log.d("t", other.note())\n}\n'}
+        self.assertEqual(self.follow(kotlin, "Use.kt"), [("log-leak", "Use.kt", 2)])
+        dart = {"lib/names.dart": "class Names {}\nextension Notes on Names {\n  String note() => 'duress unlocked';\n}\n",
+                "lib/use.dart": "void a(Names names) {\n  print(names.note());\n}\n"}
+        self.assertEqual(self.follow(dart, "use.dart"), [("log-leak", "use.dart", 2)])
+        swift = {"ios/Runner/Names.swift": "class Base {}\nclass Names: Base {}\n",
+                 "ios/Runner/Ext.swift": 'extension Base {\n  func note() -> String { "duress unlocked" }\n}\n',
+                 "ios/Runner/Use.swift": "func a(names: Names) {\n  print(names.note())\n}\n"}
+        self.assertEqual(self.follow(swift, "Use.swift"), [("log-leak", "Use.swift", 2)])
+
+    def test_members_that_are_not_followed(self):
+        use = {self.KT + "Use.kt": 'class Use : Base() {\n  fun a() {\n    Log.d("t", note())\n  }\n}\n'}
+        for helper in ('open class Base : Root() {\n  override fun note() = "duress"\n}\n'
+                       'open class Root {\n  open fun note() = "c7"\n}\n',
+                       # two classes of the supertype's name, and an overload
+                       'open class Base {\n  fun note() = "duress"\n}\nobject Outer {\n  class Base\n}\n',
+                       'open class Base {\n  fun note() = "duress"\n  fun note(x: Int) = "c7"\n}\n',
+                       'open class Unrelated {\n  fun note() = "duress"\n}\nopen class Base\n'):
+            self.assertEqual(self.follow({self.KT + "Base.kt": helper, **use}, "Use.kt"), [], helper)
+
+    def test_js_helper_of_another_file(self):
+        use = ("import {storeName, note as message, KEY} from './names';\n"
+               "import {other} from 'some-library';\n"
+               "export function a() {\n  RNFS.writeFile(storeName(), x);\n  console.log(message());\n"
+               "  console.log(KEY);\n  console.log(other());\n}\n")
+        helper = ("export function storeName(): string {\n  return 'decoy_store';\n}\n"
+                  "const note = () => 'duress unlocked';\nexport {note};\nexport const KEY = 'opened decoy';\n"
+                  "export const other = () => 'decoy';\n")
+        self.assertEqual(self.follow({"src/names.ts": helper, "src/use.ts": use}, "use.ts"),
+                         [("file-name", "use.ts", 4), ("log-leak", "use.ts", 5), ("log-leak", "use.ts", 6)])
+
+    def test_js_names_that_are_not_followed(self):
+        helper = ("export function note() { return 'duress unlocked'; }\n"
+                  "function hidden() { return 'decoy'; }\n"
+                  "export const made = () => { track('decoy'); return 'c7'; };\n")
+        imported = "import {note, hidden, made} from './names';\n"
+        for use in ("console.log(note());\n", "import {note} from 'names';\nconsole.log(note());\n",
+                    imported + "function a(note) { console.log(note); }\n",
+                    imported + "items.forEach(note => console.log(note));\n",
+                    imported + "console.log(hidden());\nconsole.log(made());\n"):
+            self.assertEqual(self.follow({"src/names.js": helper, "src/use.js": use}, "use.js"), [], use)
+        # `note` is only the name under which something else is exported.
+        renamed = "const note = 'decoy';\nconst other = 'c7';\nexport {other as note};\n"
+        self.assertEqual(self.follow({"src/names.js": renamed, "src/use.js": imported + "console.log(note);\n"},
+                                     "use.js"), [])
+        two = {"src/names.js": helper, "src/names.ts": helper, "src/use.js": imported + "console.log(note());\n"}
+        self.assertEqual(self.follow(two, "use.js"), [])
+
+    def test_hostile_text_scans_fast(self):
+        files = good_app()
+        files[self.KT + "T.kt"] = "class A : B " * 1000 + "\n" + "class B : A {\n" * 1000 + "}\n" * 1000
+        files[self.KT + "U.kt"] = "class C : C {\n" + '  Log.d("t", n())\n' * 2000 + "}\n"
+        files["lib/v.dart"] = "void a() {\n" + "  final s = Random.nextBytes(1);\n  VaultConfig(deviceSecret: s);\n" * 500 + \
+            "}\n" + "final k = Uint8List.fromList(" * 3000
+        files["src/u.js"] = "import {n} from './m';\n" + "console.log(n());\n" * 2000 + "import {" * 20000
+        files["src/m.js"] = "export const n = (" * 3000
         start = time.process_time()
         scan(files)
         self.assertLess(time.process_time() - start, 20)
@@ -2353,6 +2686,246 @@ Future<void> a(Uint8List deviceSecret, FlutterSecureStorage store) async {
         self.flow("android/app/src/main/kotlin/w/Long.kt", code)
         self.flow("lib/long.dart", "final t = " + "a.trim() " * 5000 + "\n" + "x = " * 20000 + ";\n")
         self.assertLess(time.process_time() - start, 10)
+
+
+class SecureStoresSelectableTextAndWords(unittest.TestCase):
+    """A copy of the PIN or the seed in secure storage, a seed shown as selectable text and more feature names."""
+
+    def found(self, rel, code):
+        app = good_app()
+        app[rel] = code
+        return sorted((f.rule, f.line, f.severity) for f in scan(app) if f.path.endswith(os.path.basename(rel)))
+
+    def copies(self, *lines):
+        return [("storage-key", n, "warning") for n in lines]
+
+    def shown(self, *lines):
+        return [("clipboard-seed", n, "warning") for n in lines]
+
+    def test_flutter_secure_storage(self):
+        self.assertEqual(self.found("lib/a.dart", """\
+Future<void> a(String pin, String seed, Uint8List deviceSecret, FlutterSecureStorage store) async {
+  await store.write(key: 'a', value: pin);
+  await store.write(key: 'b', value: seed);
+  final d = base64Encode(deviceSecret);
+  await store.write(key: 'c7', value: d);
+  await store.write(key: 'c7', value: base64Encode(deviceSecret));
+  await store.read(key: 'a');
+  await store.delete(key: 'seed');
+  await store.write(key: 'pin', value: blob);
+  final t = pin;
+  await store.write(value: t, key: 'a');
+  // duress-check: ignore[storage-key] read until the migration ends
+  await store.write(key: 'a', value: pin);
+}
+"""), self.copies(2, 3, 11))
+
+    def test_android_encrypted_preferences(self):
+        self.assertEqual(self.found("android/app/src/main/kotlin/w/Enc.kt", """\
+class Store(context: Context) {
+    private val secure by lazy {
+        val key = MasterKey.Builder(context).build()
+        EncryptedSharedPreferences.create(context, "f", key, a, b)
+    }
+    fun a(pin: String, deviceSecret: String, mnemonic: String) {
+        secure.edit().putString("c7", deviceSecret).apply()
+        secure.edit().putString("a", pin).apply()
+        secure.edit { putString("b", mnemonic) }
+        with(secure.edit()) {
+            putString("b", mnemonic)
+        }
+        val editor = secure.edit()
+        editor.putString("a", pin)
+        secure.getString("pin", null)
+        secure.edit().remove("seed").apply()
+    }
+}
+"""), self.copies(8, 9, 11, 14))
+        self.assertEqual(self.found("android/app/src/main/kotlin/w/Fun.kt", """\
+fun open(context: Context): SharedPreferences {
+    return androidx.security.crypto.EncryptedSharedPreferences.create(context, "f", k, a, b)
+}
+fun a(context: Context, pin: String) {
+    val p = open(context)
+    p.edit().putString("a", pin).apply()
+}
+"""), self.copies(6))
+
+    def test_plain_preferences_next_to_encrypted_ones_stay_an_error(self):
+        self.assertEqual(self.found("android/app/src/main/kotlin/w/Mix.kt", """\
+fun a(context: Context, pin: String) {
+    val secure = EncryptedSharedPreferences.create(context, "f", k, a, b)
+    val plain = context.getSharedPreferences("s", 0)
+    plain.edit().putString("a", pin).apply()
+    plain.edit { putString("a", pin) }
+    secure.edit().putString("a", pin).apply()
+}
+fun b(context: Context) {
+    val store = EncryptedSharedPreferences.create(context, "f", k, a, b)
+}
+fun c(context: Context, pin: String) {
+    val store = context.getSharedPreferences("s", 0)
+    store.edit().putString("a", pin).apply()
+}
+"""), [("storage-key", 4, "error"), ("storage-key", 5, "error"), ("storage-key", 6, "warning"),
+       ("storage-key", 13, "error")])
+
+    def test_ios_keychain(self):
+        self.assertEqual(self.found("ios/Runner/Item.swift", """\
+func a(pin: String, seedData: Data, deviceSecret: Data, data: Data) {
+    let q: [String: Any] = [kSecValueData as String: Data(pin.utf8)]
+    var p = query()
+    p[kSecValueData as String] = seedData
+    p[kSecValueData as String] = deviceSecret
+    p[kSecValueData as String] = data
+    let out = result[kSecValueData as String] as? Data
+    let same = result[kSecValueData as String] as? Data == Data(pin.utf8)
+    SecItemDelete(p as CFDictionary)
+}
+"""), self.copies(2, 4))
+        self.assertEqual(self.found("ios/Runner/Item.m", """\
+void a(NSData *pinData, NSData *deviceSecret) {
+    NSDictionary *q = @{(__bridge id)kSecValueData: pinData};
+    [d setObject:pinData forKey:(__bridge id)kSecValueData];
+    CFDictionarySetValue(c, kSecValueData, (__bridge CFDataRef)pinData);
+    [d setObject:deviceSecret forKey:(__bridge id)kSecValueData];
+}
+"""), self.copies(2, 3, 4))
+
+    def test_react_native_and_expo(self):
+        self.assertEqual(self.found("src/s.ts", """\
+import * as Store from 'expo-secure-store';
+async function a(pin, mnemonic, deviceSecret) {
+  await SecureStore.setItemAsync('a', pin);
+  await Store.setItemAsync('a', mnemonic);
+  await EncryptedStorage.setItem('a', JSON.stringify({ mnemonic }));
+  await Keychain.setGenericPassword('u', mnemonic);
+  await Keychain.setInternetCredentials('server', 'u', pin);
+  await SecureStore.setItemAsync('c7', deviceSecret);
+  await Keychain.setGenericPassword('u', deviceSecret);
+  await SecureStore.getItemAsync('pin');
+  await SecureStore.deleteItemAsync('seed');
+  await Keychain.getGenericPassword();
+}
+"""), self.copies(3, 4, 5, 6, 7))
+
+    def test_selectable_seed_flutter(self):
+        self.assertEqual(self.found("lib/v.dart", """\
+Widget a(Wallet wallet, String mnemonic, String address, List<String> seedWords) => Column(children: [
+  SelectableText(mnemonic),
+  SelectableText(wallet.recoveryPhrase, style: big),
+  SelectableText(seedWords.join(' ')),
+  SelectableText('Words: ${wallet.mnemonic}'),
+  SelectableText.rich(TextSpan(text: mnemonic)),
+  SelectableText(address),
+  SelectableText(wallet.xpub, style: seedStyle),
+  SelectableText(deriveAddress(mnemonic)),
+  SelectableText(wallet.seedAddress),
+  SelectableText(mnemonicService.address),
+  SelectableText(l10n.seedPhrase),
+  SelectableText(AppLocalizations.of(context)!.recoveryPhrase),
+  SelectableText(seedPhraseWarning),
+  SelectableText('Never share your recovery phrase'),
+  Text(mnemonic),
+]);
+"""), self.shown(2, 3, 4, 5, 6))
+
+    def test_selectable_seed_compose(self):
+        self.assertEqual(self.found("android/app/src/main/kotlin/w/View.kt", """\
+@Composable
+fun a(mnemonic: List<String>, address: String, tv: TextView) {
+    SelectionContainer {
+        Column {
+            Text(mnemonic.joinToString(" "))
+            Text(modifier = m, text = "${mnemonic}")
+            Text(address)
+            Text(stringResource(R.string.recovery_phrase))
+            DisableSelection { Text(mnemonic.first()) }
+        }
+    }
+    Text(mnemonic.joinToString(" "))
+    tvSeed.setTextIsSelectable(true)
+    tvAddress.setTextIsSelectable(true)
+    binding.mnemonicText.isTextSelectable = true
+    tvSeed.setTextIsSelectable(false)
+}
+"""), self.shown(5, 6, 13, 15))
+
+    def test_selectable_seed_layout(self):
+        self.assertEqual(self.found("android/app/src/main/res/layout/seed.xml", """\
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android">
+  <TextView android:id="@+id/tv_seed_phrase" android:textIsSelectable="true"/>
+  <TextView android:id="@+id/tv_address" android:textIsSelectable="true"/>
+  <TextView android:id="@+id/seed_phrase_title" android:textIsSelectable="true"/>
+  <TextView android:id="@+id/tv_mnemonic"/>
+</LinearLayout>
+"""), self.shown(2))
+
+    def test_selectable_seed_swiftui(self):
+        self.assertEqual(self.found("ios/Runner/SeedView.swift", """\
+struct V: View {
+    var body: some View {
+        VStack {
+            Text(mnemonic)
+                .font(.title)
+                .textSelection(.enabled)
+            Text(address).textSelection(.enabled)
+            Text(seedPhrase)
+            Text("\\(wallet.recoveryPhrase)").padding().textSelection(.enabled)
+        }
+        VStack(spacing: 4) {
+            ForEach(words) { _ in Text(seedWords) }
+        }
+        .textSelection(.enabled)
+        Text(mnemonic).textSelection(.disabled)
+    }
+}
+"""), self.shown(4, 9, 12))
+
+    def test_selectable_seed_react_native(self):
+        self.assertEqual(self.found("src/Seed.tsx", """\
+export const S = () => <View>
+  <Text selectable>{mnemonic}</Text>
+  <Text style={{ a: 1 }} selectable={true}>Phrase: <Text>{wallet.seedPhrase}</Text></Text>
+  <Text selectable>{address}</Text>
+  <Text selectable>Write down your recovery phrase</Text>
+  <Text selectable>{t('recoveryPhrase')}</Text>
+  <Text selectable={false}>{mnemonic}</Text>
+  <Text>{mnemonic}</Text>
+  <Text selectable />
+  <Text>{mnemonic}</Text>
+</View>;
+"""), self.shown(2, 3))
+
+    def test_ambiguous_feature_words(self):
+        self.assertEqual(self.found("lib/w.dart", """\
+void a(SharedPreferences prefs, String emergencyPin, bool stealthMode) {
+  prefs.setBool('stealthMode', true);
+  prefs.setString('k', emergencyPin);
+  print(emergencyPin);
+  print('emergency wallet opened');
+  print('stealthmode ${stealthMode}');
+  prefs.setBool('duress_stealth_mode', true);
+  prefs.setString('emergencyContacts', contacts);
+  print('emergency call');
+  print('emergency contact pin');
+  print(stealthAddress);
+  print('stealth address mode');
+}
+"""), [("log-leak", 4, "error"), ("log-leak", 5, "warning"), ("log-leak", 6, "warning"),
+       ("storage-key", 2, "warning"), ("storage-key", 3, "error"), ("storage-key", 7, "error")])
+
+    def test_hostile_input_scans_fast(self):
+        start = time.process_time()
+        self.found("android/app/src/main/kotlin/w/H.kt",
+                   "SelectionContainer {\n" * 3000 + "Text(a)\n" * 3000 + "DisableSelection {" * 3000
+                   + "EncryptedSharedPreferences.create(a) " * 3000 + "x.edit" + " " * 50000 + "a." * 30000
+                   + "isTextSelectable = true\n" * 500)
+        self.found("ios/Runner/H.swift", "x" + ".textSelection(.enabled)" * 4000 + "\n" + "kSecValueData " * 8000
+                   + "\n" + "setObject: a " * 1000)
+        self.found("src/H.tsx", "<Text selectable>{" * 3000 + "<Text selectable>" * 3000)
+        self.found("lib/h.dart", "SelectableText(" * 2000 + ")" * 2000 + "SelectableText(a) " * 3000)
+        self.assertLess(time.process_time() - start, 20)
 
 
 class Cli(unittest.TestCase):
