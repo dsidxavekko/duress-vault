@@ -318,7 +318,7 @@ change. Slot kind `4` is reserved in case a wipe-only kind is needed in v2.
 | Decision | Basis |
 | --- | --- |
 | 4 slots × 4096 bytes | 1 real + up to 3 decoys/panic (Coldcard offers 3 decoys); 3948 bytes fit any seed and settings |
-| Argon2id m = 64 MiB, t = 3, p = 1 by default | Measured: 161 ms (Pixel 10 Pro) — 369 ms (Redmi Note 11/12) for the library's whole `unlock` with in-memory storage, no device secret and no padding (file I/O and the device-secret HMAC come on top: FORENSICS.md §7); 128 MiB takes ≈ 750 ms on budget phones, no headroom. Above the OWASP minimums for Argon2id |
+| Argon2id m = 64 MiB, t = 3, p = 1 by default | Measured: 161 ms (Pixel 10 Pro) — 369 ms (Redmi Note 11/12) for the library's whole `unlock` with in-memory storage, no device secret and no padding (file I/O and the device-secret HMAC come on top); 128 MiB takes ≈ 750 ms on budget phones, no headroom. Above the OWASP minimums for Argon2id |
 | Minimum attempt time 750 ms | ≈ 2× the slowest 64 MiB measurement, so success, decoy, panic and failure take the same time |
 | The real PIN resets the counter, a decoy returns only its own attempt | Otherwise a known decoy PIN allows unlimited guessing |
 | Panic opens the same decoy as the duress PIN | The attacker sees the same result |

@@ -125,6 +125,9 @@ jobs:
           # Each attempt (incremental rebuild, install, run) gets a hard 15-minute limit, then one retry; a real
           # failure fails both runs.
           attempt_with_limit() {
+            # A new file each time: a tee left over from a hung attempt keeps writing into the removed one, and a log
+            # from an earlier step is never read.
+            rm -f device.log
             # pipefail: the attempt must fail with flutter test, not succeed with tee (a test can fail after it has
             # printed its report line).
             ( set -o pipefail; flutter test integration_test -d "$SIMULATOR" --dart-define=DURESS_CHECK_RUN_ID="$DURESS_CHECK_RUN_ID" 2>&1 | tee device.log ) &

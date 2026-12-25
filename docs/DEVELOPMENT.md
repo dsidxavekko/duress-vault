@@ -593,7 +593,7 @@ Technical decisions that do not change the specification:
 
 Test `kdfBenchmark` (`android/`): the library's whole `unlock` (outer layer, Argon2id t=3, p=1, every slot, both
 writes) with in-memory storage and no device secret, median of 3 runs. Not included: the minimum attempt time
-(750 ms), file I/O, and the device-secret HMAC (measured separately, FORENSICS.md §7). Results are logged in logcat under the `DuressBench` tag.
+(750 ms), file I/O, and the device-secret HMAC (measured separately). Results are logged in logcat under the `DuressBench` tag.
 
 | Device | Android | 16 MiB | 32 MiB | 64 MiB (default) | 128 MiB | Library tests | Demo (e2e) |
 | --- | --- | --- | --- | --- | --- | --- | --- |

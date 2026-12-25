@@ -47,7 +47,8 @@ pub struct VaultOptions {
     /// `allow_without_device_secret` is set. An existing vault still opens, so that nobody is locked out.
     pub device_secret: Option<[u8; 32]>,
     /// Every unlock attempt — success, decoy, panic or failure — takes at least this long (R11). Values above
-    /// [`VaultOptions::MAX_MIN_UNLOCK_DURATION`] are cut to it.
+    /// [`VaultOptions::MAX_MIN_UNLOCK_DURATION`] are cut to it. Keep it above the slowest unlock on users' devices:
+    /// zero turns the padding off and lets timing tell the PINs apart.
     pub min_unlock_duration: Duration,
     /// Lets [`Admin::add_decoy`] and [`Admin::add_panic`] work without a device secret. Off by default: without one
     /// the outer key is public, so a copied file falls to offline PIN guessing, two copies of it show which outcome
@@ -78,7 +79,8 @@ impl Default for VaultOptions {
 pub struct CreateOptions {
     pub kdf: KdfParams,
     /// Wrong PINs since the last unlock with the real PIN after which every slot is wiped; a decoy or panic PIN does not
-    /// reset the count. `0` disables auto-wipe.
+    /// reset the count. `0` disables auto-wipe, `1` wipes on the first wrong PIN. Set it only after a confirmed backup,
+    /// and see [`Admin::set_max_attempts`] before offering it with decoys.
     pub max_attempts: u32,
 }
 
@@ -397,7 +399,8 @@ impl Vault {
 
     /// Unlocks whichever profile `pin` belongs to. The returned session does not reveal which kind it is.
     ///
-    /// A panic PIN wipes its targets and returns the decoy session it points to.
+    /// A panic PIN wipes its targets, the real profile first among them, and returns the decoy session it points to.
+    /// Takes at least [`VaultOptions::min_unlock_duration`].
     pub fn unlock(&self, pin: &[u8]) -> Result<Session> {
         self.padded(|| self.shared.attempt(pin)).map(|o| self.session(o))
     }
@@ -458,12 +461,14 @@ impl Session {
         &self.profile.settings
     }
 
+    /// A copy of the secret and settings, wiped when dropped. Copies taken from it are the caller's to wipe.
     pub fn profile(&self) -> Profile {
         Profile { secret: self.profile.secret.clone(), settings: self.profile.settings.clone() }
     }
 
     /// Random per-profile key. Destroyed together with the slot, which crypto-shreds anything
     /// encrypted under it.
+    /// Prefer [`Session::blob_key`] and [`Session::blob_name`], which are derived from it.
     pub fn storage_key(&self) -> &[u8; 32] {
         &self.profile.storage_key
     }
@@ -593,6 +598,8 @@ impl Admin {
 
     /// Adds a decoy profile opened by `pin`. Without a device secret this fails with [`Error::InvalidArgument`]
     /// unless [`VaultOptions::allow_without_device_secret`] is set.
+    ///
+    /// Similar PINs are not refused: keep it well away from any panic PIN, or a typing error wipes the real profile.
     pub fn add_decoy(&mut self, pin: &[u8], profile: Profile) -> Result<ProfileId> {
         self.session.shared.ensure_device_secret()?;
         check_profile_size(profile.secret.len(), profile.settings.len())?;
@@ -610,6 +617,10 @@ impl Admin {
 
     /// Adds a panic PIN: wipes the real profile (plus `also_wipe`) and opens the decoy `opens`. Needs a device secret,
     /// as [`Admin::add_decoy`] does.
+    ///
+    /// Entering it destroys the real profile. The library does not know whether a backup exists: check some words of
+    /// the recovery phrase first. Similar PINs are not refused: refuse one that is a typing error away from the real or
+    /// a decoy PIN.
     pub fn add_panic(&mut self, pin: &[u8], opens: ProfileId, also_wipe: &[ProfileId]) -> Result<ProfileId> {
         self.session.shared.ensure_device_secret()?;
         let key = self.new_pin_key(pin)?;
@@ -677,6 +688,8 @@ impl Admin {
     }
 
     /// Removes a decoy or panic PIN. A decoy still opened by a panic PIN cannot be removed.
+    ///
+    /// The files of a removed decoy stay: compute their names with [`Admin::blob_name`] first, and delete only those.
     pub fn remove(&mut self, id: ProfileId) -> Result<()> {
         self.mutate(|file, dir, _| {
             let pos = dir.iter().position(|e| e.index == id.0).ok_or(Error::UnknownProfile)?;
@@ -704,6 +717,8 @@ impl Admin {
         })
     }
 
+    /// Replaces a PIN; `PinInUse` if the new one already opens a slot. Similar PINs are not refused, and a new primary or
+    /// decoy PIN cannot be compared with a panic PIN: show the owner again that the two must not be a typing error apart.
     pub fn change_pin(&mut self, target: PinTarget, new_pin: &[u8]) -> Result<()> {
         let key = self.new_pin_key(new_pin)?;
         match target {
@@ -760,6 +775,9 @@ impl Admin {
     ///
     /// The count starts again at zero: wrong PINs entered since [`Vault::open_admin`] must not bring the wipe closer than
     /// the new limit says.
+    ///
+    /// It does not go well with decoys: only the real PIN resets the count, so typing errors add up while a decoy is in
+    /// use, and alternating wrong PINs with a decoy PIN shows that it is one.
     pub fn set_max_attempts(&mut self, max_attempts: u32) -> Result<()> {
         self.mutate(|file, _, _| {
             file.header.max_attempts = max_attempts;

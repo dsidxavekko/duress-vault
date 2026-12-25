@@ -198,6 +198,8 @@ pub struct VaultConfig {
     /// `addDecoy` and `addPanic` unless `allow_without_device_secret` is set.
     #[uniffi(default = None)]
     pub device_secret: Option<Vec<u8>>,
+    /// Every `unlock` and `openAdmin` takes at least this long, at most 30,000 (higher values are cut). Keep it above
+    /// the slowest unlock on your users' devices: `0` turns the padding off and lets timing tell the PINs apart.
     #[uniffi(default = 750)]
     pub min_unlock_ms: u64,
     /// Lets `addDecoy`/`addPanic` work without a device secret. Off by default: without one a decoy and a panic PIN
@@ -222,12 +224,17 @@ impl fmt::Display for VaultConfig {
     }
 }
 
+/// Argon2id cost, stored in the vault and fixed at `create`. Weak values inside the bounds are accepted: keep the
+/// defaults unless you measured the slowest phone you support.
 #[derive(uniffi::Record)]
 pub struct KdfConfig {
+    /// Memory in KiB, from 8 times `p_cost` to 262,144.
     #[uniffi(default = 65536)]
     pub m_cost_kib: u32,
+    /// Passes, 1 to 8.
     #[uniffi(default = 3)]
     pub t_cost: u32,
+    /// Lanes, 1 to 4.
     #[uniffi(default = 1)]
     pub p_cost: u32,
 }
@@ -235,7 +242,9 @@ pub struct KdfConfig {
 #[derive(uniffi::Record)]
 pub struct CreateConfig {
     pub kdf: KdfConfig,
-    /// `0` disables auto-wipe.
+    /// Wipes every slot after this many wrong PINs since the last unlock with the real PIN; `0` disables auto-wipe,
+    /// `1` wipes on the first. Set it only after a confirmed backup, and read `Admin.setMaxAttempts` before offering it
+    /// with decoys.
     #[uniffi(default = 0)]
     pub max_attempts: u32,
 }
@@ -348,12 +357,16 @@ impl Vault {
     }
 
     /// Opens whichever profile the PIN belongs to; the session does not reveal which kind.
+    /// A panic PIN wipes the real profile (and any others it lists) here and opens its decoy. Takes at least
+    /// `min_unlock_ms`.
     pub fn unlock(&self, pin: Vec<u8>) -> Result<Arc<Session>> {
         let pin = Zeroizing::new(pin);
         Ok(Arc::new(Session { inner: Mutex::new(Some(self.open()?.unlock(&pin)?)) }))
     }
 
     /// Profile management; only the primary PIN succeeds.
+    /// Any other PIN behaves as in `unlock`: a panic PIN wipes here too, and the call then fails with `InvalidPin`.
+    /// Takes at least `min_unlock_ms`.
     pub fn open_admin(&self, pin: Vec<u8>) -> Result<Arc<Admin>> {
         let pin = Zeroizing::new(pin);
         let admin = self.open()?.open_admin(&pin)?;
@@ -361,7 +374,8 @@ impl Vault {
     }
 
     /// Deletes the vault file, whatever state it is in, and keeps the lock file; `create` then works again. Needs no
-    /// PIN: ask for one, and for a confirmed backup, in the app. A vault that does not exist is not an error. Only for
+    /// PIN: ask for one, and for a confirmed backup, in the app. A vault that does not exist is not an error. It waits
+    /// for a running operation, which would otherwise write the vault back, so do not remove the file yourself. Only for
     /// `withFile`: with the app's own storage it fails with `Io`, and the app deletes the bytes itself.
     pub fn delete(&self) -> Result<()> {
         Ok(self.open()?.delete()?)
@@ -402,10 +416,12 @@ pub struct Session {
 
 #[uniffi::export]
 impl Session {
+    /// A copy that the app owns: wipe it when done.
     pub fn profile(&self) -> Result<Profile> {
         open(&self.inner, |s| Ok(s.profile().into()))
     }
 
+    /// The random key that `blobName` and `blobKey` are derived from: prefer those two. Wipe the returned copy.
     pub fn storage_key(&self) -> Result<Vec<u8>> {
         open(&self.inner, |s| Ok(s.storage_key().to_vec()))
     }
@@ -454,7 +470,7 @@ pub struct Admin {
 
 #[uniffi::export]
 impl Admin {
-    /// The primary profile.
+    /// The primary profile: a copy that the app owns, so wipe it when done.
     pub fn profile(&self) -> Result<Profile> {
         open(&self.inner, |a| Ok(a.session().profile().into()))
     }
@@ -494,12 +510,16 @@ impl Admin {
         })
     }
 
+    /// Similar PINs are not refused: keep it well away from any panic PIN, or a typing error wipes the real profile.
     pub fn add_decoy(&self, pin: Vec<u8>, profile: Profile) -> Result<u32> {
         let pin = Zeroizing::new(pin);
         let profile = core::Profile::from(profile);
         open(&self.inner, |a| Ok(a.add_decoy(&pin, profile)?.to_raw().into()))
     }
 
+    /// A panic PIN destroys the real profile (and `also_wipe`) and opens the decoy `opens`. The library does not know
+    /// whether a backup exists: check some words of the recovery phrase first. Similar PINs are not refused: refuse one
+    /// that is a typing error away from the real or a decoy PIN.
     pub fn add_panic(&self, pin: Vec<u8>, opens: u32, also_wipe: Vec<u32>) -> Result<u32> {
         let pin = Zeroizing::new(pin);
         let wipe = also_wipe.into_iter().map(id).collect::<Result<Vec<_>>>()?;
@@ -524,11 +544,15 @@ impl Admin {
         open(&self.inner, |a| Ok(a.blob_name(pid, &logical)?))
     }
 
+    /// Wipes the slot of a decoy or panic PIN; `InUse` while a panic PIN still opens that decoy. The files of a removed
+    /// decoy stay: compute their names with `blobNameOf` first, and delete only those.
     pub fn remove(&self, profile_id: u32) -> Result<()> {
         let pid = id(profile_id)?;
         open(&self.inner, |a| Ok(a.remove(pid)?))
     }
 
+    /// `PinInUse` if the PIN already opens a profile. Similar PINs are not refused, and the app cannot compare the new
+    /// one with a panic PIN: show the rule again that the two must not be a typing error apart.
     pub fn change_primary_pin(&self, new_pin: Vec<u8>) -> Result<()> {
         let new_pin = Zeroizing::new(new_pin);
         open(&self.inner, |a| Ok(a.change_pin(PinTarget::Primary, &new_pin)?))
@@ -540,6 +564,9 @@ impl Admin {
         open(&self.inner, |a| Ok(a.change_pin(PinTarget::Profile(pid), &new_pin)?))
     }
 
+    /// Starts a new count. `0` disables auto-wipe; `1` wipes the vault on the first wrong PIN, so offer at least 3, and
+    /// only after a confirmed backup. It does not go well with decoys: only the real PIN resets the count, so typing
+    /// errors add up while a decoy is in use, and alternating wrong PINs with a decoy PIN shows that it is one.
     pub fn set_max_attempts(&self, max_attempts: u32) -> Result<()> {
         open(&self.inner, |a| Ok(a.set_max_attempts(max_attempts)?))
     }
@@ -623,7 +650,8 @@ pub struct StorageCheck {
 /// store runs, the lock, and a real vault created through `storage` and unlocked through `reopen`. For a test or a
 /// debug build only.
 ///
-/// Run it on a new, empty location of the same kind the app uses: it writes test data and leaves it behind, and if
+/// Run it on a new, empty location of the same kind the app uses, and delete it afterwards: it creates a test vault
+/// with PINs that are public in the library's source, then overwrites it with test bytes, which stay. If
 /// the storage already holds anything it writes nothing and returns one failed check. With `lock_path`, the checks
 /// use the lock file as `Vault.withStorageAndLockFile` would. `threads` lets one check call `load` and `store` from
 /// two other threads at once, to see that a load never returns a half-written file. The Dart bindings have no

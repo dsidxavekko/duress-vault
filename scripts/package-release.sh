@@ -36,6 +36,8 @@ IOS="$WORK/duress-ios-$VERSION"
 mkdir -p "$IOS"
 cp -R "$IN/ios/." "$IOS/"
 cp LICENSE-MIT "$IOS/" && cp LICENSE "$IOS/LICENSE-APACHE"
+# Finder leaves these in a working copy, and the verifier refuses every file it does not expect.
+find "$IOS" -name .DS_Store -delete
 # Always start fresh. Updating an existing zip would retain files removed since the previous build.
 (cd "$WORK" && zip -qry "duress-ios-$VERSION.zip" "duress-ios-$VERSION")
 mv "$WORK/duress-ios-$VERSION.zip" "$OUT/"
@@ -45,6 +47,7 @@ DART="$WORK/duress-dart-$VERSION"
 mkdir -p "$DART"
 cp -R dart/duress/pubspec.yaml dart/duress/analysis_options.yaml dart/duress/hook dart/duress/lib dart/duress/test "$DART/"
 cp -R "$IN/dart/." "$DART/"
+find "$DART" -name .DS_Store -delete
 # Stamp only the staged copy, including pre-release and rehearsal suffixes.
 python3 -I - "$DART/pubspec.yaml" "$VERSION" <<'PYTHON'
 from pathlib import Path

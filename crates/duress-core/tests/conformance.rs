@@ -3,6 +3,7 @@
 
 use std::io;
 use std::sync::{Arc, Mutex};
+use std::thread::ThreadId;
 use std::time::Duration;
 
 use duress_core::conformance::{check_storage, Check, Outcome};
@@ -441,4 +442,56 @@ fn a_wrong_pin_must_be_refused_as_such_and_not_by_an_io_error() {
     let c = checks.iter().find(|c| c.name == "vault_round_trip").unwrap();
     assert_eq!(c.outcome, Outcome::Failed);
     assert!(c.detail.starts_with("a wrong PIN failed") && c.detail.contains("read error"), "{c:?}");
+}
+
+/// Panics in one method when another thread calls it, as an app's storage might on a thread it did not expect.
+struct PanicsOffThread {
+    inner: MemoryStorage,
+    caller: ThreadId,
+    in_lock: bool,
+}
+
+impl Storage for PanicsOffThread {
+    fn load(&self) -> io::Result<Option<Vec<u8>>> {
+        self.inner.load()
+    }
+
+    fn store(&self, bytes: &[u8]) -> io::Result<()> {
+        assert!(self.in_lock || std::thread::current().id() == self.caller, "store on another thread");
+        self.inner.store(bytes)
+    }
+
+    fn lock(&self) -> io::Result<StorageLock> {
+        assert!(!self.in_lock || std::thread::current().id() == self.caller, "lock on another thread");
+        self.inner.lock()
+    }
+}
+
+/// Runs the checks on a thread of their own, so that a check that never ends fails the test instead of hanging it.
+fn run_off_thread_panic(in_lock: bool) -> Vec<Check> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let caller = std::thread::current().id();
+        let storage = PanicsOffThread { inner: MemoryStorage::new(), caller, in_lock };
+        let _ = tx.send(check_storage(Arc::new(storage), None, true));
+    });
+    rx.recv_timeout(Duration::from_secs(60)).expect("check_storage did not return")
+}
+
+fn detail<'a>(checks: &'a [Check], name: &str) -> &'a str {
+    &checks.iter().find(|c| c.name == name).unwrap().detail
+}
+
+#[test]
+fn a_store_that_panics_on_the_writing_thread_fails_the_check() {
+    let checks = run_off_thread_panic(false);
+    assert_eq!(outcome(&checks, "whole_files_while_writing"), Outcome::Failed, "{checks:?}");
+    assert!(detail(&checks, "whole_files_while_writing").contains("panicked"), "{checks:?}");
+}
+
+#[test]
+fn a_lock_that_panics_on_the_second_thread_fails_the_check() {
+    let checks = run_off_thread_panic(true);
+    assert_eq!(outcome(&checks, "lock_excludes"), Outcome::Failed, "{checks:?}");
+    assert!(detail(&checks, "lock_excludes").contains("panicked"), "{checks:?}");
 }
