@@ -1434,7 +1434,8 @@ fun f(k: KdfConfig) { k.pCost = 9u }
                 f"final z = VaultConfig(deviceSecret: s, minUnlockMs: {nested});\n"
                 "final w = VaultConfig(deviceSecret: s, minUnlockMs: " + "0_" * 5000 + "x);\n")
         start = time.process_time()
-        self.assertEqual(self.findings("lib/long.dart", code), [])
+        # Line 5 nests deeper than CALL_DEPTH_LIMIT, so its value was not read: said, not guessed.
+        self.assertEqual(self.findings("lib/long.dart", code), [("not-scanned", "warning", 5)])
         self.assertLess(time.process_time() - start, 5)
 
     def test_test_directories_are_skipped(self):
@@ -2444,6 +2445,28 @@ class FollowedValues(unittest.TestCase):
         start = time.process_time()
         scan(files)
         self.assertLess(time.process_time() - start, 20)
+
+
+class NestedCalls(unittest.TestCase):
+    """Calls nested in calls: thousands of them stay fast, and arguments left out for their depth are reported."""
+
+    def test_thousands_of_nested_calls_scan_fast(self):
+        # About 6 s locally; before the limit one of these files alone took much longer.
+        start = time.process_time()
+        for text in ("print(" * 1200, 'Log.d("a", ' * 1200, 'prefs.setString("a", ' * 1200 + ")" * 1200):
+            scan({**good_app(), "lib/n.dart": text})
+        self.assertLess(time.process_time() - start, 30)
+
+    @staticmethod
+    def found(depth):
+        body = "void f() { print(" + "g(" * depth + "seedPhrase" + ")" * depth + "); }\n"
+        return [r[0] for r in rules(scan({**good_app(), "lib/n.dart": body})) if "n.dart" in r[1]]
+
+    def test_deep_arguments_are_judged_or_reported(self):
+        limit = dc.CALL_DEPTH_LIMIT
+        self.assertEqual(self.found(limit - 1), self.found(1))
+        self.assertIn("log-leak", self.found(1))
+        self.assertIn("not-scanned", self.found(limit + 1))
 
 
 class ObjcDefaults(unittest.TestCase):
