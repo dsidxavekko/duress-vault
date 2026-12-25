@@ -143,4 +143,18 @@ mod tests {
             assert!(open(&key, b"aad", &sealed[..len]).is_none(), "{len} bytes");
         }
     }
+
+    /// A byte has 256 values, so `n` = 200 shows both ways to get the rejection wrong: without it 0..56 come up twice as
+    /// often, and with a limit that is off by one 0 does. Each index is expected 200 times, with a standard deviation of 14.
+    #[test]
+    fn random_index_is_uniform() {
+        const N: usize = 200;
+        let mut counts = [0u32; N];
+        for _ in 0..N * 200 {
+            counts[random_index(N)] += 1;
+        }
+        for (i, count) in counts.into_iter().enumerate() {
+            assert!((80..320).contains(&count), "{i} came up {count} times");
+        }
+    }
 }
