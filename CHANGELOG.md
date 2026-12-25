@@ -47,6 +47,13 @@ PIN is used ([SPEC §10.3](docs/SPEC.md#103-format-migration-full-only-in-a-mana
 - `duress-check` finds fields such as `isDecoy` in stored classes (Room, Hive, Drift, Isar, SwiftData and others),
   `minUnlockMs` lowered through a `Duration` or a condition, and a device secret made of new random bytes or a device
   identifier.
+- `duress-check` reports names such as `isDecoy` in hand-written `toJson`, `toMap` and `toDictionary` methods (warning) and
+  in persisted JavaScript stores (zustand `persist`, redux-persist, WatermelonDB), and warns about a PIN or seed copied to
+  secure storage, a seed shown as selectable text, and names such as `stealthMode` or `emergencyPin`. With `--strict` the
+  new warnings fail the check. A device secret in `EncryptedSharedPreferences` or expo-secure-store is no longer an
+  error, and a PIN there is a warning instead of an error.
+- `duress-check` finds a device identifier, or random bytes that are never stored, held in a variable before
+  `VaultConfig(…)`, and follows file names and log messages into inherited and extension members and imported JS/TS helpers.
 - `duress-check` follows a file name or log message into a helper that another Dart, Kotlin, Java or Swift file declares,
   when exactly one definition fits. In Objective-C it checks `NSUserDefaults` keys and values, and `[pin length]` in a log is
   no longer reported.

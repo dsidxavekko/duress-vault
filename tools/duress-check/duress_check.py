@@ -44,7 +44,8 @@ RULES = {
         "error",
         "Profile-revealing data in app settings",
         "Keep everything per profile inside the vault (Profile.settings); no duress/decoy flags, profile counts or "
-        "'last opened profile' in SharedPreferences, UserDefaults, DataStore, secure storage or Hive.",
+        "'last opened profile' in SharedPreferences, UserDefaults, DataStore, secure storage or Hive. Do not keep a copy "
+        "of the PIN or the seed outside the vault; the device secret belongs in secure storage.",
         "§2",
     ),
     "file-name": (
@@ -75,8 +76,8 @@ RULES = {
     ),
     "clipboard-seed": (
         "error",
-        "Seed phrase or private key copied to the clipboard",
-        "Never copy the seed phrase; copy addresses only, with auto-clear.",
+        "Seed phrase or private key copied to the clipboard, or shown as selectable text",
+        "Never copy the seed phrase or show it as selectable text; copy addresses only, with auto-clear.",
         "§3",
     ),
     "device-secret": (
@@ -322,10 +323,24 @@ def _match(ws: list[str], singles: set[str], pairs) -> str | None:
     return None
 
 
+# Names that often, but not always, belong to a duress feature: a wallet's "stealth mode" may only hide balances.
+# Warnings. Only the word right after counts: "stealth address" and "emergency contact" are ordinary terms.
+AMBIGUOUS_AFTER = {
+    "stealth": {"mode", "pin", "pins", "passcode", "wallet", "wallets", "vault", "profile"},
+    "emergency": {"pin", "pins", "passcode", "wallet", "wallets", "vault", "profile"},
+}
+AMBIGUOUS_JOINED = re.compile(r"stealth(?:mode|pin|passcode|wallet|vault)|emergency(?:pin|passcode|wallet|vault)")
+AMBIGUOUS_WORD = re.compile(r"(?:stealth|emergency).*")
+AMBIGUOUS_NOTE = re.compile(r"\('(?:stealth|emergency)[^'\n]{0,30}'\)")
+
+
 def revealing(text: str) -> str | None:
-    """The first word (or word pair) that reveals profiles, or None."""
+    """The first word (or word pair) that reveals profiles, or None. A word that says so for certain comes before an
+    ambiguous one."""
     ws = words(text)
-    return _match(ws, SINGLE_WORDS, PAIRS) or next((m.group(0) for w in ws if (m := JOINED_WORD.search(w))), None)
+    return (_match(ws, SINGLE_WORDS, PAIRS) or next((m.group(0) for w in ws if (m := JOINED_WORD.search(w))), None)
+            or next((f"{a} {b}" for a, b in zip(ws, ws[1:]) if b in AMBIGUOUS_AFTER.get(a, ())), None)
+            or next((m.group(0) for w in ws if (m := AMBIGUOUS_JOINED.search(w))), None))
 
 
 # Words that make a name with a seed word say something about the seed instead of holding it: `seedBackedUp`,
@@ -339,6 +354,75 @@ def seed_like(text: str) -> str | None:
     text = text.replace("fromSeed", " ")  # ColorScheme.fromSeed
     return _match(words(IDENT.sub(lambda m: " " if set(words(m.group(0))) & SEED_STATE else m.group(0), text)),
                   SEED_WORDS, SEED_PAIRS)
+
+
+# What selectable text shows: a chain of names such as `wallet.mnemonic.join(' ')`.
+SHOWN_TOKEN = re.compile(r"[A-Za-z_]\w*|[?!]{0,2}\.|[(\[{)\]}]|\S")
+# Calls that show what they are given.
+SHOWN_WRAPPERS = {"TextSpan", "String", "List", "Array"}
+SHOWN_GETTER = re.compile(r"(?:get|read|load|fetch)(?:_|(?=[A-Z]))")
+# Translations: `l10n.seedPhrase` is a label, not the seed.
+SHOWN_LABEL_ROOTS = {"l10n", "loc", "localizations", "Localizations", "AppLocalizations", "i18n", "intl", "strings",
+                     "Strings", "AppStrings", "S", "R", "LocaleKeys", "t", "tr"}
+# Words after the seed word that make the name a label about the seed, or something public derived from it.
+SHOWN_NOT_SEED = CLIP_PUBLIC_WORDS | {
+    "title", "hint", "label", "warning", "help", "info", "message", "description", "explanation", "notice",
+    "instructions", "prompt", "caption", "subtitle", "heading", "note", "tip", "button", "screen", "page", "route",
+    "error", "fingerprint", "path", "count", "length", "size", "date", "time", "format", "status", "type", "version",
+}
+SHOWN_ARG_LIMIT = 600  # characters of one shown expression that are looked at
+
+
+def _seed_chain(names: list[str]) -> bool:
+    """Whether a chain of names stands for a seed, mnemonic or recovery phrase itself."""
+    if not names or SHOWN_LABEL_ROOTS & set(names):
+        return False
+    ws = [w for n in names if not set(words(n)) & SEED_STATE for w in words(n)]
+    for i, w in enumerate(ws):
+        if w in ("seed", "mnemonic") or w in ("recovery", "backup", "secret") and ws[i + 1:i + 2] in (
+                ["phrase"], ["words"]):
+            return not set(ws[i + 1:]) & SHOWN_NOT_SEED
+    return False
+
+
+def shown_seed(expr: str) -> str | None:
+    """The first name in the expression whose value is shown and is a seed, or None. Names inside a call that is not
+    a wrapper are not shown: `deriveAddress(seed)` is an address."""
+    chain: list[str] = []
+    stack: list[bool] = []  # per open bracket: whether what is inside is still shown
+    tokens = SHOWN_TOKEN.findall(expr)
+    for i, t in enumerate(tokens + [";"]):
+        shown = not stack or stack[-1]
+        if t in "([{" and len(t) == 1:
+            prev = tokens[i - 1] if i else ""
+            inner = shown and (t != "(" or prev in SHOWN_WRAPPERS or not (prev[:1].isalpha() or prev[:1] == "_"))
+            if inner:
+                if _seed_chain(chain):
+                    return ".".join(chain)
+                chain = []
+            stack.append(inner)
+        elif t in ")]}" and len(t) == 1:
+            if shown:
+                if _seed_chain(chain):
+                    return ".".join(chain)
+                chain = []
+            if stack:
+                stack.pop()
+        elif not shown:
+            continue
+        elif t[0].isalpha() or t[0] == "_":
+            if i and not tokens[i - 1].endswith(".") and chain:
+                if _seed_chain(chain):
+                    return ".".join(chain)
+                chain = []
+            if tokens[i + 1:i + 2] == ["("] and (t in SHOWN_WRAPPERS or not SHOWN_GETTER.match(t)):
+                continue  # a method: the chain goes on after its arguments
+            chain.append(t)
+        elif not t.endswith(".") and t not in ("?", "!"):
+            if _seed_chain(chain):
+                return ".".join(chain)
+            chain = []
+    return None
 
 
 def sensitive_input(text: str) -> bool:
@@ -980,6 +1064,8 @@ class Scanner:
 
     # ---- reporting
     def add(self, rule: str, path: str, line: int | None, message: str, snippet: str = "", severity: str | None = None):
+        if AMBIGUOUS_NOTE.search(message):
+            severity = "warning"
         self.findings.append(Finding(rule, severity or RULES[rule][0], self.rel(path), line, message, snippet))
 
     def add_at(self, rule: str, src: Source, pos: int, message: str, severity: str | None = None) -> None:
@@ -1058,10 +1144,13 @@ class Scanner:
             self._scan_subscripts(src)
             self._scan_objc_defaults(src)
             self._scan_models(src)
+            self._scan_serializers(src)
+            self._scan_js_stores(src)
             self._scan_clipboard_assignments(src)
             self._scan_guard_assignments(src)
             self._scan_auto_submit(src)
             self._scan_keychain(src)
+            self._scan_selectable(src)
             self._scan_misc(src)
 
     def _named(self, args: str, name: str) -> str | None:
@@ -1434,6 +1523,129 @@ class Scanner:
     # Anything that may read a stored value first or save the new one.
     KEPT = re.compile(r"\?\?|\?:|\bif\b|[{]|(?<=\W)(?:also|let)\b")
 
+    # ---- a device secret made before the call: `val s = Random.nextBytes(32)` … `VaultConfig(deviceSecret = s)`
+    # The argument: one name, at most converted to bytes.
+    SECRET_NAME = re.compile(r"(?:(?:Uint8List\s*\.\s*fromList|utf8\s*\.\s*encode|Data)\s*\(\s*)*([A-Za-z_]\w*)!{0,2}"
+                             r"(?:\s*\.\s*(?:toByteArray|encodeToByteArray|copyOf|utf8|encoded|uuidString)\b!{0,2}"
+                             r"(?:\s*\(\s*(?:Charsets\s*\.\s*UTF_8\s*)?\))?)*"
+                             r"(?:\s*\.\s*withUnsafeBytes\s*\{\s*Data\s*\(\s*\$0\s*\)\s*\})?(?:\s*\))*")
+    ZERO_BUFFER = (r"(?:(?:ByteArray|Uint8List|new\s+byte)\s*[(\[]\s*\d+\s*[)\]]|\[\s*UInt8\s*\]\s*\(\s*repeating\s*:\s*0\s*,"
+                   r"\s*count\s*:\s*\d+\s*\)|Data\s*\(\s*(?:repeating\s*:\s*0\s*,\s*)?count\s*:\s*\d+\s*\))")
+    RANDOM_SOURCE = (r"(?:(?:new\s+)?SecureRandom\s*\(\s*\)|Random(?:\s*\.\s*Default|\s*\.\s*secure\s*\(\s*\))?|"
+                     r"(?:secureRandom|random|rng|rnd))")
+    # The whole value is new random bytes: nothing in it can read a stored secret.
+    RANDOM_VALUE = re.compile(
+        r"(?:kotlin\s*\.\s*random\s*\.\s*)?Random(?:\s*\.\s*Default)?\s*\.\s*nextBytes\s*\(\s*\d+\s*\)|"
+        r"(?:new\s+)?SecureRandom\s*(?:\(\s*\))?\s*\.\s*(?:generateSeed|getSeed)\s*\(\s*\d+\s*\)|"
+        + ZERO_BUFFER + r"\s*\.\s*(?:also|apply)\s*\{\s*" + RANDOM_SOURCE + r"\s*\.\s*nextBytes\s*\(\s*(?:it|this)"
+        r"\s*\)\s*\}|"
+        r"(?:Uint8List\s*\.\s*fromList\s*\(\s*)?List(?:\s*<\s*int\s*>)?\s*\.\s*generate\s*\(\s*\d+\s*,\s*\(\s*\w+\s*\)"
+        r"\s*=>\s*" + RANDOM_SOURCE + r"\s*\.\s*nextInt\s*\(\s*256\s*\)\s*(?:,\s*)?\)(?:\s*\))?|"
+        r"SymmetricKey\s*\(\s*size\s*:\s*\.\s*bits\d+\s*\)|"
+        r"Data\s*\(\s*\(\s*0\s*\.\.<\s*\d+\s*\)\s*\.\s*map\s*\{[^{}]*\bUInt8\s*\.\s*random\s*\([^{}]*\}\s*\)")
+    # Words of an expression that only reads and converts a device identifier; any other name may be a real secret
+    # mixed in, so the value is left alone.
+    DEVICE_WORDS = {
+        "Settings", "Secure", "getString", "contentResolver", "getContentResolver", "context", "ctx",
+        "applicationContext", "requireContext", "android", "provider", "ANDROID_ID", "Build", "FINGERPRINT", "SERIAL",
+        "getSerial", "toByteArray", "encodeToByteArray", "getBytes", "Charsets", "UTF_8", "StandardCharsets",
+        "UIDevice", "current", "identifierForVendor", "uuidString", "utf8", "Data", "data", "using", "String",
+        "Uint8List", "fromList", "encode", "await", "deviceInfo", "deviceInfoPlugin", "DeviceInfoPlugin", "iosInfo",
+        "sha256", "SHA256", "digest", "hash", "convert", "MessageDigest", "getInstance",
+    }
+    SECRET_USES = 200  # places one name may stand in before the scan gives up on it
+
+    def _made_before(self, src: Source, call: int, expr: str, depth: int = 0) -> str | None:
+        """Why the variable given as a device secret is none: it holds a device identifier, or new random bytes that
+        nothing but VaultConfig can have seen. Anything that could store or load them keeps the scan silent."""
+        if src.lang not in self.FAMILIES or depth > 1 or len(expr) > 200:
+            return None
+        got = self.SECRET_NAME.fullmatch(expr.strip().rstrip(";,").strip())
+        if not got or not 0 < len(src.positions(name := got.group(1))) <= self.SECRET_USES:
+            return None
+        n = re.escape(name)
+        decls = list(self._around(src, name, rf"(?<![\w.])(?:(?:val|var|let|final|const|late)\s+(?:[\w<>?.\[\]]+\s+)?|"
+                                             rf"(?:byte\s*\[\s*\]|Uint8List|Data|ByteArray|String)\??\s+){n}\s*"
+                                             rf"(?::\s*[\w?<>.\[\]]+\s*)?=(?![=>])\s*"))
+        fn = self._func_at(src, call)
+        lo, hi = fn["body"] if fn else (0, len(src.skel))
+        here = [m for m in decls if lo <= m.start() < hi] if fn else []
+        if not here:
+            # A field or a top-level value: other files must not be able to reach it.
+            if len(decls) != 1 or not src.type_scope(decls[0].start()) or (fn and name in [p[1] for p in fn["params"]]):
+                return None
+            hidden = self.HIDDEN_DECL.search(src.line_before(decls[0].start())) \
+                or (src.lang == "dart" and name[0] == "_")
+            if not hidden and any(s is not src and s.positions(name) for s in self.sources
+                                  if self.FAMILIES.get(s.lang) == self.FAMILIES[src.lang]):
+                return None
+            here, lo, hi = decls, 0, len(src.skel)
+        if len(here) != 1:
+            return None
+        decl = here[0]
+        value = src.code[decl.end():self._expr_end(src, decl.end())].strip().rstrip(";").strip()
+        if not value or len(value) > 400:
+            return None
+        again = re.compile(rf"(?<!\w){n}\s*(?:\[[^\]\n]{{0,40}}\]\s*)?(?:[-+^|&]|\?\?)?=(?![=>])")
+        if any(not decl.start() <= m.start() < decl.end() and src.in_block(m.start())  # a named argument is not one
+               for m in again.finditer(src.skel, lo, hi)):
+            return None
+        if self.DEVICE_ID.search(value):
+            bare = self.STRING_LIT.sub(" ", value)
+            if set(re.findall(r"[A-Za-z_]\w*", bare)) <= self.DEVICE_WORDS:
+                return f"`{name}`, which is made from a device identifier, which is not a secret"
+            return None
+        fills = []
+        for m in re.compile(rf"\bnextBytes\s*\(\s*{n}\s*\)|\bSecRandomCopyBytes\s*\(|"
+                            rf"(?<![\w.]){n}\s*\.\s*withUnsafeMutableBytes\s*\{{").finditer(src.skel, lo, hi):
+            end = m.end() if m.group(0).endswith(")") else src.group_end(m.end() - 1)
+            text = src.skel[m.start():end]
+            if re.search(rf"(?<![\w.]){n}(?!\w)", text) and ("nextBytes" in text or "SecRandomCopyBytes" in text):
+                fills.append((m.start(), end))
+        if not (self.RANDOM_VALUE.fullmatch(value) or fills and re.fullmatch(self.ZERO_BUFFER, value)):
+            inner = self.SECRET_NAME.fullmatch(value)
+            if inner and inner.group(1) != name:
+                return self._made_before(src, decl.start(), value, depth + 1)
+            return None
+        if self._secret_escapes(src, name, lo, hi, [(decl.start(), decl.end()), *fills]):
+            return None
+        return f"`{name}`, new random bytes that are never stored: the vault cannot be opened again"
+
+    def _secret_escapes(self, src: Source, name: str, lo: int, hi: int, known: list[tuple[int, int]]) -> bool:
+        """True if src[lo:hi] does anything with `name` besides making it, measuring or wiping it and handing it to
+        VaultConfig: it could be stored there."""
+        family = self.FAMILIES[src.lang]
+        if not hasattr(self, "_secret_read"):
+            self._secret_read: dict[str, bool] = {}
+        if family not in self._secret_read:  # `config.deviceSecret` read back somewhere: it could be saved from there
+            read = re.compile(r"\.\s*device(?:Secret|_secret)\b(?!\s*=(?!=))")
+            self._secret_read[family] = any(read.search(s.skel) for s in self.sources
+                                            if self.FAMILIES.get(s.lang) == family)
+        if self._secret_read[family]:
+            return True
+        if not hasattr(src, "_secret_args"):  # the deviceSecret arguments of the file, by the name they pass on
+            src._secret_args = {}
+            for called, _q, _start, a, b in src.calls():
+                if called != "VaultConfig":
+                    continue
+                for k, (x, y) in enumerate(self._args(src.skel, a, b)):
+                    label = re.match(r"\s*deviceSecret\s*[:=](?![=:])\s*", src.skel[x:y])
+                    if label or (k == 0 and src.lang in ("kt", "java")):
+                        text = src.code[x + (label.end() if label else 0):y].strip()
+                        if got := self.SECRET_NAME.fullmatch(text):
+                            src._secret_args.setdefault(got.group(1), []).append((x, y))
+        known += src._secret_args.get(name, [])
+        n = re.escape(name)
+        for m in re.compile(rf"(?<![\w.]){n}\s*\.\s*(?:(?:count|size|length)\b(?!\s*\()|fill\s*\(\s*0\s*\))") \
+                .finditer(src.skel, lo, hi):
+            known.append((m.start(), m.end()))
+        known.sort()
+        if any(lo <= p < hi and not any(a <= p < b for a, b in known) for p in src.positions(name)):
+            return True
+        word = re.compile(rf"(?<!\w){n}(?!\w)")
+        return any(lo <= a < hi and re.search(r"\$|\\\(", text := src.code[a:b]) and word.search(text)
+                   for a, b in src.strings)
+
     def _check_vault_config(self, src: Source, start: int, a: int, b: int) -> None:
         args = src.code[a:b]
         spans = self._args(src.skel, a, b)
@@ -1456,6 +1668,8 @@ class Scanner:
             self.add_at("device-secret", src, start, f"VaultConfig(…) with deviceSecret {ds}")
         elif ds is not None and (why := self._constant_secret(secret)):
             self.add_at("device-secret", src, start, f"VaultConfig(…) with a deviceSecret that is {why}")
+        elif ds is not None and (why := self._made_before(src, start, secret)):
+            self.add_at("device-secret", src, start, f"VaultConfig(…) takes its deviceSecret from {why}")
         elif ds is not None and (why := self._nullable_secret(src, secret)):
             self.add_at("device-secret", src, start, f"VaultConfig(…) takes its deviceSecret from {why}",
                         severity="warning")
@@ -1527,7 +1741,7 @@ class Scanner:
 
     def _judge_log(self, src: Source, start: int, a: int, b: int, full: str) -> None:
         args = src.code[a:b]
-        if w := revealing(args):
+        if w := self._unless_secret(src, revealing(args), a, b):
             self.add_at("log-leak", src, start, f"{full}(…) logs something that names a profile ('{w}')")
         elif self.PROFILE_LIST.search(args):
             self.add_at("log-leak", src, start, f"{full}(…) logs the number or the kinds of the profiles")
@@ -1566,7 +1780,7 @@ class Scanner:
                 continue
             a, b = m.end(), end - 1
             w, sev = self._revealing_name(src, a, b)
-            if w:
+            if w := self._unless_secret(src, w, a, b):
                 self.add_at("storage-key", src, m.start(), f"{name}[…] stores something that names a profile ('{w}')"
                             + self._ident_note(sev), severity=sev)
             elif PROFILE_INTERP.search(src.code[a:b]):
@@ -1593,7 +1807,7 @@ class Scanner:
             if not key or (m.group(1) and m.group(1) not in stores and m.group(1).lstrip("_") not in stores):
                 continue
             w, sev = self._revealing_name(src, key.end(), b)
-            if w:
+            if w := self._unless_secret(src, w, a, key.start()):
                 self.add_at("storage-key", src, m.start(), f"NSUserDefaults {m.group(2)}: uses a key that names a "
                             f"profile ('{w}')" + self._ident_note(sev), severity=sev)
             elif hit := self._secret_hit(src, a, key.start()):
@@ -1667,6 +1881,322 @@ class Scanner:
                 self.add_at("storage-key", src, pos, f"{owner} has a field '{name}' that names a profile ('{w}')" + (
                     " and is stored on the device" if stored else "; check that it is written nowhere outside the vault"),
                     severity=None if stored else "warning")
+
+    # ---- hand-written serializers: `toJson()`, `toMap()`, `toDictionary`
+    SERIALIZER = r"(?:toJson|toJSON|toMap|toJsonObject|toJSONObject)"
+    SWIFT_SERIALIZER = r"(?:toJson|toJSON|toMap|toDictionary|toDict|asDictionary|dictionaryRepresentation)"
+    # For each language: (the start of a declaration, what stands between its parameters or name and its body).
+    SERIALIZERS = {
+        **dict.fromkeys(("dart", "java"), ((re.compile(
+            r"(?<![\w.$])" + SERIALIZER + r"\s*(?:<[^<>(){};]{0,60}>\s*)?\("),
+            re.compile(r"\s*(?:async\s*|throws\s[\w\s,.]{0,80})?(\{|=>)")),)),
+        "kt": ((re.compile(r"\bfun\s+(?:<[^<>(){};]{0,60}>\s*)?(?:[\w.<>?]{0,80}\.)?" + SERIALIZER + r"\s*\("),
+                re.compile(r"\s*(?::[^{}=;\n]{0,80})?(\{|=)")),),
+        "swift": ((re.compile(r"\bfunc\s+" + SWIFT_SERIALIZER + r"\s*\("),
+                   re.compile(r"\s*(?:(?:throws|async)\s*){0,2}(?:->[^{};=\n]{0,80})?(\{)")),
+                  (re.compile(r"\bvar\s+" + SWIFT_SERIALIZER + r"(?!\w)"), re.compile(r"\s*:[^{};=\n]{0,80}(\{)"))),
+    }
+    PUT_KEY = re.compile(r"(?<!\w)(?:put|putOpt|putIfAbsent|addProperty)\s*\(\s*$")
+    KEY_SEPARATOR = re.compile(r"\s*(:|\]\s*=(?!=)|,|to(?!\w))")
+    VALUE_EDGE = re.compile(r"[()\[\]{},;]")
+    PLAIN_STRING = re.compile(r"(['\"])[^'\"\n]*\1")
+
+    def _scan_serializers(self, src: Source) -> None:
+        """A key or value such as `'isDecoy'` that a hand-written serializer writes. What is serialized may go
+        anywhere, so this is a warning and only the unmistakable words count, as for `@Serializable` classes."""
+        starts = [a for a, _ in src.strings]
+        for head, tail in self.SERIALIZERS.get(src.lang, ()):
+            done = 0  # the end of the last body: a serializer inside it has been looked at
+            for m in head.finditer(src.skel):
+                if m.start() < done:
+                    continue
+                at = src.group_end(m.end() - 1) if m.group(0).endswith("(") else m.end()
+                if not (body := tail.match(src.skel, at)):
+                    continue
+                if body.group(1) == "{":
+                    a, done = body.end(), src.group_end(body.start(1)) - 1
+                else:
+                    a = re.compile(r"\s*").match(src.skel, body.end()).end()
+                    done = self._expr_end(src, a)
+                for k in range(bisect.bisect_left(starts, a), bisect.bisect_left(starts, done)):
+                    self._judge_entry(src, *src.strings[k])
+
+    def _value_end(self, src: Source, i: int, stop: int | None = None) -> int:
+        """End of the property value or argument that starts at i; it is not followed past `stop`."""
+        stop = len(src.skel) if stop is None else min(stop, len(src.skel))
+        while i < stop and (m := self.VALUE_EDGE.search(src.skel, i, stop)):
+            if m.group(0) not in "([{":
+                return m.start()
+            i = src.group_end(m.start())
+        return stop
+
+    def _judge_entry(self, src: Source, a: int, b: int) -> None:
+        """The string at a..b, if it is the key of an entry: judges the key and the value."""
+        key = src.text[a:b] if b - a <= 80 else ""
+        sep = self.KEY_SEPARATOR.match(src.skel, b + 1)
+        if not sep or not re.fullmatch(r"[\w.$-]+", key):
+            return
+        before = src.skel[max(0, a - 80):a - 1].rstrip()
+        kind = sep.group(1)[0]
+        if kind == ":":
+            entry = before.endswith(("{", "[", ",", ")", "else"))
+        elif kind == "]":
+            entry = before.endswith("[")
+        elif kind == ",":
+            entry = self.PUT_KEY.search(before) is not None
+        else:
+            entry = src.lang == "kt"
+        if not entry:
+            return
+        start = sep.end()
+        if kind == "]":  # an assignment: the rest of its line
+            value = src.code[start:start + 300].lstrip().split("\n")[0].split(";")[0]
+        else:
+            value = src.code[start:min(self._value_end(src, start, start + 300), start + 300)]
+        # A nested map is judged entry by entry; a sentence is a text for the user, not a name.
+        value = value.split("{")[0]
+        value = self.PLAIN_STRING.sub(lambda m: " " if " " in m.group(0) else m.group(0), value)
+        w = _match(words(key), SINGLE_WORDS, []) or _match(words(value), SINGLE_WORDS, [])
+        if w and not self._already(src, a, "storage-key"):
+            self.add_at("storage-key", src, a, f"A serializer writes '{key}', which names a profile ('{w}'); check "
+                        "that it is written nowhere outside the vault", severity="warning")
+
+    # ---- JavaScript stores that are written to the device: zustand `persist`, redux-persist, WatermelonDB
+    OBJECT_EDGE = re.compile(r"[(\[{,]")
+    OBJECT_ENTRY = re.compile(r"\s*(?:(['\"])([\w$.-]*)\1|([A-Za-z_$][\w$]*))\s*(:|$)")
+    FUNCTION_VALUE = re.compile(r"\s*(?:async(?![\w$])|function(?![\w$])|[A-Za-z_$][\w$]*\s*=>)")
+    ARROW_AFTER_PARAMS = re.compile(r"\s*(?::[^=;{}\n]{0,80})?=>")
+    ARROW_BODY = re.compile(r"=>\s*(\(\s*)?\{")
+    RETURN_OBJECT = re.compile(r"(?<![\w$.])return\s*(?:\(\s*)?\{")
+    JS_DEFINITION = re.compile(r"(?<![\w$.])(?:const|let|var)\s+([\w$]+)\s*(?::\s*[\w$.<>\[\]]{1,80}\s*)?=\s*")
+    JS_FUNCTION = re.compile(r"(?<![\w$.])function\s+([\w$]+)\s*\(")
+    STORE_IMPORT = re.compile(r"(?<![\w$.])import\s+(?:([\w$]+)\s*(?:,\s*)?)?(?:\{([^{}]*)\}\s*)?from\s*(['\"])"
+                           r"(\.[^'\"\n]*)\3")
+    WATERMELON_COLUMN = re.compile(r"@(?:field|text|date|json|relation|immutableRelation|nochange)\s*\(\s*(['\"])"
+                                   r"([\w$-]+)\1")
+    WATERMELON_NAME = re.compile(r"(?<![\w$.])name\s*:\s*(['\"])([\w$-]+)\1")
+
+    def _parts(self, src: Source, a: int, b: int) -> list[tuple[int, int]]:
+        """Spans of what the commas between a and b separate, skipping nested brackets in one step each."""
+        out, start, i = [], a, a
+        while (m := self.OBJECT_EDGE.search(src.skel, i, b)) is not None:
+            if m.group(0) == ",":
+                out.append((start, m.start()))
+                start = i = m.end()
+            else:
+                i = src.group_end(m.start())
+        out.append((start, max(start, b)))
+        return out
+
+    def _entries(self, src: Source, brace: int) -> list[tuple[str, int, int]]:
+        """(name, position, start of the value) of the properties of the object literal that opens at brace;
+        methods and spreads are left out, a shorthand property is its own value."""
+        cache = src.__dict__.setdefault("_object_entries", {})
+        if brace not in cache:
+            cache[brace] = out = []
+            for a, b in self._parts(src, brace + 1, src.group_end(brace) - 1):
+                if m := self.OBJECT_ENTRY.match(src.code, a, b):
+                    n = 2 if m.group(2) is not None else 3
+                    out.append((m.group(n), m.start(n), m.end() if m.group(4) else m.start(n)))
+        return cache[brace]
+
+    def _is_function(self, src: Source, i: int) -> bool:
+        """A value that is a function: stores do not write actions."""
+        if self.FUNCTION_VALUE.match(src.skel, i):
+            return True
+        paren = re.compile(r"\s*\(").match(src.skel, i)
+        return paren is not None and self.ARROW_AFTER_PARAMS.match(src.skel, src.group_end(paren.end() - 1)) is not None
+
+    def _judge_persisted(self, src: Source, pos: int, name: str, what: str) -> None:
+        if (w := revealing(name)) and not self._already(src, pos, "storage-key"):
+            self.add_at("storage-key", src, pos, f"{what} '{name}' names a profile ('{w}') and is stored on the device")
+
+    def _scan_js_stores(self, src: Source) -> None:
+        if src.lang != "js":
+            return
+        if "@nozbe/watermelondb" in src.code:
+            self._scan_watermelon(src)
+        if "zustand/middleware" in src.code:
+            for name, qual, _, a, b in src.calls():
+                if name == "persist" and not qual:
+                    self._scan_zustand(src, a, b)
+        if "redux-persist" in src.code:
+            for name, _, _, a, b in src.calls():
+                if name == "persistReducer" and len(args := self._parts(src, a, b)) > 1:
+                    self._scan_redux(src, args[0], args[1])
+
+    def _scan_watermelon(self, src: Source) -> None:
+        for m in self.WATERMELON_COLUMN.finditer(src.code):
+            self._judge_persisted(src, m.start(), m.group(2), "The WatermelonDB column")
+        for name, _, _, a, b in src.calls():
+            if name in ("tableSchema", "createTable", "addColumns"):
+                for m in self.WATERMELON_NAME.finditer(src.code, a, b):
+                    self._judge_persisted(src, m.start(), m.group(2), "The WatermelonDB schema")
+
+    def _returned_object(self, src: Source, a: int, b: int) -> int | None:
+        """The `{` of the object that the first arrow function between a and b returns."""
+        if not (m := self.ARROW_BODY.search(src.skel, a, b)):
+            return None
+        if m.group(1):
+            return m.end() - 1
+        brace = m.end() - 1
+        for x, y in self._parts(src, brace + 1, src.group_end(brace) - 1):
+            i = x
+            while (edge := self.OBJECT_EDGE.search(src.skel, i, y)) is not None:
+                if found := self.RETURN_OBJECT.search(src.skel, i, edge.end()):
+                    return found.end() - 1
+                i = src.group_end(edge.start())
+        return None
+
+    def _scan_zustand(self, src: Source, a: int, b: int) -> None:
+        args = self._parts(src, a, b)
+        state = self._returned_object(src, *args[0])
+        if state is None:
+            return
+        options: dict[str, int] = {}
+        if len(args) > 1 and src.code[args[1][0]:args[1][1]].strip():
+            x, y = args[1]
+            brace = re.compile(r"\s*\{").match(src.skel, x, y)
+            if not brace:
+                return  # options from elsewhere may leave fields out
+            options = {name: value for name, _, value in self._entries(src, brace.end() - 1)}
+            if any(src.skel.startswith("...", p) for p in (
+                    re.compile(r"\s*").match(src.skel, x).end() for x, _ in self._parts(
+                        src, brace.end(), src.group_end(brace.end() - 1) - 1))):
+                return
+        if "storage" in options and "sessionStorage" in src.skel[options["storage"]:self._value_end(
+                src, options["storage"])]:
+            return
+        if "partialize" in options:  # only what it returns is written; a filter such as `...rest` says nothing
+            start = options["partialize"]
+            kept = self._returned_object(src, start, self._value_end(src, start))
+            for name, pos, value in self._entries(src, kept) if kept is not None else ():
+                self._judge_persisted(src, pos, name, "The persisted zustand field")
+                text = src.skel[value:self._value_end(src, value)][:300]
+                self._judge_persisted(src, pos, text.strip(), "The persisted zustand value")
+            return
+        for name, pos, value in self._entries(src, state):
+            if value == pos or not self._is_function(src, value):
+                self._judge_persisted(src, pos, name, "The persisted zustand field")
+
+    def _scan_redux(self, src: Source, config: tuple[int, int], reducer: tuple[int, int]) -> None:
+        brace = self._js_object(src, *config)
+        if brace is None:
+            return
+        only: set[str] | None = None
+        never: set[str] = set()
+        for x, _ in self._parts(src, brace + 1, src.group_end(brace) - 1):
+            if src.skel.startswith("...", re.compile(r"\s*").match(src.skel, x).end()):
+                return  # the rest of the config may leave the field out
+        for name, _, value in self._entries(src, brace):
+            text = src.code[value:self._value_end(src, value)].strip()
+            if name in ("whitelist", "blacklist"):
+                if not text.startswith("["):
+                    return
+                listed = {m.group(0)[1:-1] for m in self.PLAIN_STRING.finditer(text)}
+                if name == "whitelist":
+                    only = listed
+                else:
+                    never = listed
+            elif name == "storage" and re.search(r"(?i)session|memory", text):
+                return
+        self._judge_reducer(src, src.code[reducer[0]:reducer[1]].strip(), reducer, only, never, 0)
+
+    def _js_object(self, src: Source, a: int, b: int) -> int | None:
+        """The `{` of an object written at a..b, or of the constant of this file that a name there stands for."""
+        if m := re.compile(r"\s*\{").match(src.skel, a, b):
+            return m.end() - 1
+        at = self._js_definitions(src)[0].get(src.code[a:b].strip())
+        return at if at is not None and src.skel.startswith("{", at) else None
+
+    def _js_definitions(self, src: Source) -> tuple[dict, dict, dict]:
+        """(constants: where their value starts, functions: their `(`, imports: the file and the name there)."""
+        if not hasattr(src, "_js_names"):
+            constants = {m.group(1): m.end() for m in self.JS_DEFINITION.finditer(src.skel)}
+            functions = {m.group(1): m.end() - 1 for m in self.JS_FUNCTION.finditer(src.skel)}
+            imports = {}
+            for m in self.STORE_IMPORT.finditer(src.code):
+                if m.group(1):
+                    imports[m.group(1)] = (m.group(4), None)
+                for part in (m.group(2) or "").split(","):
+                    if names := part.split():
+                        imports[names[-1]] = (m.group(4), names[0])
+            src._js_names = constants, functions, imports
+        return src._js_names
+
+    def _judge_reducer(self, src: Source, expr: str, span: tuple[int, int] | None, only: set[str] | None,
+                       never: set[str], depth: int) -> None:
+        """Follows a reducer to its initial state and judges the keys that redux-persist writes. `span` is where
+        `expr` stands in src, if it is written there."""
+        seen = self.__dict__.setdefault("_reducers", set())
+        key = (src.path, expr[:200], frozenset(only) if only is not None else None, frozenset(never))
+        if depth > 4 or key in seen:
+            return
+        seen.add(key)
+        constants, functions, imports = self._js_definitions(src)
+        if expr.startswith(("combineReducers", "createSlice", "createReducer")) and span:
+            at = re.compile(r"\s*(combineReducers|createSlice|createReducer)\s*\(").match(src.skel, *span)
+            if at:
+                self._judge_factory(src, at.group(1), at.end(), only, never, depth)
+            return
+        if not (m := re.fullmatch(r"([\w$]+)(?:\s*\.\s*reducer)?", expr)):
+            return
+        name = m.group(1)
+        if name in constants:
+            at = constants[name]
+            call = re.compile(r"(combineReducers|createSlice|createReducer)\s*(?:<[^()]{0,200}>\s*)?\(").match(
+                src.skel, at)
+            if call:
+                self._judge_factory(src, call.group(1), call.end(), only, never, depth)
+            elif src.skel.startswith("(", at):
+                self._judge_state_parameter(src, at, only, never)
+        elif name in functions:
+            self._judge_state_parameter(src, functions[name], only, never)
+        elif name in imports:
+            spec, there = imports[name]
+            if (module := self._module(src, spec)) is None:
+                return
+            if there and there != "default":
+                self._judge_reducer(module, there, None, only, never, depth + 1)
+            elif exported := re.search(r"(?<![\w$.])export\s+default\s+", module.skel):
+                rest = module.skel[exported.end():exported.end() + 200]
+                if found := re.match(r"(?:async\s+)?function\s*[\w$]*\s*\(", rest):
+                    self._judge_state_parameter(module, exported.end() + found.end() - 1, only, never)
+                elif found := re.match(r"(combineReducers|createSlice|createReducer)\s*\(", rest):
+                    self._judge_factory(module, found.group(1), exported.end() + found.end(), only, never, depth)
+                elif found := re.match(r"[\w$]+(?:\s*\.\s*reducer)?", rest):
+                    self._judge_reducer(module, found.group(0), None, only, never, depth + 1)
+
+    def _judge_factory(self, src: Source, factory: str, a: int, only: set[str] | None, never: set[str],
+                       depth: int) -> None:
+        """`combineReducers({…})`, `createSlice({…, initialState})` or `createReducer(initialState, …)`: a is
+        just past its `(`."""
+        args = self._parts(src, a, src.group_end(a - 1) - 1)
+        if factory == "createReducer":
+            self._judge_state(src, *args[0], only, never)
+        elif (brace := self._js_object(src, *args[0])) is not None:
+            for name, pos, value in self._entries(src, brace):
+                end = self._value_end(src, value)
+                if factory == "createSlice":
+                    if name == "initialState":
+                        self._judge_state(src, value, end, only, never)
+                elif (only is None or name in only) and name not in never:
+                    self._judge_persisted(src, pos, name, "The persisted redux key")
+                    self._judge_reducer(src, src.code[value:end].strip(), (value, end), None, set(), depth + 1)
+
+    def _judge_state_parameter(self, src: Source, paren: int, only: set[str] | None, never: set[str]) -> None:
+        """A reducer written as a function: the default value of its first parameter is the initial state."""
+        a, b = self._parts(src, paren + 1, src.group_end(paren) - 1)[0]
+        if m := re.compile(r"\s*[\w$]+\s*(?::\s*[\w$.<>\[\]]{1,80}\s*)?=(?!>)\s*").match(src.skel, a, b):
+            self._judge_state(src, m.end(), b, only, never)
+
+    def _judge_state(self, src: Source, a: int, b: int, only: set[str] | None, never: set[str]) -> None:
+        if (brace := self._js_object(src, a, b)) is None:
+            return
+        for name, pos, value in self._entries(src, brace):
+            if (only is None or name in only) and name not in never and (
+                    value == pos or not self._is_function(src, value)):
+                self._judge_persisted(src, pos, name, "The persisted redux field")
 
     # ---- clipboard
     CLIP_CALLS = {"setData", "setPrimaryClip", "newPlainText", "setString", "setStringAsync", "setText", "setClipboard",
@@ -1754,11 +2284,15 @@ class Scanner:
             storage = False
         if storage:
             w, sev = self._revealing_name(src, a, b)
-            if w:
+            secure = self._secure_value(src, name, chain, start, a, b)
+            if w := self._unless_secret(src, w, *(secure or (a, b))):
                 self.add_at("storage-key", src, start, f"{full}(…) stores something that names a profile ('{w}')"
                             + self._ident_note(sev), severity=sev)
             elif PROFILE_INTERP.search(args):
                 self.add_at("per-profile-name", src, start, f"{full}(…) uses a settings key built from a profile")
+            elif secure is not None:
+                if secure:
+                    self._judge_secure(src, start, *secure, f"{full}(…)")
             elif (plain or "forKey" in args) and (hit := self._secret_hit(src, a, b)):
                 # Secure storage is where a device secret belongs; preferences and defaults are not.
                 self.add_at("storage-key", src, start, f"{full}(…) stores '{hit[0]}', which holds {hit[1]}",
@@ -1790,6 +2324,10 @@ class Scanner:
                             + self._ident_note(sev), severity=sev)
             elif PROFILE_INTERP.search(args):
                 self.add_at("per-profile-name", src, start, f"{full}(…) uses a key alias built from a profile")
+            # react-native-keychain: the password is the value, the other arguments name the entry.
+            at = self.KEYCHAIN_PASSWORD.get(name)
+            if src.lang == "js" and at is not None and len(spans := self._args(src.skel, a, b)) > at:
+                self._judge_secure(src, start, *spans[at], f"{full}(…)")
             return True
         if self._is_log(src, name, chain):
             self._judge_log(src, start, a, b, full)
@@ -1826,6 +2364,222 @@ class Scanner:
         else:
             return False
         return True
+
+    # ---- secure storage: where the device secret belongs and a copy of the PIN or the seed does not
+    KEYCHAIN_PASSWORD = {"setGenericPassword": 1, "setInternetCredentials": 2}
+    SECURE_JS = re.compile(r"(?<!\w)(?:SecureStore|EncryptedStorage)\s*\.\s*$")
+    SECURE_JS_ALIAS = re.compile(r"\bimport\s+\*\s+as\s+(\w+)\s+from\s+['\"]expo-secure-store['\"]")
+    ENCRYPTED_PREFS = re.compile(r"\bEncryptedSharedPreferences\s*\.\s*create\s*\(")
+    # `prefs.edit { putString(…) }`, `with(prefs.edit()) {`. Every optional part starts with its own character.
+    PREFS_BLOCK = re.compile(r"(?<!\w)(\w+)\s*\.\s*edit\b\s*(?:\([^()\n]{0,80}\)\s*)?(?:\)\s*)?"
+                             r"(?:\.\s*(?:apply|also|run|let)\b\s*)?\{[^{}]*$")
+
+    def _secure_value(self, src: Source, name: str, chain: str, start: int, a: int, b: int) -> tuple | None:
+        """The span of the value a call puts into secure storage, () when it puts none there (a read, a delete) and
+        None when the call is not made on a secure store."""
+        if src.lang == "dart" and name == "write":  # FlutterSecureStorage.write(key: …, value: …)
+            labels = {m.group(1): span for span in self._args(src.skel, a, b)
+                      if (m := re.compile(r"\s*(key|value)\s*:").match(src.skel, *span))}
+            return labels["value"] if len(labels) == 2 else None
+        if src.lang == "js":
+            if not hasattr(src, "_secure_names"):
+                src._secure_names = set(self.SECURE_JS_ALIAS.findall(src.code))
+            receiver = re.search(r"(\w+)\s*[?!]?\.\s*$", chain)
+            if not (self.SECURE_JS.search(chain) or receiver and receiver.group(1) in src._secure_names
+                    or not chain and name.endswith("ItemAsync") and "expo-secure-store" in src.code):
+                return None
+            spans = self._args(src.skel, a, b)
+            return spans[1] if name.startswith("set") and len(spans) > 1 else ()
+        if src.lang in ("kt", "java") and name.startswith(("put", "get")) and self._encrypted_prefs(src, chain, start):
+            spans = self._args(src.skel, a, b)
+            return spans[1] if name.startswith("put") and len(spans) > 1 else ()
+        return None
+
+    def _encrypted_prefs(self, src: Source, chain: str, start: int) -> bool:
+        """Whether a preferences call is made on EncryptedSharedPreferences, as far as this file shows."""
+        if not hasattr(src, "_encrypted"):
+            src._encrypted = self._encrypted_names(src)
+        if not src._encrypted:
+            return False
+        if self.ENCRYPTED_PREFS.search(chain):
+            return True
+        root = re.match(r"(?:this\s*\.\s*)?(\w+)", chain)
+        if root:
+            return root.group(1) in src._encrypted
+        block = self.PREFS_BLOCK.search(src.skel[max(0, start - 600):start])
+        return block is not None and block.group(1) in src._encrypted
+
+    def _encrypted_names(self, src: Source) -> set[str]:
+        """Variables, properties and functions that give EncryptedSharedPreferences, and editors of those. An empty
+        name stands for a store used where it is created."""
+        if src.lang not in ("kt", "java"):
+            return set()
+        names: set[str] = set()
+        typed = r"(?<![\w.])(\w+)\s*(?::\s*[\w.]+\??\s*)?"
+        for i, m in enumerate(self.ENCRYPTED_PREFS.finditer(src.skel)):
+            if i == 50:
+                break
+            names.add("")
+            before = src.skel[max(0, m.start() - 800):m.start()].rstrip(
+                "._abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")  # a qualified class name
+            if d := re.search(typed + r"=\s*$", before):
+                names.add(d.group(1))
+                continue
+            owners = list(re.finditer(r"\bfun\s+(\w+)|" + typed + r"by\s+lazy\b", before))
+            if owners:
+                names.add(owners[-1].group(1) or owners[-1].group(2))
+        if not names:
+            return names
+        for m in re.finditer(typed + r"=\s*(\w+)\s*(?:\([^()\n]{0,80}\)\s*)?(?:\.\s*edit\s*\(|(?<=\))|$)",
+                             src.skel, re.M):
+            if m.group(2) in names:
+                names.add(m.group(1))
+        # A name that also stands for plain preferences in this file is not trusted.
+        return names - set(re.findall(typed + r"=\s*(?:[\w.]{0,80}\.\s*)?get(?:Default)?(?:Shared)?Preferences\b",
+                                      src.skel))
+
+    def _judge_secure(self, src: Source, pos: int, a: int, b: int, what: str) -> None:
+        """A PIN or a seed as the value put into secure storage. A warning: a wallet that migrates may still read its
+        old entry."""
+        if hit := self._secret_hit(src, a, b, skip_device=True):
+            self.add_at("storage-key", src, pos, f"{what} keeps '{hit[0]}', which holds {hit[1]}, in secure storage: a "
+                        "copy outside the vault defeats it; delete it once the wallet is migrated", severity="warning")
+
+    # ---- a seed shown as text that can be selected, and so copied
+    TEXT_SELECTION = re.compile(r"\.\s*textSelection\s*\(\s*\.\s*enabled\s*\)")
+    SELECTION_BLOCK = re.compile(r"(?<![\w.])(SelectionContainer|DisableSelection)\b\s*(?:\([^()\n]{0,200}\)\s*)?\{")
+    TEXT_SELECTABLE_CODE = re.compile(r"(?<!\w)(?:setTextIsSelectable\s*\(\s*true\s*\)|isTextSelectable\s*=\s*true\b)")
+    JSX_TEXT = re.compile(r"<Text\b|</Text\s*>")
+
+    def _shown(self, src: Source, a: int, b: int) -> str | None:
+        """The seed that the expression src[a:b] shows, also through string interpolation."""
+        b = min(b, a + SHOWN_ARG_LIMIT)
+        if hit := shown_seed(src.skel[a:b]):
+            return hit
+        for m in self.FLOW_INTERP.finditer(src.code[a:b]):
+            if hit := shown_seed(" ".join(g or "" for g in m.groups())):
+                return hit
+        return None
+
+    def _shown_arg(self, src: Source, a: int, b: int) -> str | None:
+        """The same for the text a `Text(…)` call shows: its `text =` argument, else the first one."""
+        spans = self._args(src.skel, a, min(b, a + SHOWN_ARG_LIMIT))
+        if not spans:
+            return None
+        named = re.compile(r"\s*text\s*=(?!=)")
+        return self._shown(src, *next((s for s in spans if named.match(src.skel, *s)), spans[0]))
+
+    def _add_selectable(self, src: Source, pos: int, what: str, name: str) -> None:
+        self.add_at("clipboard-seed", src, pos, f"{what} shows '{name}' as selectable text, so the seed phrase can be "
+                    "copied to the clipboard", severity="warning")
+
+    def _scan_selectable(self, src: Source) -> None:
+        if src.lang == "dart":
+            for name, qual, start, a, b in src.calls():
+                if (name == "SelectableText" or name == "rich" and qual.endswith("SelectableText.")) and (
+                        hit := self._shown_arg(src, a, b)):
+                    self._add_selectable(src, start, "SelectableText", hit)
+        elif src.lang == "js":
+            self._scan_selectable_jsx(src)
+        elif src.lang in ("kt", "swift"):
+            ranges, off = [], []
+            if src.lang == "kt":
+                for m in self.SELECTION_BLOCK.finditer(src.skel):
+                    span = (m.end() - 1, src.group_end(m.end() - 1))
+                    (ranges if m.group(1) == "SelectionContainer" else off).append((*span, "SelectionContainer"))
+            else:
+                ranges = [(self._view_start(src, m.start()), m.start(), ".textSelection(.enabled)")
+                          for m in self.TEXT_SELECTION.finditer(src.skel)]
+            self._scan_selected_texts(src, ranges, off)
+        if src.lang in ("kt", "java"):
+            for m in self.TEXT_SELECTABLE_CODE.finditer(src.skel):
+                names = re.findall(r"[A-Za-z_]\w*", src.chain(m.start())[-SHOWN_ARG_LIMIT:])
+                if _seed_chain(names):
+                    self._add_selectable(src, m.start(), "textIsSelectable", ".".join(names))
+
+    def _scan_selected_texts(self, src: Source, ranges: list, off: list) -> None:
+        """The `Text(…)` calls inside selectable ranges, each judged once."""
+        if not ranges:
+            return
+        texts = [c for c in src.calls() if c[0] in ("Text", "BasicText")]
+        starts = [c[2] for c in texts]
+        off_starts, off_ends = [], []  # the outermost DisableSelection blocks, in order
+        for a, b, _ in sorted(off):
+            if not off_ends or a >= off_ends[-1]:
+                off_starts.append(a)
+                off_ends.append(b)
+        judged = 0
+        for a, b, what in sorted(ranges):
+            i = max(judged, bisect.bisect_left(starts, a))
+            while i < len(texts) and starts[i] < b:
+                _, _, start, x, y = texts[i]
+                i += 1
+                k = bisect.bisect_right(off_starts, start)
+                if (not k or start >= off_ends[k - 1]) and (hit := self._shown_arg(src, x, y)):
+                    self._add_selectable(src, start, what, hit)
+            judged = max(judged, i)
+
+    @staticmethod
+    def _view_start(src: Source, pos: int) -> int:
+        """Where the SwiftUI view that the modifier at pos belongs to starts."""
+        skel, k, low = src.skel, pos, max(0, pos - 4000)
+
+        def back(k: int) -> int:
+            while k > low and skel[k - 1].isspace():
+                k -= 1
+            return k
+
+        for _ in range(60):
+            k = back(k)
+            if k <= low:
+                break
+            if skel[k - 1] in ")]}":
+                if k - 1 not in src._opens:
+                    break
+                k = src._opens[k - 1]
+                continue
+            j = k
+            while j > low and (skel[j - 1].isalnum() or skel[j - 1] == "_"):
+                j -= 1
+            if j == k:
+                break
+            k = back(j)
+            if k <= low or skel[k - 1] != ".":
+                return j
+            k -= 1
+        return k
+
+    def _scan_selectable_jsx(self, src: Source) -> None:
+        """`<Text selectable>{mnemonic}</Text>`."""
+        judged = 0
+        for m in re.finditer(r"<Text\b", src.skel):
+            if m.start() < judged:
+                continue
+            i, limit = m.end(), min(len(src.skel), m.end() + CALL_SCAN_LIMIT)
+            while i < limit and src.skel[i] != ">":
+                i = src.group_end(i) if src.skel[i] == "{" else i + 1
+            if i >= limit or src.skel[i - 1] == "/" or not re.search(
+                    r"\sselectable(?:\s*=\s*\{\s*true\s*\}|(?=[\s/]|$)(?!\s*=))", src.skel[m.end():i]):
+                continue
+            end, depth = min(len(src.skel), i + 4000), 1
+            for tag in self.JSX_TEXT.finditer(src.skel, i + 1, end):
+                depth += -1 if tag.group(0).startswith("</") else 1
+                if not depth:
+                    end = tag.start()
+                    break
+            judged, k = end, src.skel.find("{", i + 1, end)
+            while k >= 0:
+                close = src.group_end(k)
+                if hit := self._shown(src, k + 1, min(close - 1, end)):
+                    self._add_selectable(src, m.start(), "<Text selectable>", hit)
+                    break
+                k = src.skel.find("{", min(close, k + SHOWN_ARG_LIMIT), end)
+
+    def _unless_secret(self, src: Source, w: str | None, a: int, b: int) -> str | None:
+        """An ambiguous word must not turn the error for a stored or logged PIN (`emergencyPin`) into a warning."""
+        if w and AMBIGUOUS_WORD.fullmatch(w) and (hit := self._secret_hit(src, a, b)) and not hit[2]:
+            return None
+        return w
 
     # A stream or file handle: `file.outputStream().use { it.write(seed) }`, `final sink = file.openWrite()`.
     WRITER = r"\b(?:openFileOutput|outputStream|bufferedWriter|openWrite|startWrite)\s*\("
@@ -2118,9 +2872,12 @@ class Scanner:
 
     HIDDEN_DECL = re.compile(r"\b(?:private|fileprivate)\b")
 
-    def _flow_elsewhere(self, src: Source, name: str, owner: str | None) -> list[tuple[Source, str, int, int]]:
+    def _flow_elsewhere(self, src: Source, name: str, owner: str | None,
+                        pos: int = 0) -> list[tuple[Source, str, int, int]]:
         """The one definition of `name` that another file of the same language family offers here: a top-level one for
         a bare name, a member of the type `owner` names or has in this file otherwise. Nothing if two would fit."""
+        if src.lang == "js":
+            return self._flow_import(src, name, owner)
         family = self.FAMILIES.get(src.lang)
         if family is None or name in self.MEMBER_SKIP or owner == "" or self._definition(src, name) is not None:
             return []
@@ -2143,16 +2900,329 @@ class Scanner:
                     break
             self._flow_shared[family, name] = found
         found = [f for f in self._flow_shared[family, name] if f[0] is not src]
-        if not found:
-            return []
         if owner is None:
-            # A name bound here in a way _definition does not read: a loop, closure or pattern variable.
-            n = re.escape(name)
-            bound = rf"(?<![\w.]){n}\s*(?:->|,[^()\n]{{0,80}}->|:|in\b)|\b(?:final|va[lr]|let|const|catch|for)\b[^=;\n]{{0,80}}\b{n}\b"
-            fits = [] if any(self._around(src, name, bound)) else [f for f in found if f[3] is None]
+            body = self._member_body(src, pos)
+            inherited = self._hierarchy_members(src, body[2], name) if body else []
+            fits = [f for f in found if f[3] is None]
+            if not fits and not inherited or self._bound_here(src, name):
+                return []
+            if inherited:  # a member the class inherits, or an extension of it, comes before a top-level name
+                top = [f for f in fits if not self._member_body(f[0], f[2])]
+                return self._follow_member(inherited) if not top else []
         else:
             fits = [f for f in found if f[3] and (f[3] == owner or self._has_type(src, owner, f[3]))]
+            if not fits and (kind := self._type_of(src, owner)):
+                return self._follow_member(self._hierarchy_members(src, kind, name))
         return [(s, value, at, 0) for s, value, at, _ in fits] if len(fits) == 1 else []
+
+    @staticmethod
+    def _follow_member(found: list) -> list[tuple[Source, str, int, int]]:
+        """The only declaration that fits, if it has a value; several (an override, overloads) are not followed."""
+        return [(found[0][0], found[0][1], found[0][2], 0)] if len(found) == 1 and found[0][1] else []
+
+    # ---- the types of the sources: what a class inherits and which type an extension adds to
+    TYPE_KEYWORD = re.compile(r"(?<![\w.:$])(class|interface|object|protocol|mixin|enum|struct|actor|extension)\b")
+    NOT_A_TYPE = {"class", "func", "var", "let", "fun", "val", "mixin", "extends", "implements", "with", "where"}
+    TYPE_HEADER = 400   # characters of a type's header that are read
+    TYPES_FOLLOWED = 24  # types of one hierarchy
+
+    def _header(self, src: Source, i: int) -> tuple[str, int | None]:
+        """The type header from i up to its body (its `{`, or None for a type without one), without the brackets."""
+        skel, out, depth = src.skel, [], 0
+        for j in range(i, min(len(skel), i + self.TYPE_HEADER)):
+            c = skel[j]
+            if c in "(<":
+                depth += 1
+            elif c in ")>" and depth:
+                depth -= 1
+            elif depth:
+                continue
+            elif c == "{":
+                return "".join(out), j
+            elif c in ";}=":
+                break
+            elif c == "\n" and "".join(out[-40:]).rstrip()[-1:] not in (",", ":") and \
+                    not re.match(r"\s{0,40}(?:[:,{]|(?:extends|implements|with|where)\b)", skel[j + 1:j + 60]):
+                break
+            else:
+                out.append(c)
+        return "".join(out), None
+
+    def _file_types(self, src: Source) -> list[tuple[str, str, list[str], int | None]]:
+        """(keyword, type, supertypes, body) of the type declarations in a file. For an extension the type is the one
+        it extends."""
+        if not hasattr(src, "_types"):
+            out = []
+            for m in self.TYPE_KEYWORD.finditer(src.skel):
+                named = re.compile(r"[ \t]+([A-Za-z_]\w*)").match(src.skel, m.end())
+                if not named or named.group(1) in self.NOT_A_TYPE:
+                    continue
+                keyword, name = m.group(1), named.group(1)
+                head, brace = self._header(src, named.end())
+                supers: list[str] = []
+                if keyword == "extension" and src.lang == "dart":
+                    target = re.search(r"(?:^|\s)on\s+([A-Za-z_]\w*)", " on" + head if name == "on" else head)
+                    if not target:
+                        continue
+                    name = target.group(1)
+                elif src.lang in ("kt", "swift"):
+                    after = head.partition(":")[2].split(" where ")[0]
+                    supers = [w.group(1) for part in after.split(",")
+                              if (w := re.match(r"\s*(?:[A-Za-z_]\w*\s*\.\s*)*([A-Za-z_]\w*)", part))]
+                elif clause := re.search(r"(?<!\w)(?:extends|implements|with|on)(?!\w)", head):
+                    supers = [w for w in re.findall(r"[A-Za-z_]\w*", head[clause.end():]) if w not in self.NOT_A_TYPE
+                              and w != "on"]
+                out.append((keyword, name, supers, brace))
+            src._types = out
+        return src._types
+
+    def _member_body(self, src: Source, pos: int) -> tuple[int, int, str] | None:
+        """(open, end, type) of the innermost type body around pos: the type whose members stand there."""
+        if not hasattr(src, "_member_bodies"):
+            bodies = sorted((brace, src.group_end(brace), name)
+                            for _k, name, _s, brace in self._file_types(src) if brace is not None)
+            parents, stack = [], []
+            for k, (start, _end, _n) in enumerate(bodies):
+                while stack and bodies[stack[-1]][1] <= start:
+                    stack.pop()
+                parents.append(stack[-1] if stack else -1)
+                stack.append(k)
+            src._member_bodies = bodies, parents
+        bodies, parents = src._member_bodies
+        k = bisect.bisect_right(bodies, (pos, len(src.skel) + 1, "")) - 1
+        while k >= 0 and pos >= bodies[k][1]:
+            k = parents[k]
+        return bodies[k] if k >= 0 else None
+
+    def _types_of(self, family: str) -> dict[str, list]:
+        """name -> [declarations of the type, supertypes], over the files of a language family."""
+        if not hasattr(self, "_type_index"):
+            self._type_index: dict[str, dict[str, list]] = {}
+        if family not in self._type_index:
+            index: dict[str, list] = {}
+            for src in self.sources:
+                if self.FAMILIES.get(src.lang) == family:
+                    for keyword, name, supers, _brace in self._file_types(src):
+                        entry = index.setdefault(name, [0, set()])
+                        entry[0] += keyword != "extension"
+                        entry[1].update(supers)
+            self._type_index[family] = index
+        return self._type_index[family]
+
+    def _hierarchy(self, family: str, name: str) -> set[str] | None:
+        """The type and everything it inherits from. None if the sources do not declare it exactly once, or one of
+        its supertypes more than once; a supertype from a library has no members to search."""
+        types = self._types_of(family)
+        if types.get(name, (0,))[0] != 1:
+            return None
+        seen, queue = {name}, [name]
+        while queue:
+            count, supers = types.get(queue.pop(), (0, ()))
+            if count > 1:
+                return None
+            for s in supers:
+                if s not in seen:
+                    if len(seen) >= self.TYPES_FOLLOWED:
+                        return None
+                    seen.add(s)
+                    queue.append(s)
+        return seen
+
+    def _declaration(self, src: Source, pos: int, name: str) -> tuple[bool, str | None]:
+        """(whether the name at pos is declared there, the receiver if that is a Kotlin extension)."""
+        before = src.line_before(pos)
+        if src.lang == "kt" and (m := re.search(r"\b(?:fun\s+(?:<[^<>]*>\s*)?|va[lr]\s+)([A-Za-z_]\w*)"
+                                                r"(?:<[^<>]*>)?\??\.$", before)):
+            return True, m.group(1)
+        # A keyword or a type stands before a declared name.
+        word = re.search(r"(?<![\w>\]?])([\w>\]?]+)\s+$", before[-80:])
+        return bool(word) and not word.group(1).endswith(("=>", "->")) and word.group(1) not in self.DECL_NOT_TYPE, None
+
+    def _declared_value(self, src: Source, pos: int, name: str) -> str | None:
+        """What the declaration at pos gives: the value of a variable or property, or what a function returns."""
+        i = pos + len(name)
+        rest = src.skel[i:i + 300]
+        if m := re.match(r"\s*(?:<[^<>]*>\s*)?\(", rest):
+            close = src.group_end(i + m.end() - 1)
+            m = re.match(r"\s*(?:async\s*)?(?:throws\s*)?(?:(?::|->)\s*[\w<>?.]+\s*)?(?:throws\s*)?(?:async\s*)?"
+                         r"(=>|=(?![=])|\{)\s*", src.skel[close:close + 300])
+            base = close
+        else:
+            m = re.match(r"\s*(?::\s*[\w<>?.\[\]]+\s*)?(?:get\s*\(\s*\)\s*)?(=>|=(?![=])|\{)\s*", rest)
+            base = i
+        if not m:
+            return None
+        if m.group(1) == "{":
+            value = self._body_value(src, base + m.start(1))
+        else:
+            value = src.code[base + m.end():self._expr_end(src, base + m.end())]
+        return value if value and value.strip() else None
+
+    def _hierarchy_members(self, src: Source, kind: str, name: str) -> list[tuple[Source, str | None, int]]:
+        """Every declaration of `name` that the type `kind` has: its own, inherited ones and extensions, as seen
+        from src. Empty if the type cannot be resolved."""
+        family = self.FAMILIES[src.lang]
+        if name in self.MEMBER_SKIP or not (types := self._hierarchy(family, kind)):
+            return []
+        if not hasattr(self, "_member_decls"):
+            self._member_decls: dict[tuple[str, str], list] = {}
+        if (family, name) not in self._member_decls:
+            found = []
+            for other in self.sources:
+                if self.FAMILIES.get(other.lang) != family:
+                    continue
+                for p in other.positions(name):
+                    declared, receiver = self._declaration(other, p, name)
+                    if not declared:
+                        continue
+                    if receiver is None:
+                        body = self._member_body(other, p)
+                        if not body or not other.type_scope(p):
+                            continue
+                        receiver = body[2]
+                    hidden = self.HIDDEN_DECL.search(other.line_before(p)) is not None \
+                        or other.lang == "dart" and name[0] == "_"
+                    found.append((other, p, receiver, hidden))
+            self._member_decls[family, name] = found
+        fits = [(s, p) for s, p, receiver, hidden in self._member_decls[family, name]
+                if receiver in types and (s is src or not hidden)]
+        if len(fits) != 1:  # only the one that may be followed is read
+            return [(s, None, p) for s, p in fits]
+        return [(fits[0][0], self._declared_value(*fits[0], name), fits[0][1])]
+
+    def _type_of(self, src: Source, owner: str) -> str | None:
+        """The type of `owner`: the one this file declares it with or makes it with, or `owner` itself when it is a
+        type. None if there are several."""
+        if not owner:
+            return None
+        cache = src.__dict__.setdefault("_kinds", {})
+        if owner not in cache:
+            cache[owner] = self._find_type(src, owner)
+        return cache[owner]
+
+    def _find_type(self, src: Source, owner: str) -> str | None:
+        n = re.escape(owner)
+        kinds = set()
+        for m in self._around(src, owner, rf"(?<![\w.]){n}\s*:\s*([A-Z]\w*)|(?<![\w.]){n}\s*(?::[^=\n]{{0,60}})?=\s*"
+                                          rf"(?:new\s+|const\s+)?([A-Z]\w*)\s*\(|\b([A-Z]\w*)\??\s+{n}\b"):
+            kinds.add(m.group(1) or m.group(2) or m.group(3))
+        if not kinds and owner in self._types_of(self.FAMILIES[src.lang]):
+            return owner
+        return kinds.pop() if len(kinds) == 1 else None
+
+    # ---- a JS/TS helper in another file: an exported top-level definition that this file imports by name
+    JS_IMPORT = re.compile(r"""(?m)^[ \t]*import\s+(?:[A-Za-z_$][\w$]*\s*,\s*)?\{([^{}]*)\}\s*from\s*(['"])(\.[^'"\n]*)\2""")
+    JS_SUFFIXES = (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs")
+
+    def _imports(self, src: Source) -> dict[str, list[tuple[str, str]]]:
+        """Local name -> [(exported name, relative module)] of the named imports of a file."""
+        if not hasattr(src, "_imported"):
+            out: dict[str, list[tuple[str, str]]] = {}
+            for m in self.JS_IMPORT.finditer(src.code):
+                if not src.skel[m.start():m.start(1)].lstrip().startswith("import"):
+                    continue
+                for item in m.group(1).split(","):
+                    if got := re.fullmatch(r"\s*([A-Za-z_]\w*)(?:\s+as\s+([A-Za-z_]\w*))?\s*", item):
+                        out.setdefault(got.group(2) or got.group(1), []).append((got.group(1), m.group(3)))
+            src._imported = out
+        return src._imported
+
+    def _module(self, src: Source, spec: str) -> Source | None:
+        """The one scanned file a relative import names."""
+        if not hasattr(self, "_by_path"):
+            self._by_path = {os.path.normpath(s.path): s for s in self.sources if s.lang == "js"}
+        base = os.path.normpath(os.path.join(os.path.dirname(src.path), spec))
+        stem = base[:-3] if base.endswith(".js") else base  # TypeScript imports `./x.js` for x.ts
+        names = [base, *(stem + e for e in self.JS_SUFFIXES),
+                 *(os.path.join(base, "index" + e) for e in self.JS_SUFFIXES)]
+        found = {p: self._by_path[p] for p in names if p in self._by_path}
+        return next(iter(found.values())) if len(found) == 1 else None
+
+    def _exported(self, src: Source, name: str) -> tuple[str, int] | None:
+        """(value, position) of the only top-level definition of `name` that a module exports."""
+        n = re.escape(name)
+        listed = any(re.search(rf"(?<![\w$])(?<!\bas ){n}(?![\w$])(?!\s+as\b)", m.group(1))
+                     for m in re.finditer(r"(?m)^[ \t]*export\s*\{([^{}]*)\}(?!\s*from\b)", src.skel))
+        found = []
+        for p in src.positions(name)[:self.SECRET_USES]:
+            head = re.search(r"(?:^|[;}])[ \t]*(export[ \t]+(?:default[ \t]+)?)?(?:(?:async[ \t]+)?function\b(?:[ \t]*\*)?|"
+                             r"const|let|var)[ \t]*$", src.line_before(p))
+            if head and src.type_scope(p) and not self._member_body(src, p):
+                found.append((p, head.group(1) is not None or listed, "function" in head.group(0)))
+        if len(found) != 1 or not found[0][1] or self._varies(src, name, members=True):
+            return None
+        p, _exported, function = found[0]
+        i = p + len(name)
+        if function:
+            m = re.compile(r"\s*(?:<[^<>()]*>\s*)?\(").match(src.skel, i)
+            if not m:
+                return None
+            close = src.group_end(m.end() - 1)
+            m = re.compile(r"\s*(?::\s*[\w<>\[\] |.]+?)?\s*\{").match(src.skel, close, close + 200)
+            value = self._body_value(src, m.end() - 1) if m else None
+            return (value, src.code.find(value, close)) if value else None
+        m = re.compile(r"\s*(?::[^=\n]{0,80})?=(?![=>])\s*").match(src.skel, i)
+        if not m:
+            return None
+        start, end = m.end(), self._expr_end(src, m.end())
+        if arrow := re.compile(r"(?:async\s+)?(?:\([^()]*\)|[A-Za-z_]\w*)\s*(?::\s*[\w<>\[\] |.]{1,80}?)?\s*=>\s*") \
+                .match(src.skel, start, end):
+            start = arrow.end()
+            if src.skel[start:start + 1] == "{":  # only what it returns, not every word of its body
+                value = self._body_value(src, start)
+                return (value, src.code.find(value, start)) if value else None
+        value = src.code[start:end]
+        return (value, start) if value.strip() else None
+
+    def _shadowed(self, src: Source, name: str) -> bool:
+        """Whether this JS file may bind `name` itself: a declaration, or a parameter of a function."""
+        n = re.escape(name)
+        if len(src.positions(name)) > self.SECRET_USES or any(self._around(
+                src, name, rf"\b(?:const|let|var|function|class|catch)\b[^=;\n(]{{0,80}}(?<![\w$]){n}(?![\w$])|"
+                           rf"\b(?:const|let|var)\s+[\[{{][^=;]{{0,200}}(?<![\w$]){n}(?![\w$])|"
+                           rf"(?<![\w$.]){n}\s*=>|\bcatch\s*\(\s*{n}\b")):
+            return True
+        for p in src.positions(name):
+            # The `(` this place is an argument or parameter of, looked for a little way back.
+            depth = 0
+            for i in range(p - 1, max(-1, p - 300), -1):
+                c = src.skel[i]
+                if c == ")":
+                    depth += 1
+                elif c == "(":
+                    if depth == 0:
+                        tail = src.skel[src.group_end(i):src.group_end(i) + 100]
+                        if re.match(r"\s*(?::\s*[\w<>\[\] |.]+?)?\s*(?:=>|\{)", tail):
+                            return True
+                        break
+                    depth -= 1
+        return False
+
+    def _flow_import(self, src: Source, name: str, owner: str | None) -> list[tuple[Source, str, int, int]]:
+        """The exported definition behind a bare name that a JS/TS file imports from another file of the app."""
+        cache = src.__dict__.setdefault("_followed_imports", {})
+        if owner is None and name not in cache:
+            cache[name] = self._find_import(src, name)
+        return cache[name] if owner is None else []
+
+    def _find_import(self, src: Source, name: str) -> list[tuple[Source, str, int, int]]:
+        imports = self._imports(src).get(name, [])
+        if len(imports) != 1 or self._shadowed(src, name):
+            return []
+        exported, spec = imports[0]
+        other = self._module(src, spec)
+        if other is None or other is src or not (got := self._exported(other, exported)):
+            return []
+        return [(other, got[0], max(got[1], 0), 0)]
+
+    def _bound_here(self, src: Source, name: str) -> bool:
+        """A name bound in this file in a way _definition does not read: a loop, closure or pattern variable."""
+        cache = src.__dict__.setdefault("_bound", {})
+        if name not in cache:
+            n = re.escape(name)
+            bound = rf"(?<![\w.]){n}\s*(?:->|,[^()\n]{{0,80}}->|:|in\b)|\b(?:final|va[lr]|let|const|catch|for)\b[^=;\n]{{0,80}}\b{n}\b"
+            cache[name] = any(self._around(src, name, bound))
+        return cache[name]
 
     def _has_type(self, src: Source, name: str, type_name: str) -> bool:
         """Whether this file declares `name` with that type or makes it with that constructor."""
@@ -2183,7 +3253,7 @@ class Scanner:
         for d, scope in src._ctor_params.get(name, ()):
             if scope and scope[0] <= pos < scope[1]:
                 out += [(s, t, p, 1) for s, t, p in self._site_values(src, d, name, scope[2])]
-        return out or self._flow_elsewhere(src, name, owner)
+        return out or self._flow_elsewhere(src, name, owner, pos)
 
     # `${names.file()}` in a string: the whole chain, next to the first name that INTERP takes from it.
     INTERP_CHAIN = re.compile(r"(?:\$\{|\\\()\s*([A-Za-z_][\w?!]*(?:\([\w, ]*\))?(?:\.[A-Za-z_]\w*(?:\([\w, ]*\))?)+)\s*[})]")
@@ -2479,7 +3549,8 @@ class Scanner:
         d = self._flow_def(defs, name, pos)
         return d[2] if d else None
 
-    def _secret_hit(self, src: Source, a: int, b: int, names: list[str] | None = None, clipboard: bool = False):
+    def _secret_hit(self, src: Source, a: int, b: int, names: list[str] | None = None, clipboard: bool = False,
+                    skip_device: bool = False):
         """(name, what it holds, severity) for the first secret variable among the names in src[a:b], or None."""
         defs = self._flow(src)  # empty for languages without data flow: there the name itself decides
         if names is None:
@@ -2489,7 +3560,7 @@ class Scanner:
             kind = d[2] if d is not None and d[2] and d[4] else self._secret_kind(n)  # an alias, or the secret itself
             if d is not None and d[6]:
                 continue  # `final seed = address.hashCode`
-            if kind and not (clipboard and kind[1]):
+            if kind and not (clipboard and kind[1]) and not (skip_device and kind[0] == "the device secret"):
                 return n, kind[0], kind[1]
         return None
 
@@ -2670,9 +3741,21 @@ class Scanner:
             self.add_at("pin-keyboard", src, start, f"{src.text[start:src.text.index('(', start)].strip()} for a PIN/seed: {'; '.join(problems)}",
                         severity="warning")
 
+    # The value of a Keychain item: `query[kSecValueData as String] = v`, `[kSecValueData as String: v]` and the
+    # Objective-C forms. Bounded, so that a long line stays linear.
+    KEYCHAIN_VALUE = tuple(re.compile(p) for p in (
+        r"kSecValueData\b(?:\s+as\s+(?:CF)?String)?\s*\]\s*=(?!=)\s*([^\n;]{1,300})",
+        r"kSecValueData\b[^:\n,\]]{0,60}:\s*([^,\]\n]{1,300})",
+        r"CFDictionarySetValue\s*\(\s*[^,\n]{1,80},\s*kSecValueData\s*,\s*([^\n;]{1,300}?)\)\s*;",
+        r"setObject\s*:\s*([^\n;]{1,300}?)\sforKey\s*:\s*(?:\([^)\n]{0,40}\)\s*)?kSecValueData\b",
+    ))
+
     def _scan_keychain(self, src: Source) -> None:
         if src.lang not in ("swift", "objc"):
             return
+        for form in self.KEYCHAIN_VALUE:
+            for m in form.finditer(src.skel):
+                self._judge_secure(src, m.start(), m.start(1), m.end(1), "The Keychain value (kSecValueData)")
         attr = r"kSecAttr(?:Service|Account|Label|ApplicationTag|ApplicationLabel|Generic)\b"
         ident = r"(?:\s+as\s+String|\s+as\s+CFString)?"
         forms = (
@@ -3541,6 +4624,13 @@ class Scanner:
                     el.get(A + "id", "").rsplit("/", 1)[-1] + " " + el.get(A + "hint", ""))
             only_field = sum(is_pin(e) for e in root.iter()) == 1
             for el in root.iter():
+                if el.get(A + "textIsSelectable") == "true":  # only the id says what the text will be
+                    shown = el.get(A + "id", "").rsplit("/", 1)[-1]
+                    if _seed_chain([shown]):
+                        pos = text.find(el.get(A + "id", ""))
+                        self.add("clipboard-seed", lp, text[:pos].count("\n") + 1 if pos >= 0 else None,
+                                 f"textIsSelectable shows '{shown}' as selectable text, so the seed phrase can be "
+                                 "copied to the clipboard", severity="warning")
                 tag = el.tag.split(".")[-1]
                 by_type = is_pin(el)
                 if not by_type and not named_pin(el):
