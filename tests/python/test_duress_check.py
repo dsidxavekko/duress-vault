@@ -1375,6 +1375,55 @@ let e = VaultConfig(deviceSecret: s, minUnlockMs: slowest)
         # A name two files define differently is not guessed.
         self.assertEqual(sorted(got), [("unlock-padding", 1), ("unlock-padding", 2)])
 
+    def test_reassigned_or_shadowed_constant_is_not_guessed(self):
+        self.assertEqual(self.findings("lib/cfg.dart", """\
+var ms = 0;
+void tune() { ms = 900; }
+final a = VaultConfig(deviceSecret: s, minUnlockMs: ms);
+var step = 100;
+void more() { step += 800; }
+final b = VaultConfig(deviceSecret: s, minUnlockMs: step);
+const wait = 100;
+VaultConfig c(int wait) => VaultConfig(deviceSecret: s, minUnlockMs: wait);
+void d() { final n = 100; use(n); }
+void e() { final n = 900; VaultConfig(deviceSecret: s, minUnlockMs: n); }
+"""), [])
+        self.assertEqual(self.findings("android/app/src/main/kotlin/w/Cfg.kt", """\
+const val wait = 100L
+fun a(wait: Long) = VaultConfig(deviceSecret = s, minUnlockMs = wait.toULong())
+"""), [])
+
+    def test_constant_used_as_a_named_argument_is_still_judged(self):
+        self.assertEqual(self.findings("android/app/src/main/kotlin/w/Cfg.kt", """\
+const val minUnlockMs = 100uL
+val a = VaultConfig(
+    deviceSecret = s,
+    minUnlockMs = minUnlockMs,
+)
+"""), [("unlock-padding", "warning", 2)])
+
+    def test_reassigned_member_of_another_file_is_not_guessed(self):
+        app = good_app()
+        app["lib/limits.dart"] = "class Limits { static var minMs = 0; static void slow() { minMs = 900; } }\n"
+        app["lib/cfg.dart"] = "final a = VaultConfig(deviceSecret: s, minUnlockMs: Limits.minMs);\n"
+        self.assertEqual([f.rule for f in scan(app) if f.path.endswith("cfg.dart")], [])
+        app["lib/limits.dart"] = "class Limits { static var minMs = 0; }\n"
+        self.assertEqual([f.rule for f in scan(app) if f.path.endswith("cfg.dart")], ["unlock-padding"])
+
+    def test_kdf_values_the_library_refuses(self):
+        self.assertEqual(self.findings("lib/cfg.dart", """\
+final a = KdfConfig(mCostKib: 65536, tCost: 3, pCost: 4);
+final b = KdfConfig(mCostKib: 65536, tCost: 3, pCost: 5);
+final c = KdfConfig(mCostKib: 65536, tCost: 3, pCost: 0);
+final d = KdfConfig(mCostKib: 262144, tCost: 8, pCost: 1);
+final e = KdfConfig(mCostKib: 262145, tCost: 3, pCost: 1);
+final f = KdfConfig(mCostKib: 65536, tCost: 9, pCost: 1);
+"""), [("weak-kdf", "warning", n) for n in (2, 3, 5, 6)])
+        self.assertEqual(self.findings("android/app/src/main/kotlin/w/Cfg.kt", """\
+val a = KdfConfig(65536u, 3u, 8u)
+fun f(k: KdfConfig) { k.pCost = 9u }
+"""), [("weak-kdf", "warning", 1), ("weak-kdf", "warning", 2)])
+
     def test_constants_cycles_and_long_input_stay_fast(self):
         long_sum = " + ".join(["1"] * 5000)
         nested = "(" * 3000 + "1" + ")" * 3000
@@ -1832,6 +1881,35 @@ Future<void> b(TextEditingController controller) async {
   print(v);
 }
 """), [("log-leak", 4)])
+
+    def test_getter_that_returns_the_secret(self):
+        self.assertEqual(self.flow("lib/q.dart", """\
+void a(Vault vault) {
+  print(getPin());
+  print(vault.readPin());
+  print('pin ${getPin()}');
+  print(clearPin());
+  print(getPin().length);
+  print('${getPin().length}');
+  print(getPinLength());
+  print(getPin(hint));
+}
+"""), [("log-leak", 2), ("log-leak", 3), ("log-leak", 4)])
+
+    def test_comparison_hides_only_its_own_operand(self):
+        self.assertEqual(self.flow("lib/r.dart", """\
+void a(String pin, String other, bool ok) {
+  log(ok == true, pin);
+  log(other == '' ? pin : other);
+  log('x' + (other == 'a').toString() + pin);
+  print('${other == '' ? pin : 1}');
+  log(pin == other);
+  log(pin?.trim() == other, ok);
+  log(hash(pin) == other);
+  log(ok ? pin == other : false);
+  print('same: ${pin == other}');
+}
+"""), [("log-leak", n) for n in (2, 3, 4, 5)])
 
     def test_dart_non_secret_is_silent(self):
         self.assertEqual(self.flow("lib/h.dart", """\
