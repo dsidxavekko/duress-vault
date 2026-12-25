@@ -87,6 +87,9 @@ Any such error is `Corrupt` (fail closed, R5). Rules that need the slot's own in
 a `Panic` whose `decoy_index` is its own slot is malformed (§5 step 6), and a directory entry naming the primary's own
 slot fails the directory check (§5).
 
+A writer MUST put the primary's own index in every `wipe` list: a reader wipes only what the list names, so without it the
+panic PIN would open the decoy and leave the real profile. It MUST NOT name `decoy_index` or the panic slot itself.
+
 ## 4. KDF (R2, R3, R13)
 
 `K = Argon2id(password = PIN, salt = header.salt, m = m_cost_kib, t = t_cost, p = p_cost, secret = KS, out = 32)`,
@@ -512,5 +515,7 @@ envelopes, a panic slot whose payload is damaged, and a PIN change from a panic 
 entry of `unlocks`. Each vector carries a
 `missed_envelope` known answer for the dummy payload key derived as above. The independent Python reference
 (`reference/python`) reads and unlocks v1 and v2 files and checks every vector
-(`python3 -I reference/python/check_vectors.py`). Passing the vectors shows format interoperability only; it does
+(`python3 -I reference/python/check_vectors.py`). The files in `test-vectors/v2-python/` go the other way: a Python writer
+(`reference/python/write_v2.py`) builds them from this specification without the library, and the Rust tests unlock and
+manage them. Their `slots` give the layout instead of `setup`. Passing the vectors shows format interoperability only; it does
 not establish v2 timing or security properties.

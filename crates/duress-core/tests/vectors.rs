@@ -1,4 +1,5 @@
-//! Conformance with `test-vectors/v1` and the experimental `test-vectors/v2`. The unlock check needs no special features and is what other
+//! Conformance with `test-vectors/v1`, the experimental `test-vectors/v2` and `test-vectors/v2-python`, files that this
+//! library did not write. The unlock check needs no special features and is what other
 //! implementations should replicate; the regeneration check runs with `--features insecure-test-rng`.
 
 use std::path::PathBuf;
@@ -26,7 +27,8 @@ fn vectors_in(version: &str) -> Vec<(PathBuf, Value)> {
         })
         .collect();
     out.sort_by(|a, b| a.0.cmp(&b.0));
-    assert!(out.len() >= if version == "v1" { 4 } else { 8 }, "test vectors missing in {}", dir.display());
+    let least = if version == "v2" { 8 } else { 4 };
+    assert!(out.len() >= least, "test vectors missing in {}", dir.display());
     out
 }
 
@@ -50,6 +52,82 @@ fn stored_files_unlock_as_recorded() {
 fn v2_stored_files_unlock_as_recorded() {
     check_unlocks("v2", V2_FILE_LEN, 2);
     assert_eq!(V2_FILE_LEN, 16_929);
+}
+
+/// Files built by `reference/python/write_v2.py` from the specification alone.
+#[test]
+fn v2_files_from_the_python_writer_unlock_as_recorded() {
+    check_unlocks("v2-python", V2_FILE_LEN, 2);
+}
+
+/// The same files under management: the directory, the panic links and the session change count mean the same here.
+#[test]
+fn v2_files_from_the_python_writer_can_be_managed() {
+    for (path, v) in vectors_in("v2-python") {
+        let at = path.display();
+        let device_secret = v["device_secret"].as_str().map(|h| <[u8; 32]>::try_from(hex::decode(h).unwrap()).unwrap());
+        let open = || {
+            let st = Arc::new(MemoryStorage::new());
+            st.replace(Some(hex::decode(v["file"].as_str().unwrap()).unwrap()));
+            Vault::new(
+                st,
+                VaultOptions { device_secret, min_unlock_duration: Duration::ZERO, allow_without_device_secret: true },
+            )
+        };
+        let slots = v["slots"].as_array().unwrap();
+        let of = |kind: &str| slots.iter().find(|s| s["kind"] == kind);
+        let pin = |s: &Value| s["pin"].as_str().unwrap().as_bytes().to_vec();
+        let real = of("primary").unwrap();
+
+        let vault = open();
+        if slots.iter().any(|s| s["damaged"] == true) {
+            assert!(matches!(vault.open_admin(&pin(real)), Err(Error::Corrupt)), "{at}: the directory check");
+            continue;
+        }
+        let mut admin = vault.open_admin(&pin(real)).unwrap();
+        assert_eq!(hex::encode(admin.session().secret()), real["secret"].as_str().unwrap(), "{at}");
+        let listed: Vec<Value> = admin
+            .profiles()
+            .unwrap()
+            .iter()
+            .map(|p| match p.kind {
+                ProfileKind::Decoy => {
+                    serde_json::json!({"index": p.id.to_raw(), "kind": "decoy", "secret": hex::encode(&admin.read_decoy(p.id).unwrap().secret)})
+                }
+                ProfileKind::Panic => {
+                    serde_json::json!({"index": p.id.to_raw(), "kind": "panic", "opens": p.opens.unwrap().to_raw()})
+                }
+            })
+            .collect();
+        let expected: Vec<Value> = slots
+            .iter()
+            .filter(|s| s["kind"] != "primary")
+            .map(|s| match s["kind"] == "decoy" {
+                true => serde_json::json!({"index": s["index"], "kind": "decoy", "secret": s["secret"]}),
+                false => serde_json::json!({"index": s["index"], "kind": "panic", "opens": s["opens"]}),
+            })
+            .collect();
+        assert_eq!(listed, expected, "{at}");
+        // A new PIN for the decoy re-points the panic slot, which only works if its key is where it is expected.
+        let decoy = of("decoy").unwrap();
+        let id = ProfileId::from_raw(decoy["index"].as_u64().unwrap() as u8);
+        admin.change_pin(PinTarget::Profile(id), b"new decoy PIN").unwrap();
+        admin.session_mut().save(Profile::new(b"saved".to_vec(), vec![])).unwrap();
+        assert_eq!(vault.unlock(&pin(real)).unwrap().secret(), b"saved", "{at}");
+        assert_eq!(hex::encode(vault.unlock(b"new decoy PIN").unwrap().secret()), decoy["secret"], "{at}");
+        if let Some(panic) = of("panic") {
+            assert!(vault.unlock(&pin(panic)).is_ok(), "{at}");
+            assert!(matches!(vault.unlock(&pin(real)), Err(Error::InvalidPin)), "{at}: the panic PIN wiped");
+        }
+
+        // The stored count limits the changes a session may still make.
+        let used = v["session_rotations"].as_u64().unwrap().min(u64::from(MAX_SESSION_ROTATIONS));
+        let mut session = open().unlock(&pin(decoy)).unwrap();
+        for n in used..u64::from(MAX_SESSION_ROTATIONS) {
+            session.change_pin(format!("change {n}").as_bytes()).unwrap();
+        }
+        assert!(matches!(session.change_pin(b"one more"), Err(Error::PinChangeLimit)), "{at}");
+    }
 }
 
 /// The envelope-miss dummy payload key is a pure function of the candidate slot key (SPEC, experimental v2).
@@ -80,7 +158,13 @@ fn check_unlocks(version: &str, file_len: usize, format_version: u64) {
         );
         for expected in v["unlocks"].as_array().unwrap() {
             let pin = expected["pin"].as_str().unwrap();
-            assert_eq!(&result(&vault, pin), expected, "{} pin {pin}", path.display());
+            let mut got = result(&vault, pin);
+            if let Some(name) = expected.get("blob_name_db") {
+                // Only a profile that opened has it, and none of these unlocks wipes that profile.
+                got["blob_name_db"] = vault.unlock(pin.as_bytes()).unwrap().blob_name("db").into();
+                assert_eq!(&got["blob_name_db"], name, "{} pin {pin}", path.display());
+            }
+            assert_eq!(&got, expected, "{} pin {pin}", path.display());
         }
     }
 }
