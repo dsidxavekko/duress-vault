@@ -1,4 +1,4 @@
-"""Runs test-vectors/v1, test-vectors/v2 and test-vectors/v2-python through the independent Python reference.
+"""Runs the files in test-vectors (v1, v1-python, v2, v2-python) through the independent Python reference.
 
     python3 -I reference/python/check_vectors.py
 """
@@ -21,7 +21,7 @@ ROTATION_FIELDS = ("session_rotations", "session_rotations_after_unlocks")
 
 def rotation_fields_problem(v):
     """Both fields are required in a v2 vector and belong to no v1 vector. Returns what is wrong, or None."""
-    if v["format_version"] != 2:
+    if v.get("format_version", 1) != 2:
         return "v1 vector with v2 fields" if any(k in v for k in ROTATION_FIELDS) else None
     missing = [k for k in ROTATION_FIELDS if k not in v]
     if missing:
@@ -37,7 +37,7 @@ def rotation_fields_problem(v):
 def main():
     primitives.self_test()
     paths = []
-    for version in ("v1", "v2", "v2-python"):
+    for version in ("v1", "v1-python", "v2", "v2-python"):
         found = sorted(glob.glob(os.path.join(ROOT, "test-vectors", version, "*.json")))
         assert found, f"no {version} test vectors found"
         paths += found
@@ -46,7 +46,7 @@ def main():
         v = json.load(open(path))
         ds = bytes.fromhex(v["device_secret"]) if v["device_secret"] else None
         file = bytes.fromhex(v["file"])
-        if file[0] != v["format_version"] or len(file) != (V2_FILE_LEN if file[0] == 2 else FILE_LEN):
+        if file[0] != v.get("format_version", 1) or len(file) != (V2_FILE_LEN if file[0] == 2 else FILE_LEN):
             failures += 1
             print(f"FAIL {v['name']}: format version or length")
         if "missed_envelope" in v:  # envelope-miss dummy key known answer (experimental v2)
@@ -62,7 +62,7 @@ def main():
         if problem:
             failures += 1
             print(f"FAIL {v['name']}: {problem}")
-        elif v["format_version"] == 2:
+        elif v.get("format_version", 1) == 2:
             counts = v["session_rotations_after_unlocks"]
             stored = vault._load()["rotations"]
             if stored != v["session_rotations"]:
@@ -86,7 +86,7 @@ def main():
                 if stored != counts[n]:
                     failures += 1
                     print(f"FAIL {v['name']} pin {pin}: session_rotations is {stored}, expected {counts[n]}")
-        print(f"{'ok  ' if not failures else '    '} v{v['format_version']} {v['name']} ({len(v['unlocks'])} unlocks, {time.monotonic() - t0:.1f}s)")
+        print(f"{'ok  ' if not failures else '    '} v{v.get('format_version', 1)} {v['name']} ({len(v['unlocks'])} unlocks, {time.monotonic() - t0:.1f}s)")
     if failures:
         sys.exit(f"{failures} mismatches")
     print("all test vectors match the independent reference")

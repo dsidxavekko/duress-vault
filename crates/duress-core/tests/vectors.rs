@@ -1,5 +1,5 @@
-//! Conformance with `test-vectors/v1`, the experimental `test-vectors/v2` and `test-vectors/v2-python`, files that this
-//! library did not write. The unlock check needs no special features and is what other
+//! Conformance with `test-vectors/v1`, the experimental `test-vectors/v2`, and `v1-python` and `v2-python` there: files
+//! that this library did not write. The unlock check needs no special features and is what other
 //! implementations should replicate; the regeneration check runs with `--features insecure-test-rng`.
 
 use std::path::PathBuf;
@@ -54,16 +54,32 @@ fn v2_stored_files_unlock_as_recorded() {
     assert_eq!(V2_FILE_LEN, 16_929);
 }
 
-/// Files built by `reference/python/write_v2.py` from the specification alone.
+/// Files built by `reference/python/write_v1.py` from the specification alone.
+#[test]
+fn files_from_the_python_writer_unlock_as_recorded() {
+    check_unlocks("v1-python", FILE_LEN, 1);
+}
+
+#[test]
+fn files_from_the_python_writer_can_be_managed() {
+    check_management("v1-python");
+}
+
+/// The same for `reference/python/write_v2.py`.
 #[test]
 fn v2_files_from_the_python_writer_unlock_as_recorded() {
     check_unlocks("v2-python", V2_FILE_LEN, 2);
 }
 
-/// The same files under management: the directory, the panic links and the session change count mean the same here.
 #[test]
 fn v2_files_from_the_python_writer_can_be_managed() {
-    for (path, v) in vectors_in("v2-python") {
+    check_management("v2-python");
+}
+
+/// The files of a Python writer under management: the directory, the panic links and, in v2, the session change count
+/// mean the same here.
+fn check_management(folder: &str) {
+    for (path, v) in vectors_in(folder) {
         let at = path.display();
         let device_secret = v["device_secret"].as_str().map(|h| <[u8; 32]>::try_from(hex::decode(h).unwrap()).unwrap());
         let open = || {
@@ -121,7 +137,8 @@ fn v2_files_from_the_python_writer_can_be_managed() {
         }
 
         // The stored count limits the changes a session may still make.
-        let used = v["session_rotations"].as_u64().unwrap().min(u64::from(MAX_SESSION_ROTATIONS));
+        let Some(used) = v["session_rotations"].as_u64() else { continue };
+        let used = used.min(u64::from(MAX_SESSION_ROTATIONS));
         let mut session = open().unlock(&pin(decoy)).unwrap();
         for n in used..u64::from(MAX_SESSION_ROTATIONS) {
             session.change_pin(format!("change {n}").as_bytes()).unwrap();
@@ -147,7 +164,7 @@ fn check_unlocks(version: &str, file_len: usize, format_version: u64) {
     for (path, v) in vectors_in(version) {
         let file = hex::decode(v["file"].as_str().unwrap()).unwrap();
         assert_eq!(file.len(), file_len, "{}", path.display());
-        assert_eq!(v["format_version"], format_version, "{}", path.display());
+        assert_eq!(v["format_version"].as_u64().unwrap_or(1), format_version, "{}", path.display());
         assert_eq!(u64::from(file[0]), format_version, "{}", path.display());
         let device_secret = v["device_secret"].as_str().map(|h| <[u8; 32]>::try_from(hex::decode(h).unwrap()).unwrap());
         let st = Arc::new(MemoryStorage::new());

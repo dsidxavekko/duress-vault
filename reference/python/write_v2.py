@@ -1,62 +1,23 @@
 """Independent writer of format v2 files, written from docs/SPEC.md only: it builds each file from its layout and does
-not migrate a v1 file as the library does. With no arguments it writes test-vectors/v2-python/*.json; `--check`
-compares them with a fresh run instead.
+not migrate a v1 file as the library does. The parts that v2 shares with v1 come from write_v1.py. With no arguments it
+writes test-vectors/v2-python/*.json; `--check` compares them with a fresh run instead.
 
     python3 -I reference/python/write_v2.py [--check]
 
 Test use only: the random bytes come from a fixed seed, and pure Python is slow and not constant-time.
 """
 
-import hashlib
-import hmac
-import json
 import os
 import struct
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from primitives import argon2id, hkdf_sha256, xchacha_seal  # noqa: E402
+from write_v1 import (CORRUPT, INVALID, SEALED_SLOT_LEN, SLOTS, Random, damage, decoy, panic, primary, run,  # noqa: E402
+                      slot_plaintext)
+from write_v1 import vector as v1_vector  # noqa: E402
 
-OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "test-vectors", "v2-python")
-SLOTS = 4
-PLAINTEXT_LEN = 4096
-SEALED_SLOT_LEN = 24 + PLAINTEXT_LEN + 16
 ENVELOPE_LEN = 24 + 32 + 16
-KINDS = {"primary": 1, "decoy": 2, "panic": 3}
-
-
-class Random:
-    """SHAKE-256 of the seed, read as a stream. Every nonce, key and filler comes from here."""
-
-    def __init__(self, seed):
-        self.data, self.pos = hashlib.shake_256(b"duress-vault write_v2" + seed).digest(1 << 16), 0
-
-    def take(self, n):
-        assert self.pos + n <= len(self.data), "not enough random bytes"
-        self.pos += n
-        return self.data[self.pos - n:self.pos]
-
-
-def prefixed(data):
-    return struct.pack("<I", len(data)) + data
-
-
-def slot_plaintext(slot, slots, data_keys, storage_keys):
-    """SPEC §3.1. In v2 the keys in the directory and in panic slots are data keys."""
-    if slot["kind"] == "panic":
-        # The slots this PIN destroys: the primary, always, and the decoys it names.
-        wipe = [i for i, s in slots.items() if s["kind"] == "primary"] + slot["also_wipe"]
-        body = bytes([slot["opens"]]) + data_keys[slot["opens"]] + bytes([len(wipe)]) + bytes(wipe)
-    else:
-        body = storage_keys[slot["index"]] + prefixed(slot["secret"]) + prefixed(slot["settings"])
-    if slot["kind"] == "primary":
-        others = [s for s in slots.values() if s["kind"] != "primary"]
-        body += bytes([len(others)])
-        for s in others:
-            body += bytes([s["index"], KINDS[s["kind"]]]) + data_keys[s["index"]]
-    plaintext = bytes([KINDS[slot["kind"]]]) + prefixed(body)
-    assert len(plaintext) <= PLAINTEXT_LEN
-    return plaintext.ljust(PLAINTEXT_LEN, b"\0")
 
 
 def write_file(sc):
@@ -81,9 +42,7 @@ def write_file(sc):
         pin_key = hkdf_sha256(argon2id(slots[i]["pin"].encode(), salt, t, m, p, 32, secret=kdf_secret), None,
                               b"duress/v1/slot-key")
         payload = xchacha_seal(data_keys[i], rnd.take(24), aad, slot_plaintext(slots[i], slots, data_keys, storage_keys))
-        if slots[i].get("damaged"):
-            payload = payload[:100] + bytes([payload[100] ^ 1]) + payload[101:]
-        payloads.append(payload)
+        payloads.append(damage(payload) if slots[i].get("damaged") else payload)
         envelopes.append(xchacha_seal(pin_key, rnd.take(24), aad + b"/pin-wrap", data_keys[i]))
 
     header = params + struct.pack("<2I", sc["max_attempts"], sc["failed_attempts"]) + salt
@@ -91,20 +50,6 @@ def write_file(sc):
     outer_key = hkdf_sha256(device_secret or bytes(32), b"duress/v1/outer", b"outer-key")
     return b"\x02" + xchacha_seal(outer_key, rnd.take(24), b"\x02", inner), storage_keys
 
-
-def primary(index, pin, secret, settings=b"", **more):
-    return {"index": index, "kind": "primary", "pin": pin, "secret": secret, "settings": settings, **more}
-
-
-def decoy(index, pin, secret, settings=b"", **more):
-    return {"index": index, "kind": "decoy", "pin": pin, "secret": secret, "settings": settings, **more}
-
-
-def panic(index, pin, opens, also_wipe=(), **more):
-    return {"index": index, "kind": "panic", "pin": pin, "opens": opens, "also_wipe": list(also_wipe), **more}
-
-
-INVALID, CORRUPT = "invalid_pin", "corrupt"
 
 # `unlocks`: the PIN, then the slot whose profile it opens or the error, then the stored session_rotations. Written down
 # by hand from the specification, not computed.
@@ -155,58 +100,13 @@ SCENARIOS = [
 
 
 def vector(sc):
-    file, storage_keys = write_file(sc)
-    slots = {s["index"]: s for s in sc["slots"]}
-
-    def outcome(pin, result):
-        if isinstance(result, str):
-            return {"pin": pin, "result": result}
-        s = slots[result]
-        # Shows which storage key the profile has (SPEC §8).
-        name = hmac.new(storage_keys[result], b"duress/v1/blob-name" + b"db", hashlib.sha256).digest()[:16].hex()
-        return {"pin": pin, "result": "ok", "secret": s["secret"].hex(), "settings": s["settings"].hex(),
-                "blob_name_db": name}
-
-    m, t, p = sc["kdf"]
     return {
-        "name": sc["name"],
-        "description": sc["description"],
+        **v1_vector(sc, write_file),
         "format_version": 2,
-        "seed": sc["seed"].hex(),
-        "device_secret": sc["device_secret"].hex() if sc["device_secret"] else None,
-        "kdf": {"m_cost_kib": m, "t_cost": t, "p_cost": p},
-        "max_attempts": sc["max_attempts"],
-        "failed_attempts": sc["failed_attempts"],
-        "slots": [{k: v.hex() if isinstance(v, bytes) else v for k, v in s.items()} for s in sc["slots"]],
         "session_rotations": sc["session_rotations"],
-        "file": file.hex(),
-        "unlocks": [outcome(pin, result) for pin, result, _ in sc["unlocks"]],
         "session_rotations_after_unlocks": [count for _, _, count in sc["unlocks"]],
     }
 
 
-def main():
-    check = sys.argv[1:] == ["--check"]
-    if sys.argv[1:] and not check:
-        sys.exit(__doc__)
-    expected = {}
-    for sc in SCENARIOS:
-        expected[sc["name"] + ".json"] = json.dumps(vector(sc), indent=2, ensure_ascii=False) + "\n"
-    if not check:
-        os.makedirs(OUT, exist_ok=True)
-        for name, text in expected.items():
-            with open(os.path.join(OUT, name), "w", encoding="utf-8") as f:
-                f.write(text)
-            print("wrote", name)
-        return
-    if sorted(os.listdir(OUT)) != sorted(expected):
-        sys.exit("test-vectors/v2-python holds other files than this writer makes")
-    for name, text in expected.items():
-        with open(os.path.join(OUT, name), encoding="utf-8") as f:
-            if f.read() != text:
-                sys.exit(f"{name} differs from a fresh run")
-    print(f"{len(expected)} files match a fresh run")
-
-
 if __name__ == "__main__":
-    main()
+    run("v2-python", [vector(sc) for sc in SCENARIOS])
