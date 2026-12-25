@@ -811,16 +811,19 @@ class _LockScreenState extends State<LockScreen> {
 
   // Manual confirmation (no auto-submit on the N-th digit), so PIN length reveals nothing (R14).
   Future<void> _submit() async {
-    if (_pin.text.isEmpty || _busy) return;
+    final pin = _pin.text;
+    if (pin.isEmpty || _busy) return;
     setState(() {
       _busy = true;
+      // Now, not together with the result: a new field makes that frame slower, and only a refused PIN shows it.
+      _clearPin();
       _wrong = false;
       _failed = false;
     });
     final locks = widget.locks;
     bool? ok;
     try {
-      ok = await widget.onUnlock(_pin.text);
+      ok = await widget.onUnlock(pin);
     } catch (_) {
       // No automatic retry: the attempt may already be counted. The user decides when to try again
       // (docs/API.md, "Recovery after an I/O error").
@@ -829,7 +832,6 @@ class _LockScreenState extends State<LockScreen> {
     setState(() {
       _busy = false;
       if (locks != widget.locks) return; // locked meanwhile: the field is already new and the result is dropped
-      _clearPin();
       _wrong = ok == false;
       _failed = ok == null;
     });
@@ -878,9 +880,9 @@ class _LockScreenState extends State<LockScreen> {
                 label: 'PIN',
                 pin: true,
                 textAlign: TextAlign.center,
-                // Erased by hand: drop the undo history as well.
+                // Erased by hand: drop the undo history as well. Text typed while a check or a reset runs is dropped.
                 onChanged: (text) {
-                  if (text.isEmpty) setState(_clearPin);
+                  if (text.isEmpty || _busy) setState(_clearPin);
                 },
                 onSubmitted: (_) => _submit(),
               ),
