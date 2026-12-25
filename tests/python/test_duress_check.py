@@ -115,6 +115,7 @@ def good_app():
     return {
         "pubspec.yaml": "name: w\ndependencies:\n  flutter:\n    sdk: flutter\n  duress:\n",
         "lib/main.dart": GOOD_DART,
+        "lib/lock.dart": "final lock = AppLifecycleListener(onHide: lockWallet);\n",
         "android/app/src/main/AndroidManifest.xml": GOOD_MANIFEST,
         "android/app/src/main/res/xml/extraction.xml": GOOD_RULES,
         "android/app/src/main/kotlin/w/MainActivity.kt": GOOD_KOTLIN,
@@ -1844,6 +1845,158 @@ fun a(ctx: Context) { File(ctx.filesDir, name()) }
         start = time.process_time()
         scan(files)
         self.assertLess(time.process_time() - start, 20)
+
+
+class BackgroundLock(unittest.TestCase):
+    """An app in which no code reacts to the background is reported; a hook is no proof, so its presence says nothing."""
+
+    @staticmethod
+    def found(files):
+        return [os.path.basename(f.path) for f in scan(files) if f.rule == "background-lock"]
+
+    def app(self, **extra):
+        app = good_app()
+        del app["lib/lock.dart"]
+        app.update(extra)
+        return app
+
+    def test_no_hook_at_all(self):
+        self.assertEqual(self.found(self.app()), ["AndroidManifest.xml"])  # the iOS side has a scene hook
+        self.assertEqual(self.found(self.app(**{"ios/Runner/SceneDelegate.swift": GOOD_SWIFT.replace(
+            "sceneWillResignActive", "show")})), ["AndroidManifest.xml", "Runner.xcodeproj"])
+
+    def test_a_hook_in_a_comment_or_string_is_none(self):
+        self.assertEqual(self.found(self.app(**{"lib/x.dart": "// AppLifecycleListener\nfinal a = 'AppLifecycleState';\n"})),
+                         ["AndroidManifest.xml"])
+
+    def test_every_kind_of_hook(self):
+        for rel, text in (("lib/x.dart", "void didChangeAppLifecycleState(s) {}\n"),
+                          ("src/x.ts", "AppState.addEventListener('change', lock);\n"),
+                          ("android/app/src/main/kotlin/w/X.kt", "class X { override fun onStop() { lock() } }\n"),
+                          ("android/app/src/main/kotlin/w/X.kt", "fun f(e: Lifecycle.Event) = e == Lifecycle.Event.ON_STOP\n"),
+                          ("pubspec.yaml", "name: w\ndependencies:\n  flutter_app_lock: ^4.0.0\n")):
+            self.assertEqual(self.found(self.app(**{rel: text})), [], text)
+
+    def test_swift_hook(self):
+        swift = GOOD_SWIFT.replace("sceneWillResignActive", "show")
+        for hook in ("func sceneDidEnterBackground(_ s: UIScene) {}\n", "@Environment(\\.scenePhase) var phase\n",
+                     "let n = UIApplication.didEnterBackgroundNotification\n"):
+            self.assertEqual(self.found(self.app(**{"ios/Runner/SceneDelegate.swift": swift + hook})),
+                             ["AndroidManifest.xml"], hook)
+
+
+class StoredModels(unittest.TestCase):
+    """Fields that a database, a box or a serializer writes under their own names."""
+
+    @staticmethod
+    def found(rel, text):
+        app = good_app()
+        app[rel] = text
+        return [(f.rule, f.line, f.severity) for f in scan(app) if f.path.endswith(os.path.basename(rel))]
+
+    def test_dart(self):
+        for head in ("@HiveType(typeId: 3)\nclass W extends HiveObject {", "\n@collection\nclass W {".lstrip("\n"),
+                     "// x\nclass W extends HiveObject {"):
+            self.assertEqual(self.found("lib/w.dart", head + "\n  late String id;\n  bool isDecoy = false;\n}\n"),
+                             [("storage-key", 4, "error")], head)
+        self.assertEqual(self.found("lib/w.dart", "class Ws extends Table {\n  TextColumn get id => text()();\n"
+                                    "  BoolColumn get isDecoy => boolean()();\n}\n"), [("storage-key", 3, "error")])
+
+    def test_kotlin(self):
+        self.assertEqual(self.found("android/app/src/main/kotlin/w/W.kt", """\
+@Entity
+data class W(@PrimaryKey val id: String, val isDecoy: Boolean)
+@Serializable
+data class S(val currency: String, val duressEnabled: Boolean)
+@Serializable
+data class T(@SerialName("duress_on") val mode: Boolean)
+"""), [("storage-key", 2, "error"), ("storage-key", 4, "warning"), ("storage-key", 6, "warning")])
+
+    def test_swift(self):
+        self.assertEqual(self.found("ios/Runner/W.swift", """\
+@Model
+final class W {
+  var id: UUID
+  var isDecoy: Bool
+}
+struct S: Codable {
+  var duressEnabled = false
+}
+"""), [("storage-key", 4, "error"), ("storage-key", 7, "warning")])
+
+    def test_what_is_not_stored_is_not_reported(self):
+        for rel, text in (
+                ("lib/w.dart", "class W {\n  bool isDecoy = false;\n}\n"),
+                ("lib/w.dart", "@collection\nclass A {\n  int x = 0;\n}\nclass W {\n  bool isDecoy = false;\n}\n"),
+                ("lib/w.dart", "@collection\nclass A {\n  void f() {\n    bool isDecoy = false;\n  }\n}\n"),
+                ("ios/Runner/W.swift", "struct K: Codable {\n  var profileType = 1\n}\n"),
+                ("ios/Runner/W.swift", "struct K {\n  var isDecoy = false\n}\n"),
+                ("android/app/src/main/kotlin/w/W.kt", "data class W(val isDecoy: Boolean)\n")):
+            self.assertEqual(self.found(rel, text), [], text)
+
+    def test_long_classes_scan_fast(self):
+        app = good_app()
+        app["lib/w.dart"] = "@collection\nclass W {\n" + "  int a = 0;\n" * 20000 + "}\n" + "class A { " * 5000
+        app["lib/x.dart"] = "@collection\nclass X {\n" + "late " * 20000 + "\n" + "a " * 20000 + "\n}\n"
+        app["ios/Runner/W.swift"] = "@Model class W {\n" + "var a: " + " " * 30000 + "\n" + "{" * 5000 + "}\n"
+        app["android/app/src/main/kotlin/w/W.kt"] = "@Entity class W(val a: Int)" + " (a)" * 20000 + "\n"
+        start = time.process_time()
+        scan(app)
+        self.assertLess(time.process_time() - start, 20)
+
+
+class GuardrailValues(unittest.TestCase):
+    """minUnlockMs written as a Duration or a condition, and device secrets that are none."""
+
+    @staticmethod
+    def found(rel, text):
+        app = good_app()
+        app[rel] = text
+        return [(f.rule, f.severity) for f in scan(app) if f.path.endswith(os.path.basename(rel))]
+
+    def dart(self, value, extra=""):
+        return self.found("lib/v.dart", f"final c = VaultConfig(deviceSecret: s, minUnlockMs: {value});\n{extra}")
+
+    def kotlin(self, value, secret="s"):
+        return self.found("android/app/src/main/kotlin/w/V.kt",
+                          f"fun c() = VaultConfig(deviceSecret = {secret}, minUnlockMs = {value})\n")
+
+    def test_duration(self):
+        low = [("unlock-padding", "warning")]
+        self.assertEqual(self.dart("const Duration(milliseconds: 100).inMilliseconds"), low)
+        self.assertEqual(self.dart("Duration(seconds: 1).inMilliseconds"), [])
+        self.assertEqual(self.dart("Duration(seconds: 0, milliseconds: 5 * 100).inMilliseconds"), low)
+        self.assertEqual(self.dart("Duration(milliseconds: measured).inMilliseconds"), [])
+        self.assertEqual(self.dart("A.unlock.inMilliseconds", "class A { static const Duration unlock = "
+                                   "Duration(milliseconds: 100); }\n"), low)
+        self.assertEqual(self.dart("A.unlock.inMilliseconds", "class A { static const Duration unlock = "
+                                   "Duration(seconds: 2); }\n"), [])
+        self.assertEqual(self.dart("unlock.inMilliseconds", "void a() { final unlock = Duration(milliseconds: 100); }\n"
+                                   "void b() { final unlock = Duration(seconds: 2); }\n"), [])
+        self.assertEqual(self.kotlin("100.milliseconds.inWholeMilliseconds.toULong()"), low)
+        self.assertEqual(self.kotlin("1.seconds.inWholeMilliseconds.toULong()"), [])
+
+    def test_condition(self):
+        off, low = [("unlock-padding", "error")], [("unlock-padding", "warning")]
+        self.assertEqual(self.kotlin("if (lowEnd) 0uL else 750uL"), off)
+        self.assertEqual(self.kotlin("if (lowEnd) 900uL else 750uL"), [])
+        self.assertEqual(self.dart("lowEnd ? 750 : 0"), off)
+        self.assertEqual(self.dart("lowEnd ? measured : 100"), low)
+        # Zero in a debug build is fine when the release build keeps the default.
+        self.assertEqual(self.dart("kDebugMode ? 0 : 750"), [])
+        self.assertEqual(self.dart("kDebugMode ? 0 : 200"), low)
+        self.assertEqual(self.dart("kDebugMode ? 0 : measured"), [])
+        self.assertEqual(self.dart("stored ?? 0"), [])
+        self.assertEqual(self.kotlin("stored ?: 0uL"), [])
+
+    def test_device_secret_that_is_none(self):
+        bad = [("device-secret", "error")]
+        self.assertEqual(self.kotlin("750uL", "SecureRandom().generateSeed(32)"), bad)
+        self.assertEqual(self.kotlin("750uL", "sha256(Settings.Secure.getString(r, Settings.Secure.ANDROID_ID))"), bad)
+        self.assertEqual(self.kotlin("750uL", "stored ?: SecureRandom().generateSeed(32)"), [])
+        self.assertEqual(self.kotlin("750uL", "SecureRandom().generateSeed(32).also { save(it) }"), [])
+        self.assertEqual(self.found("ios/Runner/V.swift", "let c = VaultConfig(deviceSecret: Data("
+                                    "UIDevice.current.identifierForVendor!.uuidString.utf8))\n"), bad)
 
 
 class CrossFileNames(unittest.TestCase):

@@ -160,6 +160,14 @@ RULES = {
         "snapshot of the real profile.",
         "§3",
     ),
+    "background-lock": (
+        "warning",
+        "Nothing reacts when the app goes to the background",
+        "Lock on every way out of the app: Flutter AppLifecycleListener(onHide), Android onStop, iOS scene phase "
+        "background, React Native AppState. Wipe the session, release the Vault and clear the screen. The scan only sees "
+        "that a hook exists, not that it locks: test it by hand.",
+        "§3",
+    ),
     "not-scanned": (
         "warning",
         "Part of the app was not checked",
@@ -1049,6 +1057,7 @@ class Scanner:
             self._scan_log_lambdas(src)
             self._scan_subscripts(src)
             self._scan_objc_defaults(src)
+            self._scan_models(src)
             self._scan_clipboard_assignments(src)
             self._scan_guard_assignments(src)
             self._scan_auto_submit(src)
@@ -1292,7 +1301,7 @@ class Scanner:
             elif name == "allowWithoutDeviceSecret":
                 self._judge_allow(src, m.start(), value, "the configuration")
             elif name == "minUnlockMs":
-                self._judge_padding(src, m.start(), self._eval_int(src, value, 0, frozenset()), "the configuration")
+                self._judge_padding(src, m.start(), self._millis(src, value), "the configuration")
             else:
                 n = self._eval_int(src, value, 0, frozenset())
                 self._judge_kdf(src, m.start(), *(n if name == field else None for field in ("mCostKib", "tCost", "pCost")),
@@ -1304,6 +1313,75 @@ class Scanner:
             value = "" if self._varies(src, name) else (self._definition(src, name) or "").strip()
         if value in ("true", "True"):
             self.add_at("device-secret", src, pos, f"{what} allows decoys and panic PINs without a device secret")
+
+    DURATION = re.compile(r"(?:const\s+)?Duration\s*\(([^()]*)\)")
+    DURATION_MS = re.compile(r"(?:const\s+)?Duration\s*\(([^()]*)\)\s*\.\s*inMilliseconds\b")
+    KT_DURATION_MS = re.compile(r"\b(\d[\d_]*)\s*\.\s*(milliseconds|seconds|minutes)\s*\.\s*inWholeMilliseconds\b")
+    NAMED_DURATION = re.compile(r"(?:[A-Za-z_]\w*\s*\.\s*){0,4}([A-Za-z_]\w*)\s*\.\s*in(?:Whole)?Milliseconds\b")
+    KT_DURATION = re.compile(r"(\d[\d_]*)\s*\.\s*(milliseconds|seconds|minutes)")
+    UNIT_MS = {"milliseconds": 1, "seconds": 1000, "minutes": 60000}
+    KT_CHOICE = re.compile(r"if\s*\(")
+    DEBUG_WORDS = {"debug", "test", "tests", "testing", "profile", "dev"}
+
+    def _duration_sum(self, args: str) -> str | None:
+        """`milliseconds: 100, seconds: 1` as an integer expression in milliseconds."""
+        parts = []
+        for arg in filter(str.strip, args.split(",")):
+            m = re.fullmatch(r"\s*(\w+)\s*:(.*)", arg, re.S)
+            if not m or m.group(1) not in self.UNIT_MS:
+                return None
+            parts.append(f"({m.group(2)}) * {self.UNIT_MS[m.group(1)]}")
+        return "(" + " + ".join(parts) + ")" if parts else None
+
+    def _millis(self, src: Source, value: str) -> int | None:
+        """The milliseconds an expression gives: an integer expression, a `Duration` turned into milliseconds, or the
+        lower branch of a condition. With a condition about debug or test builds the higher branch counts: a release
+        build may use that one."""
+        value = value.strip()
+        if not value or len(value) > 600:
+            return None
+        if branches := self._branches(value):
+            known = [self._millis(src, b) for b in branches[1:]]
+            if set(words(branches[0])) & self.DEBUG_WORDS:
+                return None if None in known else max(known)
+            return min((k for k in known if k is not None), default=None)
+
+        def named(m: re.Match) -> str:
+            name, at = m.group(1), src
+            text = self._definition(src, name)
+            if text is None and isinstance(found := self._elsewhere(src, name), tuple):
+                at, text = found
+            if text is None or self._varies(at, name, members=at is not src):
+                return m.group(0)
+            if d := self.DURATION.fullmatch(text.strip()):
+                return self._duration_sum(d.group(1)) or m.group(0)
+            if d := self.KT_DURATION.fullmatch(text.strip()):
+                return f"({d.group(1)} * {self.UNIT_MS[d.group(2)]})"
+            return m.group(0)
+
+        value = self.DURATION_MS.sub(lambda m: self._duration_sum(m.group(1)) or m.group(0), value)
+        value = self.KT_DURATION_MS.sub(lambda m: f"({m.group(1)} * {self.UNIT_MS[m.group(2)]})", value)
+        return self._eval_int(src, self.NAMED_DURATION.sub(named, value), 0, frozenset())
+
+    def _branches(self, value: str) -> tuple[str, str, str] | None:
+        """(condition, one value, other value) of `c ? a : b` or `if (c) a else b`."""
+        if m := self.KT_CHOICE.match(value):
+            end = _skip_group(value, m.end() - 1, "(", ")")
+            rest = re.split(r"\belse\b", value[end:], maxsplit=1)
+            return (value[m.end():end - 1], *(r.strip().strip("{}").strip() for r in rest)) if len(rest) == 2 else None
+        depth, mark = 0, None
+        for i, c in enumerate(value):
+            if c in "([{":
+                depth += 1
+            elif c in ")]}":
+                depth -= 1
+            elif depth == 0 and c == "?" and mark is None:
+                if value[i + 1:i + 2] in ("?", ".", ":") or value[i - 1:i] == "?":
+                    return None
+                mark = i
+            elif depth == 0 and c == ":" and mark is not None:
+                return value[:mark], value[mark + 1:i], value[i + 1:]
+        return None
 
     def _judge_padding(self, src: Source, pos: int, ms: int | None, what: str) -> None:
         if ms is not None and ms < MIN_UNLOCK_MS:
@@ -1344,7 +1422,17 @@ class Scanner:
             return "all zeros: the same for every install"
         if self.LITERAL_SECRET.fullmatch(value):
             return "a constant in the code: anyone with the app has it"
+        if self.DEVICE_ID.search(value):
+            return "made from a device identifier, which is not a secret"
+        if self.FRESH_RANDOM.search(value) and not self.KEPT.search(value):
+            return "new random bytes on every start: the vault cannot be opened again"
         return None
+
+    DEVICE_ID = re.compile(r"\bidentifierForVendor\b|\bANDROID_ID\b|\bBuild\s*\.\s*(?:FINGERPRINT|SERIAL|getSerial)\b")
+    FRESH_RANDOM = re.compile(r"\bSecureRandom\s*\(\s*\)\s*\.\s*generateSeed\b|\bRandom\s*\.\s*secure\s*\(|"
+                              r"\bSymmetricKey\s*\(\s*size\s*:")
+    # Anything that may read a stored value first or save the new one.
+    KEPT = re.compile(r"\?\?|\?:|\bif\b|[{]|(?<=\W)(?:also|let)\b")
 
     def _check_vault_config(self, src: Source, start: int, a: int, b: int) -> None:
         args = src.code[a:b]
@@ -1374,9 +1462,9 @@ class Scanner:
         allow = self._arg_value(src, a, b, "allowWithoutDeviceSecret") or \
             self._arg_value(src, a, b, "allow_without_device_secret") or (by_order[2] if len(by_order) > 2 else "")
         self._judge_allow(src, start, allow, "VaultConfig(…)")
-        ms = self._int_arg(src, a, b, "minUnlockMs", "min_unlock_ms")
+        ms = self._millis(src, self._arg_value(src, a, b, "minUnlockMs") or self._arg_value(src, a, b, "min_unlock_ms"))
         if ms is None and len(by_order) > 1:
-            ms = self._eval_int(src, by_order[1], 0, frozenset())
+            ms = self._millis(src, by_order[1])
         self._judge_padding(src, start, ms, "VaultConfig(…)")
 
     def _check_kdf_config(self, src: Source, start: int, a: int, b: int, full: str) -> None:
@@ -1511,6 +1599,74 @@ class Scanner:
             elif hit := self._secret_hit(src, a, key.start()):
                 self.add_at("storage-key", src, m.start(), f"NSUserDefaults {m.group(2)}: stores '{hit[0]}', which "
                             f"holds {hit[1]}", severity=hit[2])
+
+    # ---- classes that are written to disk field by field
+    # What makes a class a stored one: before its name (annotations) and after it (supertypes). True: a database or box,
+    # False: only serialized, so it may also be a network message.
+    MODELS = {
+        "kt": (r"@Entity\b", r"\bRealmObject\b", r"@(?:kotlinx\.serialization\.)?Serializable\b|@JsonClass\b", None),
+        "dart": (r"@HiveType\b|@[cC]ollection\b|@Entity\b", r"\bextends\s+(?:Table|HiveObject|RealmObject)\b",
+                 r"@JsonSerializable\b", None),
+        "swift": (r"@Model\b", r"\bNSManagedObject\b", None, r"\b(?:Codable|Encodable)\b"),
+    }
+    MODEL_HEAD = re.compile(r"\b(?:class|struct)\s+([A-Za-z_]\w*)")
+    MODEL_FIELD = {
+        "kt": re.compile(r"\b(?:val|var)\s+([A-Za-z_]\w*)\s*:"),
+        "dart": re.compile(r"(?m)^[ \t]*(?:(?:late|final|external)[ \t]+){0,3}[A-Za-z_][\w<>?,. ]{0,80}?[ \t](?:get[ \t]+)?([A-Za-z_]\w{0,80})\s*(?:=|;)"),
+        "swift": re.compile(r"\b(?:var|let)\s+([A-Za-z_]\w*)\s*[:=][^\n{]*(?=\n|;|$)"),
+    }
+    MODEL_KEY = re.compile(r"@(?:SerialName|Json|SerializedName)\s*\(\s*(?:name\s*=\s*)?\"([^\"\n]*)\"")
+
+    def _scan_models(self, src: Source) -> None:
+        """A field such as `isDecoy` in a class that Room, Hive, Drift, Isar, SwiftData or a serializer writes."""
+        if src.lang not in self.MODELS:
+            return
+        store_before, store_after, serial_before, serial_after = self.MODELS[src.lang]
+        last = 0  # the end of the class before: its annotations are not this one's
+        for m in self.MODEL_HEAD.finditer(src.skel):
+            begin = max(last, *(src.skel.rfind(c, max(0, m.start() - 400), m.start()) + 1 for c in ";{}"))
+            before = src.skel[max(begin, m.start() - 400):m.start()]
+            opened = re.compile(r"[({;]").search(src.skel, m.end(), m.end() + 400)
+            if not opened or opened.group(0) == ";":
+                continue
+            spans, at = [], opened.start()
+            if opened.group(0) == "(":  # the primary constructor of a Kotlin class
+                end = src.group_end(at)
+                spans.append((at + 1, end - 1))
+                last = end
+                brace = re.compile(r"[^{};@()]*(?:\([^()]*\)[^{};@()]*)*\{").match(src.skel, end, end + 300)
+                after = src.skel[end:brace.end() - 1] if brace else src.skel[end:end + 1]
+                at = brace.end() - 1 if brace else -1
+            else:
+                after = src.skel[m.end():at]
+            if at >= 0:
+                spans.append((at + 1, src.group_end(at) - 1))
+            stored = re.search(store_before, before) or re.search(store_after, after)
+            serial = (serial_before and re.search(serial_before, before)) or (
+                serial_after and re.search(serial_after, after))
+            if not stored and not serial:
+                continue
+            for a, b in spans:
+                self._judge_fields(src, m.group(1), a, b, bool(stored))
+
+    def _judge_fields(self, src: Source, owner: str, a: int, b: int, stored: bool) -> None:
+        # Only what stands directly in the body: the insides of functions and nested types are blanked.
+        flat, i = [], a
+        for m in re.finditer(r"\{", src.skel[a:b]):
+            if a + m.start() >= i:
+                end = min(src.group_end(a + m.start()), b)
+                flat.append(src.skel[i:a + m.start() + 1] + " " * (end - a - m.start() - 1))
+                i = end
+        flat.append(src.skel[i:b])
+        found = [(a + m.start(1), m.group(1)) for m in self.MODEL_FIELD[src.lang].finditer("".join(flat))]
+        found += [(a + m.start(1), m.group(1)) for m in self.MODEL_KEY.finditer(src.code[a:b])]
+        for pos, name in sorted(found):
+            # A serialized class is often a server's answer: there only the unmistakable words count.
+            w = revealing(name) if stored else _match(words(name), SINGLE_WORDS, [])
+            if w:
+                self.add_at("storage-key", src, pos, f"{owner} has a field '{name}' that names a profile ('{w}')" + (
+                    " and is stored on the device" if stored else "; check that it is written nowhere outside the vault"),
+                    severity=None if stored else "warning")
 
     # ---- clipboard
     CLIP_CALLS = {"setData", "setPrimaryClip", "newPlainText", "setString", "setStringAsync", "setText", "setClipboard",
@@ -3521,6 +3677,30 @@ class Scanner:
                          f"FLAG_SECURE or setRecentsScreenshotEnabled(false) is set for some Activities only; not "
                          f"found in: {', '.join(sorted(bare))}", severity="warning")
 
+    # ---- background lock
+    # Code that runs when the app leaves the screen. Finding one proves nothing (it may only cover the screen), so only an
+    # app without any is reported.
+    SHARED_HOOK = re.compile(r"\bAppLifecycleListener\b|\bAppLifecycleState\b|\bdidChangeAppLifecycleState\b|"
+                             r"\bAppState\s*\.|\buseAppState\b")
+    ANDROID_HOOK = re.compile(r"\bon(?:Stop|Pause|UserLeaveHint|TrimMemory|StopOrDispose|PauseOrDispose)\b|\bON_(?:STOP|PAUSE)\b|"
+                              r"\bonActivity(?:Stopped|Paused)\b")
+    IOS_HOOK = re.compile(r"\b(?:scene|application)(?:WillResignActive|DidEnterBackground)|\bscenePhase\b|"
+                          r"(?:[wW]illResignActive|[dD]idEnterBackground|[wW]illDeactivate)Notification")
+    LOCK_PACKAGES = ("flutter_app_lock", "secure_application", "local_session_timeout")
+
+    def scan_background(self) -> None:
+        android, ios = self.app_manifests(), self.ios_apps()
+        if any(self.SHARED_HOOK.search(s.skel) for s in self.sources if s.lang in ("dart", "js")) or \
+                self._dep(self.LOCK_PACKAGES):
+            return
+        for name, apps, hook, langs in (("Android", android, self.ANDROID_HOOK, ("kt", "java")),
+                                        ("iOS", ios, self.IOS_HOOK, ("swift", "objc"))):
+            # Without any source of its own to look at, the platform says nothing.
+            seen = [s for s in self.sources if s.lang in langs or s.lang in ("dart", "js")]
+            if apps and seen and not any(hook.search(s.skel) for s in seen):
+                self.add("background-lock", apps[0], None, f"No code reacts when the {name} app goes to the background, so "
+                                                           "an open profile stays open")
+
     # ---- iOS
     IOS_PROJECT = re.compile(r"iphoneos|IPHONEOS_DEPLOYMENT_TARGET")
 
@@ -3725,6 +3905,7 @@ class Scanner:
         self.scan_sources()
         self.scan_android()
         self.scan_ios()
+        self.scan_background()
         self.suppress(ignore or set(), inline_ignores)
         self._count_files()
         order = {"error": 0, "warning": 1}
