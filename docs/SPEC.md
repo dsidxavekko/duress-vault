@@ -468,13 +468,20 @@ unknown, and the attempt changes nothing except the counter:
 3. If `session_rotations >= 5`, the result is `PinChangeLimit` and nothing is written. Primary, decoy and panic
    sessions get the same result.
 4. Otherwise `session_rotations` is increased by one and **stored durably before the new PIN is compared** with the
-   slots. A PIN that opens any slot, the session's own included, gets `PinInUse`, after a second store. On success a
+   slots. A PIN that opens any slot now, the session's own included, gets `PinInUse`, after a second store. On success a
    second store writes the new envelope and the slot with the same index, sealed again with a fresh nonce, for every
    kind of session. The increment is never given back.
 5. The call never touches `failed_attempts` and never wipes anything. It takes at least `min_unlock_duration`.
 6. Only a successful **primary** attempt (`unlock` or `open_admin`) resets `session_rotations` to 0, in its final
    write. A decoy or panic PIN, a wrong PIN and an auto-wipe leave the value as it is. PIN changes through the admin
    view already require the primary PIN and are neither counted nor limited.
+
+**Earlier PINs are not remembered.** Only a PIN that opens a slot now is refused. A session may change its PIN from A to B
+and later back to A; each of these calls counts towards the limit. A history of old PINs would put more data derived from
+PINs in the file and give another answer that depends on them. On the primary profile every change draws a new data key,
+the change back included, so the envelope of A in an older copy of the file opens no later version of the primary's slot.
+The vault salt does not change, so the key derived from A is the same as before, and whoever knows A opens the current
+file with it. A decoy or panic session keeps its data key both times (below).
 
 A panic session holds the profile of the decoy it opens (R7), and a PIN change replaces **the PIN that was typed**, as
 in every other session: the new PIN goes into the envelope of the panic slot, the old one gets `InvalidPin`, the

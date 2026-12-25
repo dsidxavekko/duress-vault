@@ -116,6 +116,37 @@ struct Patch {
     to: &'static str,
 }
 
+/// Put in front of the generated `FfiConverterString`, which the patches below make use them.
+const UTF8_HELPERS: &str = r"/// Number of bytes [uniffiWriteUtf8] writes for [value].
+int uniffiUtf8Length(String value) {
+  var length = 0;
+  for (final rune in value.runes) {
+    length += rune < 0x80 ? 1 : rune < 0x800 ? 2 : rune < 0x10000 ? 3 : 4;
+  }
+  return length;
+}
+
+/// Writes the UTF-8 form of [value] to the start of [out] and returns its length, without any buffer in between. The
+/// bytes are those of the SDK's UTF-8 encoder: an unpaired surrogate becomes U+FFFD.
+int uniffiWriteUtf8(String value, Uint8List out) {
+  var at = 0;
+  for (var rune in value.runes) {
+    if (rune < 0x80) {
+      out[at++] = rune;
+      continue;
+    }
+    if (rune >= 0xD800 && rune <= 0xDFFF) rune = 0xFFFD;
+    final tail = rune < 0x800 ? 1 : rune < 0x10000 ? 2 : 3;
+    out[at++] = const [0, 0xC0, 0xE0, 0xF0][tail] | (rune >> (6 * tail));
+    for (var shift = 6 * (tail - 1); shift >= 0; shift -= 6) {
+      out[at++] = 0x80 | ((rune >> shift) & 0x3F);
+    }
+  }
+  return at;
+}
+
+class FfiConverterString {";
+
 const PATCHES: &[Patch] = &[
     // The native copy of every argument buffer (PINs, `secret`, `settings`, the device secret): Rust copies it into
     // its own RustBuffer, then this block goes back to the C heap.
@@ -124,22 +155,26 @@ const PATCHES: &[Patch] = &[
         from: "} finally { calloc.free(frameData); }",
         to: "} finally {\n    frameData.asTypedList(length).fillRange(0, length, 0);\n    calloc.free(frameData);\n  }",
     },
-    // The UTF-8 copy of a `String` argument (blob names, file paths) before `toRustBuffer` copies it again.
+    // UTF-8 of a `String` (blob names, file paths, fields of records and sequences). The SDK encoder works in a buffer
+    // of its own, three bytes per code unit, and returns a copy of its used part: wiping the result would leave the
+    // other copy. These helpers write straight into a buffer that is wiped, with the SDK's result (U+FFFD for an
+    // unpaired surrogate).
+    Patch { file: "uniffi_runtime.dart", from: "class FfiConverterString {", to: UTF8_HELPERS },
     Patch {
         file: "uniffi_runtime.dart",
         from: "return toRustBuffer(Utf8Encoder().convert(value));",
-        to: "final bytes = Utf8Encoder().convert(value);\n    try {\n      return toRustBuffer(bytes);\n    } finally {\n      bytes.fillRange(0, bytes.length, 0);\n    }",
+        to: "final bytes = Uint8List(uniffiUtf8Length(value));\n    try {\n      uniffiWriteUtf8(value, bytes);\n      return toRustBuffer(bytes);\n    } finally {\n      bytes.fillRange(0, bytes.length, 0);\n    }",
     },
-    // The UTF-8 copies made when a `String` inside a record or sequence is sized and serialized.
     Patch {
         file: "uniffi_runtime.dart",
         from: "return utf8.encoder.convert(value).length + 4;",
-        to: "final bytes = utf8.encoder.convert(value);\n    final length = bytes.length;\n    bytes.fillRange(0, length, 0);\n    return length + 4;",
+        to: "return uniffiUtf8Length(value) + 4;",
     },
+    // `buf` is a view of the argument buffer, which `wipe_lowering` zeroes.
     Patch {
         file: "uniffi_runtime.dart",
-        from: "buf.setAll(4, list); return list.length + 4;",
-        to: "buf.setAll(4, list);\n    final length = list.length;\n    list.fillRange(0, length, 0);\n    return length + 4;",
+        from: "final list = utf8.encoder.convert(value); buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, list.length); buf.setAll(4, list); return list.length + 4;",
+        to: "final length = uniffiWriteUtf8(value, Uint8List.sublistView(buf, 4));\n    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, length);\n    return length + 4;",
     },
 ];
 

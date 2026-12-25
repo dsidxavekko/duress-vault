@@ -2177,6 +2177,117 @@ class GuardrailValues(unittest.TestCase):
                                     "UIDevice.current.identifierForVendor!.uuidString.utf8))\n"), bad)
 
 
+class DeviceSecretInCopies(unittest.TestCase):
+    """A secret given by a copy of a config, or after a constructor that had none."""
+
+    PATHS = {"kt": "android/app/src/main/kotlin/w/C.kt", "java": "android/app/src/main/java/w/C.java",
+             "swift": "ios/Runner/C.swift", "dart": "lib/c.dart"}
+
+    def found(self, lang, code, rule="device-secret"):
+        app = good_app()
+        app[self.PATHS[lang]] = code + "\n"
+        return [(f.severity, f.line) for f in scan(app) if f.rule == rule and f.path == self.PATHS[lang]]
+
+    def check(self, expected, rows, rule="device-secret"):
+        for lang, code in rows:
+            with self.subTest(lang=lang, code=code):
+                self.assertEqual([severity for severity, _ in self.found(lang, code, rule)], expected)
+
+    def test_copy_with_a_secret_that_is_none(self):
+        self.check(["error"], (
+            ("kt", "fun f(base: VaultConfig) = base.copy(deviceSecret = ByteArray(32))"),
+            ("kt", 'fun f(base: VaultConfig) = base.copy(deviceSecret = "0123456789abcdef".toByteArray())'),
+            ("kt", "fun f(base: VaultConfig) = base.copy(deviceSecret = SecureRandom().generateSeed(32))"),
+            ("kt", "fun f(base: VaultConfig) = base.copy(\n    deviceSecret =\n        ByteArray(32),\n)"),
+            ("kt", "fun f(base: VaultConfig): VaultConfig {\n    val s = Random.nextBytes(32)\n"
+                   "    return base.copy(deviceSecret = s)\n}"),
+            ("kt", "fun f() = VaultConfig().copy(deviceSecret = ByteArray(32))"),
+            ("swift", "func f(_ b: VaultConfig) { _ = b.replace(deviceSecret: Data(count: 32)) }"),
+            ("dart", "VaultConfig f(VaultConfig b) => b.copyWith(deviceSecret: Uint8List(32));"),
+        ))
+        self.check(["warning"], (
+            ("kt", "fun load(): ByteArray? = null\nfun f(base: VaultConfig) = base.copy(deviceSecret = load())"),
+        ))
+
+    def test_copy_that_is_fine(self):
+        self.check([], (
+            ("kt", "fun f(base: VaultConfig, s: ByteArray) = base.copy(deviceSecret = s)"),
+            ("kt", "fun f(base: VaultConfig) {\n    val s = Random.nextBytes(32)\n    save(s)\n"
+                   "    open(base.copy(deviceSecret = s))\n}"),
+            ("kt", "fun f(state: LoginState) = state.copy(loading = false, secret = ByteArray(32))"),
+            ("kt", 'fun f(state: LoginState) = state.copy(deviceSecret = "")'),
+            ("kt", "fun f(state: LoginState) = state.copy(bytes = ByteArray(32))"),
+            ("dart", "State f(State s) => s.copyWith(deviceSecretShown: false);"),
+        ))
+
+    def test_min_unlock_in_a_copy(self):
+        off, low = ["error"], ["warning"]
+        for expected, value in ((off, "0uL"), (off, "if (lowEnd) 0uL else 750uL"),
+                                (low, "100.milliseconds.inWholeMilliseconds.toULong()"), ([], "750uL"),
+                                ([], "measured")):
+            self.check(expected, (("kt", f"fun f(c: VaultConfig) = c.copy(minUnlockMs = {value})"),),
+                       "unlock-padding")
+        self.check(low, (("dart", "final c = base.copyWith(minUnlockMs: Duration(milliseconds: 100).inMilliseconds);"),),
+                   "unlock-padding")
+        self.check(off, (("dart", "final c = base.copyWith(minUnlockMs: lowEnd ? 0 : 750);"),), "unlock-padding")
+
+    def test_secret_given_to_this_config(self):
+        self.check([], (
+            ("kt", "fun f(s: ByteArray) = VaultConfig().also { it.deviceSecret = s }"),
+            ("kt", "fun f(s: ByteArray) = VaultConfig().also { c -> c.deviceSecret = s }"),
+            ("kt", "fun f(s: ByteArray) = VaultConfig(minUnlockMs = 800uL)\n    .apply { this.deviceSecret = s }"),
+            ("kt", "fun f(s: ByteArray) = VaultConfig().apply { minUnlockMs = 800uL }.copy(deviceSecret = s)"),
+            ("kt", "fun f(s: ByteArray) = VaultConfig().let { it.copy(deviceSecret = s) }"),
+            ("kt", "fun f(s: ByteArray) = with(VaultConfig()) { copy(deviceSecret = s) }"),
+            ("kt", "fun f(s: ByteArray): VaultConfig {\n    val c = VaultConfig()\n    return c.copy(deviceSecret = s)\n}"),
+            ("kt", "fun f(s: ByteArray) {\n    var c: VaultConfig = VaultConfig()\n    c.apply { deviceSecret = s }\n}"),
+            ("kt", "fun f(s: ByteArray) {\n    val c = VaultConfig()\n    with(c) { deviceSecret = s }\n}"),
+            ("kt", "class V {\n    private val config = VaultConfig()\n    fun setUp(s: ByteArray) {\n"
+                   "        config.deviceSecret = s\n    }\n}"),
+            ("kt", "class V {\n    private var config: VaultConfig? = null\n    fun make() {\n"
+                   "        this.config = VaultConfig()\n    }\n    fun setUp(s: ByteArray) {\n"
+                   "        this.config?.deviceSecret = s\n    }\n}"),
+            ("java", "class V {\n  VaultConfig f(byte[] s) {\n    VaultConfig c = new VaultConfig();\n"
+                     "    c.deviceSecret = s;\n    return c;\n  }\n}"),
+            ("swift", "func f(_ s: Data) {\n  var c = VaultConfig(minUnlockMs: 800)\n  if ready {\n"
+                      "    c.deviceSecret = s\n  }\n}"),
+            ("swift", "final class V {\n  var config = VaultConfig()\n  func setUp(_ s: Data) {\n"
+                      "    self.config.deviceSecret = s\n  }\n}"),
+        ))
+
+    def test_secret_given_to_something_else(self):
+        self.check(["error"], (
+            ("kt", 'fun f() = Vault.withFile("p", VaultConfig())\n\nfun g() {\n    val deviceSecret = load()\n}'),
+            ("kt", 'fun f() = Vault.withFile("p", VaultConfig())\nfun g(o: Other) {\n    o.deviceSecret = load()\n}'),
+            ("kt", 'fun f(o: Other) {\n    Vault.withFile("p", VaultConfig())\n    o.deviceSecret = load()\n}'),
+            ("kt", "fun f(o: Other) {\n    val c = VaultConfig()\n    o.deviceSecret = load()\n    open(c)\n}"),
+            ("kt", "fun f(o: Other) {\n    val c = VaultConfig()\n    o.c.deviceSecret = load()\n}"),
+            ("kt", "fun f() {\n    val c = VaultConfig()\n    open(c)\n}\nfun g(c: Other) {\n"
+                   "    c.deviceSecret = load()\n}"),
+            ("kt", "class V {\n    val c = VaultConfig()\n    fun g(c: Other) {\n        c.deviceSecret = load()\n"
+                   "    }\n}"),
+            ("kt", "class V {\n    val c = VaultConfig()\n    fun g() {\n        val c = Other()\n"
+                   "        c.deviceSecret = load()\n    }\n}"),
+            ("kt", "fun f(o: Other) = VaultConfig().apply { o.deviceSecret = load() }"),
+            ("kt", "fun f(o: Other) = VaultConfig().also { o.deviceSecret = load() }"),
+            ("java", "class V {\n  void f(Other o) {\n    VaultConfig c = new VaultConfig();\n"
+                     "    o.deviceSecret = load();\n  }\n}"),
+            ("swift", 'func f() { _ = Vault.withFile(path: "p", config: VaultConfig()) }\n'
+                      "func g(_ o: Other) { o.deviceSecret = load() }"),
+            ("swift", "func f(_ o: Other) {\n  var c = VaultConfig()\n  o.deviceSecret = load()\n}"),
+            ("dart", "void f(Other o) {\n  final c = VaultConfig();\n  o.deviceSecret = load();\n}"),
+        ))
+        # `deviceSecret = null` is also reported where it is assigned.
+        self.assertEqual(self.found("kt", "fun f() {\n    val c = VaultConfig()\n    c.deviceSecret = null\n}"),
+                         [("error", 2), ("error", 3)])
+
+    def test_many_configs_scan_fast(self):
+        code = "fun f() {\n" + "    var c = VaultConfig()\n    c.other = 1\n" * 1500 + "}\n"
+        start = time.process_time()
+        self.assertEqual(len(self.found("kt", code)), 1500)
+        self.assertLess(time.process_time() - start, 5)
+
+
 class CrossFileNames(unittest.TestCase):
     """A file name or log message that a helper in another file returns."""
 
@@ -2852,6 +2963,78 @@ Widget a(Wallet wallet, String mnemonic, String address, List<String> seedWords)
   Text(mnemonic),
 ]);
 """), self.shown(2, 3, 4, 5, 6))
+
+    def test_selectable_seed_after_named_arguments(self):
+        self.assertEqual(self.found("lib/n.dart", """\
+Widget a(String seed, String mnemonic, String address, bool hidden) => Column(children: [
+  SelectableText(key: const Key('x'), seed),
+  SelectableText(style: big, textAlign: TextAlign.center, mnemonic),
+  SelectableText.rich(key: const Key('x'), TextSpan(text: seed)),
+  SelectableText(key: k, hidden ? address : mnemonic),
+  SelectableText(hidden ? mnemonic : address, key: k),
+  SelectableText(key: k, address),
+  SelectableText(key: ValueKey(seed), address),
+  SelectableText.rich(key: k, TextSpan(text: address)),
+  SelectableText(style: seedStyle, {'a': address}['a']!),
+  SelectableText(key: const Key('seed')),
+]);
+"""), self.shown(2, 3, 4, 5, 6))
+
+    def test_secret_in_a_plain_file_or_preferences(self):
+        self.assertEqual(self.found("lib/p.dart", """\
+Future<void> a(Profile profile, Uint8List secret, SharedPreferences prefs) async {
+  await File('w').writeAsBytes(secret);
+  await File('w').writeAsBytes(secretBytes);
+  await File('w').writeAsBytes(walletSecret);
+  await File('w').writeAsBytes(profile.secret);
+  await File('w').writeAsBytes(_secret);
+  await prefs.setString('k', base64Encode(profile.secret));
+  await prefs.setString('k', '$secret');
+  await prefs.setString('k', secret.toString());
+  await File('w').writeAsBytes(ok ? secret : other);
+}
+"""), self.copies(*range(2, 11)))
+        self.assertEqual(self.found("ios/Runner/S.swift", """\
+func a(secret: Data, profile: Profile) throws {
+  try secret.write(to: url)
+  try profile.secret.write(to: url)
+  UserDefaults.standard.set(profile.secret, forKey: "k")
+  defaults["k"] = secret
+}
+"""), self.copies(2, 3, 4, 5))
+        self.assertEqual(self.found("android/app/src/main/kotlin/w/S.kt", """\
+fun a(profile: Profile, prefs: SharedPreferences, dir: File) {
+    File(dir, "f").writeBytes(profile.secret)
+    prefs.edit().putString("k", profile.walletSecret).apply()
+}
+"""), self.copies(2, 3))
+
+    def test_other_secrets_are_not_the_wallets(self):
+        self.assertEqual(self.found("lib/n.dart", """\
+Future<void> a(SharedPreferences prefs, FlutterSecureStorage store, bool isSecret) async {
+  await prefs.setString('k', clientSecret);
+  await prefs.setString('k', apiSecret);
+  await prefs.setString('k', secretName);
+  await prefs.setBool('k', isSecret);
+  await prefs.setInt('k', secretsCount);
+  await prefs.setInt('k', secret.length);
+  await prefs.setString('k', '${secret.length}');
+  await prefs.setString('k', client.secret);
+  await prefs.setString('k', secret.id);
+  await prefs.setBool('k', secret != null);
+  await prefs.setBool('k', secret == other);
+  await prefs.setString('k', encryptedSecret);
+  await prefs.setString('k', encrypt(secret));
+  await File('w').writeAsString(jsonEncode({'secret': blob}));
+  await File('w').writeAsString(describe(secret: blob));
+  await File(secretPath).writeAsString(x);
+  await secureStore.setString('k', secret);
+  await store.write(key: 'c7', value: secret);
+  final secret = seal(blob);
+  await File('w').writeAsBytes(secret);
+  print(secret);
+}
+"""), [])
 
     def test_selectable_seed_compose(self):
         self.assertEqual(self.found("android/app/src/main/kotlin/w/View.kt", """\

@@ -343,6 +343,35 @@ fn an_old_envelope_does_not_open_a_decoy_changed_by_admin() {
     assert!(matches!(v.unlock(DECOY), Err(Error::Corrupt)));
 }
 
+/// Earlier PINs are not remembered (SPEC §5): A to B and back to A works for every kind of session, and both changes
+/// count. Only the primary gets a new data key, so only its old envelopes stop opening the current file.
+#[test]
+fn a_replaced_pin_can_be_set_again() {
+    const B: &[u8] = b"2468";
+    for (a, expected) in [(PRIMARY, "real"), (DECOY, "decoy"), (PANIC, "decoy")] {
+        let (v, st, _) = setup(0);
+        let mut session = v.unlock(a).unwrap();
+        // Taken after the unlock, so that a panic PIN's wipe is already in it.
+        let old = inner(&st);
+        session.change_pin(B).unwrap();
+        assert!(matches!(secret(&v, a), Err(Error::InvalidPin)));
+        // Looked at before the next unlock of the primary, which would reset the count.
+        assert_eq!(rotations(&st), 1);
+        session.change_pin(a).unwrap();
+        assert_eq!(rotations(&st), 2);
+        assert!(matches!(secret(&v, B), Err(Error::InvalidPin)));
+        assert_eq!(secret(&v, a).unwrap(), expected);
+
+        // A new data key does not open with the envelope from before the first change; a kept one does.
+        splice_old_envelopes(&st, &old);
+        if a == PRIMARY {
+            assert!(matches!(v.unlock(a), Err(Error::Corrupt)));
+        } else {
+            assert_eq!(secret(&v, a).unwrap(), expected);
+        }
+    }
+}
+
 /// The documented limit: a decoy session cannot replace the decoy's data key, which the primary and panic slots hold.
 #[test]
 fn a_decoy_session_change_keeps_the_data_key() {

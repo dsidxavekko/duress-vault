@@ -61,6 +61,23 @@ earlier version
         for other in ("pending", "later version", "earlier version"):
             self.assertNotIn(other, notes)
 
+    def test_only_real_links_are_rewritten(self):
+        untouched = [
+            r"\[escaped](docs/API.md)",
+            "Write `[guide](docs/API.md)` or `` a ` [b](docs/API.md) ``.",
+            "```markdown\n[fenced](docs/API.md)\n```",
+            "  ~~~~\n  ```\n  [nested fence](docs/API.md)\n  ~~~~",
+            "a bare ](docs/API.md) is no link",
+        ]
+        links = ["[`code` text](docs/A.md)", "- a stray ` tick\n- [after it](docs/B.md), then ` another"]
+        result = generate(HEADING + "\n" + "\n\n".join(untouched + links))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for text in untouched:
+            self.assertIn(text, result.stdout)
+        base = f"https://github.com/owner/repo/blob/{TAG}"
+        self.assertIn(f"[`code` text]({base}/docs/A.md)", result.stdout)
+        self.assertIn(f"[after it]({base}/docs/B.md)", result.stdout)
+
     def test_last_section_without_final_newline(self):
         result = generate(HEADING + "\n\nFinal entry")
         self.assertEqual(result.returncode, 0, result.stderr)

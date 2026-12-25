@@ -62,6 +62,8 @@ class _Reader:
 
 def decode_slot(pt):
     """SPEC §3.1. Returns (kind, fields)."""
+    if len(pt) != SLOT_PLAINTEXT_LEN:
+        raise Corrupt("bad slot length")
     kind = pt[0]
     body_len = struct.unpack("<I", pt[1:5])[0]
     if kind not in (PRIMARY, DECOY, PANIC) or body_len > SLOT_PLAINTEXT_LEN - 5:

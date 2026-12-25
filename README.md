@@ -206,6 +206,7 @@ let vault = Vault::new(FileStorage::new("files/s/c7"), VaultOptions {
 });
 let mut admin = vault.create(CreateOptions::default(), b"482915", Profile::new(real_seed, settings))?;
 let decoy = admin.add_decoy(b"135791", Profile::new(decoy_seed, decoy_settings))?;
+// Only after a warning and a check of some words of the recovery phrase: this PIN destroys the real profile.
 admin.add_panic(b"246802", decoy, &[])?;
 
 let session = vault.unlock(pin)?; // does not reveal which profile is open
@@ -219,7 +220,7 @@ Add decoys and panic PINs from a management session opened with the real PIN:
 val admin = vault.openAdmin(realPin)
 try {
     val decoyId = admin.addDecoy(decoyPin, Profile(decoySeed, decoySettingsJson))
-    admin.addPanic(panicPin, decoyId, alsoWipe = emptyList())   // only after a backup warning
+    admin.addPanic(panicPin, decoyId, alsoWipe = emptyList())   // only after a warning and a check of the recovery phrase
 } finally {
     admin.wipe()
 }

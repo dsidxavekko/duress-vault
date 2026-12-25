@@ -32,6 +32,28 @@ API = "ffi_duress_ffi_uniffi_contract_version"
 EXPORTS = re.compile(r"(uniffi|ffi|UNIFFI_META)_\w+|duress_ffi_dart_(enter|new_isolate)|rustsecp256k1\w*")
 HOME = re.compile(rb"/(?:Users|home)/[\w.-]+/")
 
+# Everything scripts/package-release.sh and the Gradle build put into the assets; a new file must be added here.
+# Directory entries are allowed besides these.
+LICENSES = {"LICENSE-MIT", "LICENSE-APACHE"}
+AAR_FILES = {"AndroidManifest.xml", "classes.jar", "proguard.txt", "R.txt",
+             "META-INF/com/android/build/gradle/aar-metadata.properties",
+             *(f"jni/{abi}/libduress_ffi.so" for abi in ABIS)}
+# Kotlin decides the class names, so classes.jar is held to the library's two packages instead of a list.
+JAR_FILES = re.compile(r"(?:uniffi/duress_ffi|io/duress)/(?:\w+/)*[\w$-]+\.class|META-INF/[\w.-]+\.kotlin_module")
+FRAMEWORK = "DuressFFI.xcframework"
+SLICES = ("ios-arm64", "ios-arm64_x86_64-simulator")
+IOS_FILES = LICENSES | {
+    "Package.swift", "Sources/Duress/duress_ffi.swift", "Sources/Duress/PrivacyInfo.xcprivacy",
+    "Tests/DuressTests/DuressTests.swift", "Tests/DuressTests/IntegrationExample.swift", f"{FRAMEWORK}/Info.plist",
+    *(f"{FRAMEWORK}/{arch}/{part}" for arch in SLICES
+      for part in ("libduress_ffi.a", "Headers/module.modulemap", "Headers/duress_ffiFFI.h"))}
+DART_REQUIRED = LICENSES | {
+    "pubspec.yaml", "hook/build.dart", "lib/duress.dart", "lib/src/duress_ffi.dart", "lib/src/uniffi_runtime.dart",
+    "native/SHA256SUMS", *("native/" + n for n in NATIVE)}
+DART_FILES = DART_REQUIRED | {
+    "analysis_options.yaml", "lib/check_report.dart", "lib/pin_scenario.dart", "lib/timing_check.dart",
+    *(f"test/{name}_test.dart" for name in ("bindings_patches", "duress", "isolates", "pin_scenario", "timing_check"))}
+
 
 def check_exports(names):
     if API not in names:
@@ -39,6 +61,11 @@ def check_exports(names):
     extra = sorted(n for n in names if not EXPORTS.fullmatch(n))
     if extra:
         raise ValueError(f"unexpected exported symbols: {extra[:5]}")
+
+
+def check_end(data, end):
+    if len(data) > end:
+        raise ValueError(f"{len(data) - end} bytes appended after the end of the file")
 
 
 def text_at(data, offset):
@@ -61,6 +88,16 @@ def check_elf(data, bits, machine, page=0):
             raise ValueError(f"segment aligned to {align} bytes, expected {page}")
     sections = [struct.unpack_from("<IIQQQQIIQQ" if wide else "<IIIIIIIIII", data, shoff + i * shsize)
                 for i in range(shnum)]
+    # Nothing may follow what the headers describe. lld and llvm-strip leave no padding at the end.
+    end = max(phoff + phnum * phsize, shoff + shnum * shsize)
+    for i in range(phnum):
+        at = phoff + i * phsize
+        offset = struct.unpack_from("<Q" if wide else "<I", data, at + (8 if wide else 4))[0]
+        end = max(end, offset + struct.unpack_from("<Q" if wide else "<I", data, at + (32 if wide else 16))[0])
+    for section in sections:
+        if section[1] not in (0, 8):  # SHT_NULL and SHT_NOBITS occupy no bytes in the file
+            end = max(end, section[4] + section[5])
+    check_end(data, end)
     names = set()
     for section in sections:
         if section[1] != 11:  # SHT_DYNSYM
@@ -75,14 +112,16 @@ def check_elf(data, bits, machine, page=0):
 
 
 def macho(data):
-    """CPU, platform (None if not recorded) and defined external symbols of one 64-bit Mach-O file."""
+    """CPU, platform (None if not recorded), defined external symbols and end of the segments of a 64-bit Mach-O file."""
     magic, cpu, _, _, commands = struct.unpack_from("<IIIII", data)
     if magic != 0xFEEDFACF:
         raise ValueError("not a 64-bit Mach-O file")
-    platform, names, at = None, set(), 32
+    platform, names, at, end = None, set(), 32, 0
     for _ in range(commands):
         command, size = struct.unpack_from("<II", data, at)
-        if command == 0x32:  # LC_BUILD_VERSION
+        if command == 0x19:  # LC_SEGMENT_64; the last one, __LINKEDIT, holds the code signature
+            end = max(end, sum(struct.unpack_from("<QQ", data, at + 40)))  # file offset + size
+        elif command == 0x32:  # LC_BUILD_VERSION
             platform = struct.unpack_from("<I", data, at + 8)[0]
         elif command == 0x2:  # LC_SYMTAB
             symbols, count, strings = struct.unpack_from("<III", data, at + 8)
@@ -91,13 +130,14 @@ def macho(data):
                 if kind & 0xE0 == 0 and kind & 1 and kind & 0xE:  # external and defined, not a debug entry
                     names.add(text_at(data, strings + name).removeprefix("_"))
         at += size
-    return CPUS.get(cpu, hex(cpu)), platform, names
+    return CPUS.get(cpu, hex(cpu)), platform, names, end
 
 
 def check_dylib(data, platform, cpu):
-    found_cpu, found_platform, names = macho(data)
+    found_cpu, found_platform, names, end = macho(data)
     if (found_platform, found_cpu) != (platform, cpu):
         raise ValueError(f"built for platform {found_platform} on {found_cpu}, expected {platform} on {cpu}")
+    check_end(data, end)
     check_exports(names)
 
 
@@ -166,13 +206,17 @@ def check_sums(manifest, files, open_file):
         raise ValueError(f"SHA256SUMS mismatch for {', '.join(sorted(files))}")
 
 
-def check_archive(archive, required, root=""):
+def check_archive(archive, required, allowed, root="", label=""):
+    """`allowed` tells whether a file, named without `root`, belongs in the archive."""
     names = archive.namelist()
     if len(set(names)) != len(names):
         raise ValueError("duplicate archive member")
     for name in names:
         if not name.startswith(root) or name.startswith("/") or ".." in name.split("/"):
             raise ValueError(f"unexpected archive path {name}")
+        directory = name.endswith("/") and archive.getinfo(name).file_size == 0
+        if not directory and not allowed(name.removeprefix(root)):
+            raise ValueError(f"unexpected archive member {label}{name}")
     for name in sorted(required):
         if archive.getinfo(root + name).file_size == 0:
             raise ValueError(f"empty member {root}{name}")
@@ -195,41 +239,25 @@ def verify(directory, version):
 
     with ZipFile(directory / android) as aar:
         check_archive(aar, {"AndroidManifest.xml", "classes.jar", "proguard.txt",
-                            *(f"jni/{abi}/libduress_ffi.so" for abi in ABIS)})
+                            *(f"jni/{abi}/libduress_ffi.so" for abi in ABIS)}, AAR_FILES.__contains__)
         with ZipFile(io.BytesIO(aar.read("classes.jar"))) as jar:
-            check_archive(jar, {"uniffi/duress_ffi/Vault.class"})
+            check_archive(jar, {"uniffi/duress_ffi/Vault.class"}, JAR_FILES.fullmatch, label="classes.jar: ")
         for abi in ABIS:
             check_android(aar, f"jni/{abi}/libduress_ffi.so", abi)
 
-    licenses = {"LICENSE-MIT", "LICENSE-APACHE"}
     with ZipFile(directory / (ios + ".zip")) as package:
-        framework = "DuressFFI.xcframework"
-        required = licenses | {"Package.swift", "Sources/Duress/duress_ffi.swift", "Sources/Duress/PrivacyInfo.xcprivacy",
-                               f"{framework}/Info.plist",
-                               "Tests/DuressTests/DuressTests.swift", "Tests/DuressTests/IntegrationExample.swift"}
-        for arch in ("ios-arm64", "ios-arm64_x86_64-simulator"):
-            for part in ("libduress_ffi.a", "Headers/module.modulemap", "Headers/duress_ffiFFI.h"):
-                required.add(f"{framework}/{arch}/{part}")
-        check_archive(package, required, ios + "/")
-        for arch, platform, cpus in (("ios-arm64", IOS, {"arm64"}),
-                                     ("ios-arm64_x86_64-simulator", SIMULATOR, {"arm64", "x86_64"})):
-            check_native(package, f"{ios}/{framework}/{arch}/libduress_ffi.a", check_static, platform, cpus)
+        check_archive(package, IOS_FILES, IOS_FILES.__contains__, ios + "/")
+        for arch, platform, cpus in zip(SLICES, (IOS, SIMULATOR), ({"arm64"}, {"arm64", "x86_64"})):
+            check_native(package, f"{ios}/{FRAMEWORK}/{arch}/libduress_ffi.a", check_static, platform, cpus)
 
     with ZipFile(directory / (dart + ".zip")) as package:
-        required = licenses | {"pubspec.yaml", "hook/build.dart", "lib/duress.dart", "lib/src/duress_ffi.dart",
-                               "lib/src/uniffi_runtime.dart", "native/SHA256SUMS", *("native/" + n for n in NATIVE)}
-        check_archive(package, required, dart + "/")
+        check_archive(package, DART_REQUIRED, DART_FILES.__contains__, dart + "/")
         manifest = package.read(dart + "/pubspec.yaml").decode("utf-8")
         versions = [line.split(":", 1)[1].strip() for line in manifest.splitlines() if line.startswith("version:")]
         if versions != [version]:
             raise ValueError(f"Dart pubspec version: expected {version}, found {versions}")
         root = dart + "/native/"
-        libraries = {n.removeprefix(root) for n in package.namelist()
-                 if n.startswith(root) and n.endswith((".so", ".dylib", ".dll"))}
-        if libraries != NATIVE:
-            raise ValueError(f"Dart native libraries: missing {sorted(NATIVE - libraries)}, "
-                             f"unexpected {sorted(libraries - NATIVE)}")
-        check_sums(package.read(root + "SHA256SUMS"), libraries, lambda name: package.open(root + name))
+        check_sums(package.read(root + "SHA256SUMS"), NATIVE, lambda name: package.open(root + name))
         check_native(package, root + "libduress_ffi.so", check_elf, *ELF_ABI["x86_64"])
         for abi in ABIS:
             check_android(package, f"{root}android/{abi}/libduress_ffi.so", abi)

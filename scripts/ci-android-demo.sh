@@ -36,6 +36,7 @@ fi
 DEVICE="${1:-emulator-5554}"
 ATTEMPTS=3
 cd "$(dirname "$0")/../demo/flutter" || exit 1
+rm -f device.log # a log from an earlier step must never be read
 
 # True when the device answers shell commands and the package manager is up for 10 checks in a row (2 s apart).
 device_stable() {
@@ -74,6 +75,8 @@ wait "$build_pid" || { cat build.log; exit 1; }
 # One install and one DDS connection per attempt. Flutter 3.50.1 needs DDS
 # for its integration test event stream even when no golden files are used.
 for attempt in $(seq 1 "$ATTEMPTS"); do
+  # A new file each time: a process left over from a stopped attempt keeps writing into the removed one.
+  rm -f device.log
   timeout --kill-after=30 600 flutter test --no-pub integration_test/android_ci.dart -d "$DEVICE" \
     --dart-define=DURESS_CHECK_RUN_ID="${DURESS_CHECK_RUN_ID:-}" > device.log 2>&1
   rc=$?

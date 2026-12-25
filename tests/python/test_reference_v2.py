@@ -172,6 +172,15 @@ class ReferenceV2(unittest.TestCase):
         with self.assertRaises(ref.Corrupt):
             v.unlock(b"482915")
 
+    def test_slot_plaintext_of_the_wrong_length_is_rejected(self):
+        # A well-formed decoy slot, so that only the length is wrong.
+        body = b"k" * 32 + struct.pack("<II", 0, 0)
+        slot = (bytes([ref.DECOY]) + struct.pack("<I", len(body)) + body).ljust(ref.SLOT_PLAINTEXT_LEN, b"\0")
+        self.assertEqual(ref.decode_slot(slot)[0], ref.DECOY)
+        for bad in (b"", slot[:1], slot[:4], slot[:5], slot[:-1], slot + b"\0"):
+            with self.subTest(length=len(bad)), self.assertRaises(ref.Corrupt):
+                ref.decode_slot(bad)
+
     def test_panic_wipes_envelopes_too(self):
         v = load("01-migrated.json")
         v.unlock(b"0000")

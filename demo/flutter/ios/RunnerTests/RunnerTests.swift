@@ -122,6 +122,34 @@ struct DeviceSecretTests {
     #expect(try DeviceSecret.get(vaultFile: vault, service: Self.service) == fresh)
   }
 
+  private static let enclavePaths = SecureEnclave.isAvailable ? [true, false] : [false]
+
+  /// With a vault file and no key, no new key is made: it could never open the file. Both with the enclave and without.
+  @Test(arguments: enclavePaths) func vaultWithoutAKeyIsReported(useEnclave: Bool) throws {
+    reset()
+    defer { reset() }
+    let vault = noVault + "-vault"
+    #expect(FileManager.default.createFile(atPath: vault, contents: Data([1])))
+    defer { try? FileManager.default.removeItem(atPath: vault) }
+    #expect(throws: DeviceSecret.KeyMissing.self) {
+      try DeviceSecret.get(vaultFile: vault, service: Self.service, useEnclave: useEnclave)
+    }
+    #expect(stored("se2") == nil)
+    #expect(stored("kc") == nil)
+  }
+
+  @Test(arguments: enclavePaths) func existingKeyOpensAnExistingVault(useEnclave: Bool) throws {
+    reset()
+    defer { reset() }
+    let first = try DeviceSecret.get(vaultFile: noVault, service: Self.service, useEnclave: useEnclave)
+    let vault = noVault + "-vault"
+    #expect(FileManager.default.createFile(atPath: vault, contents: Data([1])))
+    defer { try? FileManager.default.removeItem(atPath: vault) }
+    #expect(try DeviceSecret.get(vaultFile: vault, service: Self.service, useEnclave: useEnclave) == first)
+    #expect(stored(useEnclave ? "se2" : "kc") != nil)
+    #expect(stored(useEnclave ? "kc" : "se2") == nil)
+  }
+
   /// Several first calls at once must agree on one secret; otherwise a vault created with one of them would not
   /// open with the other (the F-10 finding of the 2026-12-09 review).
   @Test func concurrentFirstCallsAgree() throws {

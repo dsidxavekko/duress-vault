@@ -140,6 +140,9 @@ A v2 file written by an earlier build of this preview (16,925 bytes) is `Corrupt
 ### PIN changes from a session
 
 - The new PIN must be unused. A PIN that is in use, the session's own included, gets `PinInUse`.
+- Unused means that it opens no profile now. Earlier PINs are not remembered: a session may change from A to B and back
+  to A, and each change counts towards the limit below. A primary change draws a new data key both times, so the PIN
+  envelope in an older copy of the file opens no later version of the primary's slot.
 - A v1 file gets `InvalidArgument`, a stale handle `InvalidPin`. An empty new PIN is `InvalidArgument` before any
   storage access.
 - All sessions of a vault, primary, decoy and panic alike, share `maxSessionRotations()` = 5 attempts. Each one is

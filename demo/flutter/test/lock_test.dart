@@ -1,5 +1,6 @@
 // The demo's lock rule and its handling of the device key, with a real vault behind the app: the platform channel is a
 // stand-in and every file lives in a temporary directory.
+import 'dart:async';
 import 'dart:io';
 
 import 'package:duress/duress.dart';
@@ -365,6 +366,130 @@ void main() {
       await open(t, _pins['real']!);
     },
   );
+
+  // The platform's answers are held back, so that a retry, a reset and a lock happen at a known point of a load.
+  group('a load that has been overtaken', () {
+    final tryAgain = find.byKey(const Key('tryAgain'));
+    final keyLost = find.byKey(const Key('keyLost'));
+    final create = find.byKey(const Key('create'));
+    int keyCalls() => calls.where((c) => c.method == 'deviceSecret').length;
+
+    Future<void> startWithoutKey(WidgetTester t) async {
+      secret = (_) => throw PlatformException(code: deviceSecretMissing);
+      await start(t, keyLost);
+    }
+
+    /// Taps "Try again" and returns the answer that the platform still owes to that load.
+    Future<Completer<Uint8List>> retry(WidgetTester t) async {
+      final answer = Completer<Uint8List>();
+      final before = keyCalls();
+      secret = (_) => answer.future;
+      await t.tap(tryAgain);
+      await t.pump();
+      expect(keyCalls(), before + 1);
+      return answer;
+    }
+
+    Future<void> reset(WidgetTester t) async {
+      await t.tap(find.text('Reset demo'));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const Key('confirmReset')));
+      await t.pumpAndSettle();
+    }
+
+    final lateAnswers = <String, void Function(Completer<Uint8List>)>{
+      'the key': (c) => c.complete(_secret(7)),
+      'a lost key': (c) =>
+          c.completeError(PlatformException(code: deviceSecretMissing)),
+      'an error that may pass': (c) =>
+          c.completeError(PlatformException(code: 'device_secret')),
+    };
+
+    for (final MapEntry(key: name, value: answer) in lateAnswers.entries) {
+      testWidgets('by a reset shows nothing when it gets $name', (t) async {
+        await startWithoutKey(t);
+        final load = await retry(t);
+        await reset(t);
+        expect(create, findsOneWidget);
+        answer(load);
+        await t.pumpAndSettle();
+        expect(create, findsOneWidget);
+        expect(vault.existsSync(), isFalse);
+      });
+    }
+
+    for (final name in ['a lost key', 'an error that may pass']) {
+      testWidgets('by a newer load shows nothing when it gets $name', (
+        t,
+      ) async {
+        await startWithoutKey(t);
+        final older = await retry(t);
+        final newer = await retry(t);
+        newer.complete(_secret(7));
+        await t.pumpAndSettle();
+        expect(_unlock, findsOneWidget);
+        lateAnswers[name]!(older);
+        await t.pumpAndSettle();
+        expect(_unlock, findsOneWidget);
+        await open(t, _pins['real']!);
+      });
+    }
+
+    testWidgets('cannot be started while a reset runs', (t) async {
+      await startWithoutKey(t);
+      final deleted = Completer<void>();
+      t.binding.defaultBinaryMessenger.setMockMethodCallHandler(_channel, (
+        call,
+      ) async {
+        calls.add(call);
+        if (call.method == 'deleteDeviceSecret') await deleted.future;
+        return call.method == 'deviceSecret' ? secret(call) : null;
+      });
+      await reset(t);
+      expect(vault.existsSync(), isFalse, reason: 'the reset is half done');
+      final before = keyCalls();
+      secret = (_) => throw PlatformException(code: 'device_secret');
+      await t.tap(tryAgain);
+      await t.pumpAndSettle();
+      expect(keyCalls(), before);
+      expect(create, findsNothing);
+      deleted.complete();
+      await t.pumpAndSettle();
+      expect(create, findsOneWidget);
+    });
+  });
+
+  testWidgets('a setup that finishes while the app is hidden opens no wallet', (
+    t,
+  ) async {
+    vault.deleteSync();
+    await start(t, find.byKey(const Key('create')));
+    await fillSetup(t);
+    await t.ensureVisible(find.byKey(const Key('create')));
+    final key = Completer<Uint8List>();
+    secret = (_) => key.future;
+    await t.tap(find.byKey(const Key('create')));
+    await t.pump();
+    _to(t, _leave);
+    await t.pump(); // the frame that the lock forces
+    secret = (_) => _secret(7);
+    key.complete(_secret(7));
+    // No further frame is drawn while hidden: the pending rebuild shows that the setup has finished.
+    final root = t.element(find.byType(Root));
+    await t.runAsync(() async {
+      for (var i = 0; i < 1000 && !root.dirty; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        await t.pump();
+      }
+    });
+    expect(root.dirty, isTrue);
+    expect(vault.existsSync(), isTrue);
+    _to(t, _return);
+    await t.pumpAndSettle();
+    expect(_unlock, findsOneWidget);
+    expect(_balance, findsNothing);
+    await open(t, demoSetup['realPin']!);
+  });
 
   testWidgets('setup leaves every file that an unlock uses', (t) async {
     final files = Directory('${dir.path}/files/s');

@@ -1,8 +1,11 @@
 """Rules for the GitHub workflows and packaging files that no build would notice. Standard library only."""
 
 import plistlib
+import os
 import re
 import subprocess
+import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 
@@ -65,6 +68,39 @@ class ReleaseWorkflow(unittest.TestCase):
         self.assertIn("scripts/verify-tag.sh", self.jobs["gate"])
         self.assertIn("scripts/check_yanked.py", self.jobs["gate"])
 
+    def test_a_tag_must_be_a_version_before_it_is_used(self):
+        step = next(s for s in steps(self.jobs["gate"]) if "id: version" in s)
+        script = textwrap.dedent(step.split("run: |\n", 1)[1])
+        grammar = re.search(r'"\$VERSION" =~ (\S+) \]\]', (ROOT / "scripts/package-release.sh").read_text())[1]
+        self.assertIn(f'"$version" =~ {grammar} ]]', script)
+        with tempfile.TemporaryDirectory() as directory:
+            Path(directory, "Cargo.toml").write_text('version = "0.1.0"\n')
+            Path(directory, "scripts").mkdir()
+            Path(directory, "scripts/release_notes.py").write_text("print('called')\n")
+
+            def run(event, ref):
+                Path(directory, "notes.md").unlink(missing_ok=True)
+                env = dict(os.environ, GITHUB_EVENT_NAME=event, GITHUB_REF_NAME=ref, GITHUB_SHA="abc",
+                           GITHUB_REPOSITORY="owner/repo", GITHUB_OUTPUT=str(Path(directory, "output")))
+                code = subprocess.run(["bash", "-e", "-c", script], cwd=directory, env=env,
+                                      capture_output=True).returncode
+                return code, Path(directory, "notes.md").exists()
+
+            for ref in ("v0.1.0", "v0.1.0-alpha.1"):
+                self.assertEqual(run("push", ref), (0, True), ref)
+            self.assertEqual(run("workflow_dispatch", "main"), (0, True))
+            for ref in ("v0.1.0-a/b", "v0.1.0-$(id)", "v0.1.0-a;b", "v0.1.0-", "v0.1.0-a b", "v0.1.0-a\nx=y"):
+                self.assertEqual(run("push", ref), (1, False), ref)
+
+
+class DeviceLog(unittest.TestCase):
+    def test_every_attempt_starts_without_a_device_log(self):
+        android = (ROOT / "scripts/ci-android-demo.sh").read_text(encoding="utf-8")
+        loop = android.split("\nfor attempt in ", 1)[1]
+        self.assertLess(loop.index("rm -f device.log"), loop.index("flutter test"))
+        attempt = WORKFLOWS["ios.yml"].split("attempt_with_limit() {", 1)[1]
+        self.assertLess(attempt.index("rm -f device.log"), attempt.index("tee device.log"))
+
 
 class Workflows(unittest.TestCase):
     def test_actions_are_pinned_by_commit(self):
@@ -72,6 +108,13 @@ class Workflows(unittest.TestCase):
             for use in re.findall(r"uses: (\S+)", text):
                 if not use.startswith("./"):
                     self.assertRegex(use, r"@[0-9a-f]{40}$", name)
+
+    def test_every_job_has_a_time_limit(self):
+        """GitHub lets a stuck job run for 6 hours. A job that calls a reusable workflow cannot set a limit."""
+        for name in WORKFLOWS:
+            for job, text in jobs(name).items():
+                if not re.search(r"(?m)^    uses:", text):
+                    self.assertRegex(text, r"(?m)^    timeout-minutes: [1-9]\d*( +#.*)?$", f"{name}: {job}")
 
     def test_downloaded_java_must_pass_the_signature_check(self):
         """Without the input, setup-java only warns about a bad signature."""

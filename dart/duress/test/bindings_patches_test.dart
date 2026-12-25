@@ -110,7 +110,7 @@ void main() {
 
   group('String arguments', () {
     test(
-      'lower, allocationSize and write still carry the text after zeroing their UTF-8 copies',
+      'lower, allocationSize and write still carry the text without the SDK encoder',
       () {
         const text = 'blob-ключ-\u{1F511}';
         final utf = utf8.encode(text);
@@ -128,18 +128,57 @@ void main() {
       },
     );
 
-    test('the generated String path zeroes its scratch copies', () {
+    test('are encoded like utf8.encoder, unpaired surrogates included', () {
+      void check(String text) {
+        final utf = utf8.encoder.convert(text);
+        expect(uniffiUtf8Length(text), utf.length, reason: '${text.codeUnits}');
+        final out = Uint8List(utf.length);
+        expect(uniffiWriteUtf8(text, out), utf.length);
+        expect(out, utf, reason: '${text.codeUnits}');
+      }
+
+      check('');
+      for (var unit = 0; unit <= 0xFFFF; unit++) {
+        check(String.fromCharCode(unit));
+      }
+      const edges = [
+        0x00, 0x41, 0x7F, 0x80, 0x7FF, 0x800, 0xD7FF, 0xD800, //
+        0xDBFF, 0xDC00, 0xDFFF, 0xE000, 0xFFFD, 0xFFFF,
+      ];
+      for (final a in edges) {
+        for (final b in edges) {
+          for (final c in edges) {
+            check(String.fromCharCodes([a, b, c]));
+          }
+        }
+      }
+      for (final rune in [0x10000, 0x1F511, 0x10FFFF]) {
+        check('a${String.fromCharCode(rune)}b');
+      }
+
+      // The converter gives the same bytes, written into a view in the middle
+      // of a larger argument buffer.
+      const lone = 'a\u{D800}b\u{DC00}';
+      final utf = utf8.encoder.convert(lone);
+      final buf = Uint8List(utf.length + 8);
+      final end = FfiConverterString.write(lone, Uint8List.sublistView(buf, 3));
+      expect(end, utf.length + 4);
+      expect(buf.sublist(3 + 4, 3 + end), utf);
+      final lowered = FfiConverterString.lower(lone);
+      try {
+        expect(lowered.asUint8List(), utf);
+      } finally {
+        lowered.free();
+      }
+    });
+
+    test('are never copied by the SDK encoder, and lower is zeroed', () {
+      expect(runtime, isNot(contains('utf8.encoder.convert(')));
+      expect(runtime, isNot(contains('utf8.encode(')));
+      expect(runtime, isNot(contains('Utf8Encoder().')));
       expect(
         functionBody(runtime, 'static RustBuffer lower(String value'),
         contains('bytes.fillRange(0, bytes.length, 0);'),
-      );
-      expect(
-        functionBody(runtime, 'static int allocationSize('),
-        contains('bytes.fillRange(0, length, 0);'),
-      );
-      expect(
-        functionBody(runtime, 'static int write(String value'),
-        contains('list.fillRange(0, length, 0);'),
       );
     });
   });

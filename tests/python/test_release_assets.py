@@ -22,7 +22,7 @@ CPUS = {"arm64": 0x0100000C, "x86_64": 0x01000007}
 MACOS, IOS, SIMULATOR = 1, 2, 7
 
 
-def elf(abi, align=0x4000, names=(API,), tail=b""):
+def elf(abi, align=0x4000, names=(API,), text=b""):
     """The smallest shared library with one loadable segment and a dynamic symbol table."""
     bits, machine = ELF[abi]
     wide = bits == 64
@@ -32,6 +32,7 @@ def elf(abi, align=0x4000, names=(API,), tail=b""):
         symbols += (struct.pack("<IBBHQQ", len(strings), 0x12, 0, 1, 0, 0) if wide else
                     struct.pack("<IIIBBH", len(strings), 0, 0, 0x12, 0, 1))
         strings += name.encode() + b"\0"
+    strings += text
     at = header + program
     sections = b"\0" * section
     form = "<IIQQQQIIQQ" if wide else "<IIIIIIIIII"
@@ -42,15 +43,17 @@ def elf(abi, align=0x4000, names=(API,), tail=b""):
                         at + len(strings) + len(symbols), 0, header, program, 1, section, 3, 0)
     data += (struct.pack("<IIQQQQQQ", 1, 5, 0, 0, 0, 0, 0, align) if wide else
              struct.pack("<IIIIIIII", 1, 0, 0, 0, 0, 0, 5, align))
-    return data + strings + symbols + sections + tail
+    return data + strings + symbols + sections
 
 
 def macho(cpu, platform, names=(API,)):
-    strings, symbols, at = b"\0", b"", 32 + 24 + 24
+    strings, symbols, at = b"\0", b"", 32 + 72 + 24 + 24
     for name in names:
         symbols += struct.pack("<IBBHQ", len(strings), 0x0F, 1, 0, 0)
         strings += b"_" + name.encode() + b"\0"
-    return (struct.pack("<IIIIIIII", 0xFEEDFACF, CPUS[cpu], 0, 6, 2, 48, 0, 0) +
+    size = at + len(symbols) + len(strings)
+    return (struct.pack("<IIIIIIII", 0xFEEDFACF, CPUS[cpu], 0, 6, 3, 120, 0, 0) +
+            struct.pack("<II16sQQQQIIII", 0x19, 72, b"__LINKEDIT", 0, size, 0, size, 1, 1, 0, 0) +
             struct.pack("<IIIIII", 0x32, 24, platform, 0, 0, 0) +
             struct.pack("<IIIIII", 0x2, 24, at, len(names), at + len(symbols), len(strings)) + symbols + strings)
 
@@ -102,6 +105,9 @@ def stage(directory):
     for sdk, cpu, platform in (("iphoneos", "arm64", IOS), ("iphonesimulator/arm64", "arm64", SIMULATOR),
                                ("iphonesimulator/x86_64", "x86_64", SIMULATOR)):
         put(f"dart/native/ios/{sdk}/libduress_ffi.dylib", macho(cpu, platform))
+    # Left by Finder in a working copy; the packager must drop them.
+    put("ios/Sources/.DS_Store")
+    put("dart/lib/.DS_Store")
 
 
 class ReleaseAssets(unittest.TestCase):
@@ -142,9 +148,55 @@ class ReleaseAssets(unittest.TestCase):
             for name, data in members.items():
                 archive.writestr(name, data)
         # Recompute the outer manifest so the test reaches the inner checks.
+        self.sum_assets()
+
+    def add(self, pattern, name, data=b"extra"):
+        """Adds a member to an archive, or to classes.jar inside the AAR, and keeps every checksum valid."""
+        path = next(self.dist.glob(pattern))
+        with ZipFile(path, "a") as archive:
+            archive.writestr(name if path.suffix == ".aar" else f"{path.stem}/{name}", data)
+        self.sum_assets()
+
+    def sum_assets(self):
         (self.dist / "SHA256SUMS").write_text("".join(
             f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n"
             for p in self.dist.iterdir() if p.name != "SHA256SUMS"))
+
+    def fresh(self):
+        shutil.rmtree(self.dist)
+        shutil.copytree(self.root / "dist", self.dist)
+
+    def test_the_packed_fixtures_pass(self):
+        # Directory entries are fine wherever they are.
+        self.add("*.aar", "jni/", b"")
+        subprocess.run([sys.executable, "-I", ROOT / "scripts/verify_release.py", VERSION, self.dist],
+                       check=True, stdout=subprocess.DEVNULL)
+
+    def test_an_unexpected_member_is_refused(self):
+        for pattern, name in (
+            ("*.aar", "jni/x86_64/libother.so"), ("*.aar", "libs/other.jar"), ("*.aar", "classes.dex"),
+            ("*ios*.zip", "Sources/Duress/extra.swift"), ("*ios*.zip", "DuressFFI.xcframework/ios-arm64/other.a"),
+            ("*dart*.zip", "lib/extra.dart"), ("*dart*.zip", "hook/link.dart"), ("*dart*.zip", "native/libother.so"),
+            ("*dart*.zip", "extra/"),  # a "directory" with contents
+        ):
+            with self.subTest(name):
+                self.fresh()
+                self.add(pattern, name)
+                self.verify("unexpected archive member " if pattern == "*.aar" else "unexpected archive member duress-")
+                self.verify(name)
+
+    def test_an_unexpected_member_of_classes_jar_is_refused(self):
+        for name in ("uniffi/duress_ffi/libother.so", "io/duress/classes.dex", "io/duress/Other.java",
+                     "com/example/Other.class", "io/other/Other.class", "Other.class", "META-INF/services/other"):
+            with self.subTest(name):
+                self.fresh()
+                path = next(self.dist.glob("*.aar"))
+                with ZipFile(path) as aar:
+                    inner = io.BytesIO(aar.read("classes.jar"))
+                with ZipFile(inner, "a") as jar:
+                    jar.writestr(name, b"extra")
+                self.rewrite("*.aar", "classes.jar", inner.getvalue())
+                self.verify(f"unexpected archive member classes.jar: {name}")
 
     def test_outer_digest(self):
         next(self.dist.glob("*.aar")).write_bytes(b"changed")
@@ -208,8 +260,15 @@ class ReleaseAssets(unittest.TestCase):
             ("extra export", android, "x86_64/libduress_ffi.so", elf("x86_64", names=[API, "test_hook"]), "test_hook"),
             ("unknown Dart export", android, "x86_64/libduress_ffi.so",
              elf("x86_64", names=[API, "duress_ffi_dart_enter_test"]), "duress_ffi_dart_enter_test"),
-            ("home folder", android, "x86_64/libduress_ffi.so", elf("x86_64", tail=b"/Users/someone/.cargo/a.rs"),
+            ("home folder", android, "x86_64/libduress_ffi.so", elf("x86_64", text=b"/Users/someone/.cargo/a.rs"),
              "path of the build machine"),
+            ("appended to Android", android, "arm64-v8a/libduress_ffi.so", elf("arm64-v8a") + b"x",
+             "1 bytes appended"),
+            ("appended to 32-bit", android, "armeabi-v7a/libduress_ffi.so", elf("armeabi-v7a") + b"\0" * 16,
+             "16 bytes appended"),
+            ("appended on Linux", dart, "native/libduress_ffi.so", elf("x86_64") + b"x", "1 bytes appended"),
+            ("appended to dylib", dart, "iphoneos/libduress_ffi.dylib", macho("arm64", IOS) + b"x",
+             "1 bytes appended"),
             ("other CPU in Dart", dart, "android/x86_64/libduress_ffi.so", elf("arm64-v8a"), "wrong CPU"),
             ("other CPU on Linux", dart, "native/libduress_ffi.so", elf("arm64-v8a"), "wrong CPU"),
             ("device for simulator", dart, "simulator/arm64/libduress_ffi.dylib", macho("arm64", IOS), "expected 7"),
@@ -220,8 +279,7 @@ class ReleaseAssets(unittest.TestCase):
              "is not defined"),
         ):
             with self.subTest(name):
-                shutil.rmtree(self.dist)
-                shutil.copytree(self.root / "dist", self.dist)
+                self.fresh()
                 self.rewrite(pattern, suffix, data, inner_sums=True)
                 self.verify(message)
 

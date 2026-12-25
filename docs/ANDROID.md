@@ -244,6 +244,15 @@ the vault with that PIN and the wallet key. Then prove that the new vault opens:
 through a new `Vault` with the same PIN and compare the secret. Only then delete the old PIN slot and its Keystore key;
 better still, after the first successful unlock that follows a restart of the app.
 
+**While the old PIN slot exists, a panic PIN does not protect the real wallet.** The panic and auto-wipe erase only the
+vault; the old slot still opens the real wallet with the real PIN. So until the old slot and its Keystore key are deleted:
+
+- do not let the user add a decoy or a panic PIN, or turn on auto-wipe;
+- do not change the PIN or bind biometrics again: the old slot would keep the old PIN;
+- finish the deletion before opening any of these screens, and check that the slot and the key are really gone. If the
+  deletion fails, keep the screens closed and try again at the next PIN unlock. The text must be the same for everyone,
+  for example "Finishing an update, try again after the next unlock".
+
 - A biometric unlock does not move anything (no PIN is typed). Move on the next PIN entry instead, including the PIN
   asked for by signing or settings: every path that takes the real PIN should call the same "migrate if needed"
   step.
@@ -259,7 +268,8 @@ better still, after the first successful unlock that follows a restart of the ap
 
 **Check:** an instrumented test that installs the old format (old real slot + old decoy), unlocks with the decoy
 PIN (nothing changes), then with the real PIN (moved; old files and keys gone), then restarts. A second test stops the
-app between creating the vault and deleting the old slot; the wallet must open after the restart.
+app between creating the vault and deleting the old slot; the wallet must open after the restart, and adding a panic PIN
+must stay impossible until the old slot is gone.
 
 ## 10. Tests and checks
 
