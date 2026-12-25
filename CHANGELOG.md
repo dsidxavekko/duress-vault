@@ -26,6 +26,8 @@ PIN is used ([SPEC §10.3](docs/SPEC.md#103-format-migration-full-only-in-a-mana
   lists every core test file.
 - INTEGRATION.md §6 and the checklist in GETTING-STARTED.md advise wallets to warn about the legal risk of a panic PIN on
   the screen that turns it on.
+- The guides ask wallets to check some words of the recovery phrase before a panic PIN or auto-wipe can be turned on, not
+  only to show a warning (INTEGRATION.md §6, GETTING-STARTED.md §7).
 - README, ASSURANCE.md, DEVELOPMENT.md and older entries here call the reviews of the library what they were: AI audits.
   Some were described as external, independent or internal reviews. No independent professional audit has been done.
 - The README is reorganised, with new images, and [docs/README.md](docs/README.md) lists all guides.

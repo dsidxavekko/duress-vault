@@ -443,6 +443,8 @@ returns before the bytes are on disk; that is yours to ensure.
       (§3).
 - [ ] Panic and auto-wipe only after a backup warning that names what the seed does not restore; a panic PIN close to
       another PIN is refused; "Erase this wallet and set up again" works the same in every profile (§3, §6).
+- [ ] A panic PIN or auto-wipe cannot be turned on until the user has entered some words of the real wallet's recovery
+      phrase correctly; a checkbox is not enough (§6).
 - [ ] The panic PIN is optional, and the screen that turns it on warns about the legal risk (§6).
 - [ ] Network sync only for the open profile (§5).
 - [ ] Help text of the duress mode says: turn the phone off before a checkpoint or a border (§7).
