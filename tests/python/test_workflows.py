@@ -81,6 +81,14 @@ class Workflows(unittest.TestCase):
         for name, step in found:
             self.assertRegex(step, r"(?m)^ +verify-signature: true\b", name)
 
+    def test_ios_downloads_java_only_when_the_image_has_none(self):
+        """An outage of the Adoptium API must not fail a runner that already has JDK 21."""
+        found = steps(jobs("ios.yml")["ios"])
+        image = next(i for i, step in enumerate(found) if re.search(r"(?m)^ +id: jdk$", step))
+        download = next(i for i, step in enumerate(found) if "actions/setup-java@" in step)
+        self.assertLess(image, download)
+        self.assertTrue(found[download].startswith("if: steps.jdk.outputs.found != 'true'\n"))
+
     def test_documentation_filter_is_shared_with_the_gate(self):
         self.assertIn("scripts/docs-only.sh HEAD", jobs("ci.yml")["changes"])
         for name, text in WORKFLOWS.items():
