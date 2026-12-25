@@ -682,6 +682,27 @@ Not covered: a real iPhone, and the demo on the Redmi Note 12. Traps met on the 
   Dart VM service cannot bind to 127.0.0.1 (`Could not start Dart VM service` in logcat). Uninstall the demo first.
 - **Gradle can print `BUILD SUCCESSFUL` when no test ran**, for example after HyperOS refused the install. Check the number of tests.
 
+### Format v2 on a phone, 2026-12-25
+
+`feature/profile-pin-rotation` @ `e13c4bd` on a Google Pixel 10 Pro, Android 17, stock build CP4A.261205.008.B3. A temporary test app
+(debug build, Kotlin bindings, synthetic data) used a real vault file and a device secret from the Android Keystore, without StrongBox.
+
+| Check | Result |
+| --- | --- |
+| Migration of a v1 vault with a decoy and a panic PIN, default KDF, 10 runs | median 11 ms (9 to 12 ms); every PIN and the real profile's `blob_key` are right afterwards |
+| Process killed during repeated migrations, 30 times (low KDF cost) | the vault opened every time, 10 times still as v1 and 20 times as v2, and every PIN did what it should |
+
+Unlock time, median, for the real / decoy / panic / wrong PIN:
+
+| Format and minimum time | Attempts per PIN | Medians | Largest \|t\| |
+| --- | --- | --- | --- |
+| v1, no minimum | 12 | 261 / 259 / 258 / 250 ms | 1.83 |
+| v2, no minimum | 12 | 261 / 258 / 266 / 252 ms | 0.96 |
+| v2, default 750 ms | 30 | 762.2 / 761.6 / 763.6 / 761.8 ms | 1.88 (limit 4.5) |
+
+These times include the file writes, so they are not comparable with the `kdfBenchmark` table above. Not covered: slower phones, a
+key in StrongBox, a real iPhone, and a power cut (a killed process does not lose what the system has already accepted).
+
 ### Release checks before alpha.11, 2026-12-23 and 2026-12-24
 
 `main` @ `39716b6`, on an emulator and a simulator. Synthetic data only.
