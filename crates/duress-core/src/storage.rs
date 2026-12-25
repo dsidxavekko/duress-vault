@@ -520,4 +520,24 @@ mod tests {
         drop(both);
         assert!(!*a.state.locked.lock().unwrap() && !*b.state.locked.lock().unwrap());
     }
+
+    #[test]
+    fn a_lock_file_needs_a_name_and_reports_its_path() {
+        let lock = LockFile::new("some/dir/..");
+        assert_eq!(lock.path(), Path::new("some/dir/.."));
+        assert_eq!(lock.acquire().err().unwrap().kind(), io::ErrorKind::InvalidInput);
+    }
+
+    /// Only a missing file means "replaced, try again"; anything else that hides the lock file is an error.
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_path_that_cannot_be_examined_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lock");
+        let file = File::create(&path).unwrap();
+        let held = |path| HeldFile { file: file.try_clone().unwrap(), path };
+        assert!(held(path.clone()).is_at_its_path().unwrap());
+        assert!(!held(dir.path().join("gone")).is_at_its_path().unwrap());
+        assert_eq!(held(path.join("below")).is_at_its_path().unwrap_err().kind(), io::ErrorKind::NotADirectory);
+    }
 }

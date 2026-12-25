@@ -37,7 +37,8 @@ PIN is used ([SPEC §10.3](docs/SPEC.md#103-format-migration-full-only-in-a-mana
 ### Project
 
 - `reference/python/write_v1.py` writes vault files from the specification alone, and the Rust tests unlock and manage them.
-- CI: line coverage of the Rust workspace must stay at 90 % or more (was 80 %).
+- CI: line coverage of the Rust workspace must stay at 95 % or more (was 80 %). New tests cover the Dart isolate router,
+  which must refuse the storage of another isolate, and the debug form of slots, which must not show secrets.
 - CI: the iOS checks use the JDK 21 of the runner image and download one only if it is missing.
 - `duress-check` no longer takes quadratic time on a long run of escaped quotes.
 - `duress-check` has a new warning, `background-lock`, for an app in which no code reacts to the background. A hook that
