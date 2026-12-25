@@ -110,3 +110,20 @@ fn hmac_sha512(key: &[u8], data: &[u8]) -> Zeroizing<[u8; 64]> {
     tag.as_mut_slice().zeroize();
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The wiping itself; this does not show that every path calls it.
+    #[test]
+    fn wiping_an_xpriv_leaves_neither_key_nor_chain_code() {
+        let seed = crate::crypto::random_key();
+        let mut x = Xpriv::new_master(NetworkKind::Main, seed.as_ref()).unwrap();
+        let (key, chain_code) = (x.private_key.secret_bytes(), x.chain_code.to_bytes());
+        wipe_xpriv(&mut x);
+        assert_ne!(x.private_key.secret_bytes(), key);
+        assert_ne!(x.chain_code.to_bytes(), chain_code);
+        assert_eq!(x.chain_code.to_bytes(), [0; 32]);
+    }
+}

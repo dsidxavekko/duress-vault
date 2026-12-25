@@ -559,4 +559,67 @@ mod tests {
             "Panic { opens: 2, wipe: [0, 1] }"
         );
     }
+
+    /// `pt` with another `body_len`.
+    fn with_body_len(pt: &[u8], len: usize) -> Vec<u8> {
+        let mut pt = pt.to_vec();
+        pt[1..5].copy_from_slice(&(len as u32).to_le_bytes());
+        pt
+    }
+
+    /// The limits themselves, one step past the last valid value: a crafted slot is `Corrupt` and never a panic, and
+    /// nothing in it is ignored.
+    #[test]
+    fn values_just_past_a_limit_are_corrupt() {
+        let corrupt = |pt: &[u8]| matches!(SlotContent::decode(pt), Err(Error::Corrupt));
+        let panic = SlotContent::Panic { decoy_index: 1, decoy_key: key(1), wipe: vec![] }.encode().unwrap();
+        let body = 1 + 32 + 1;
+        assert!(!corrupt(&panic));
+
+        // The first slot number that does not exist: as the decoy, and in the wipe list.
+        let mut pt = panic.to_vec();
+        pt[SLOT_HEADER_LEN] = SLOT_COUNT as u8;
+        assert!(corrupt(&pt), "decoy index");
+        let mut pt = with_body_len(&panic, body + 1);
+        pt[SLOT_HEADER_LEN + body - 1] = 1;
+        pt[SLOT_HEADER_LEN + body] = SLOT_COUNT as u8 - 1;
+        assert!(!corrupt(&pt), "the last slot can be wiped");
+        pt[SLOT_HEADER_LEN + body] = SLOT_COUNT as u8;
+        assert!(corrupt(&pt), "wipe index");
+
+        // A body longer than its content, by one zero byte that would otherwise be padding, and one longer than the slot.
+        assert!(corrupt(&with_body_len(&panic, body + 1)), "byte after the content");
+        assert!(corrupt(&with_body_len(&panic, SLOT_PLAINTEXT_LEN - SLOT_HEADER_LEN + 1)), "body past the end");
+
+        // A directory with an entry for every slot, although one is the primary's own. Each entry alone is valid.
+        let entry = |index| DirEntry { index, kind: SlotKind::Decoy, key: key(1) };
+        let dir: Vec<_> = (0..SLOT_COUNT as u8 - 1).map(entry).collect();
+        let full = SlotContent::Primary { profile: profile(vec![], vec![]), dir }.encode().unwrap();
+        assert!(!corrupt(&full));
+        let (count, entry_len) = (32 + 4 + 4, 1 + 1 + 32);
+        let end = count + 1 + (SLOT_COUNT - 1) * entry_len;
+        let mut pt = with_body_len(&full, end + entry_len);
+        pt[SLOT_HEADER_LEN + count] = SLOT_COUNT as u8;
+        pt[SLOT_HEADER_LEN + end] = SLOT_COUNT as u8 - 1;
+        pt[SLOT_HEADER_LEN + end + 1] = SlotKind::Decoy as u8;
+        assert!(corrupt(&pt), "directory");
+    }
+
+    /// The largest KDF parameters are allowed, and one more of any is not.
+    #[test]
+    fn kdf_limits_are_inclusive() {
+        let max = KdfParams {
+            m_cost_kib: KdfParams::MAX_M_COST_KIB,
+            t_cost: KdfParams::MAX_T_COST,
+            p_cost: KdfParams::MAX_P_COST,
+        };
+        assert!(max.validate().is_ok());
+        for over in [
+            KdfParams { m_cost_kib: max.m_cost_kib + 1, ..max },
+            KdfParams { t_cost: max.t_cost + 1, ..max },
+            KdfParams { p_cost: max.p_cost + 1, ..max },
+        ] {
+            assert!(matches!(over.validate(), Err(Error::InvalidArgument(_))), "{over:?}");
+        }
+    }
 }

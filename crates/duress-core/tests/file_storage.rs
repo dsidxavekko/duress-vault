@@ -294,3 +294,28 @@ fn a_store_that_cannot_sync_the_directory_changes_nothing() {
     assert_eq!(std::fs::read(&p).unwrap(), b"old");
     assert!(!sibling(&p, ".tmp").exists());
 }
+
+/// A file that cannot be removed must not be reported as deleted. A directory in its place makes the removal fail for
+/// every user, root included.
+#[test]
+fn delete_reports_a_file_it_cannot_remove() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("c7");
+    let v = vault(&path);
+    v.create(fast(), REAL, profile("real")).unwrap();
+
+    // The leftover of an older version goes first: if it stays, so does the vault, and the call can be repeated.
+    let tmp = sibling(&path, ".tmp");
+    std::fs::create_dir(&tmp).unwrap();
+    assert!(matches!(v.delete(), Err(Error::Io(_))));
+    assert_eq!(v.unlock(REAL).map(|s| s.secret().to_vec()).ok(), None, "a write needs the temporary file");
+    std::fs::remove_dir(&tmp).unwrap();
+    assert_eq!(v.unlock(REAL).unwrap().secret(), b"real");
+
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    assert!(matches!(v.delete(), Err(Error::Io(_))));
+    assert!(path.is_dir());
+    std::fs::remove_dir(&path).unwrap();
+    v.delete().unwrap();
+}
