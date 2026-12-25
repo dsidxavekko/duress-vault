@@ -440,6 +440,18 @@ Derive it with HKDF-SHA-256 from the candidate slot key, no salt, ASCII info
 `duress/v2/missed-envelope`, output length 32 bytes. A matching
 envelope with an invalid payload is corruption.
 
+**A slot whose envelope opens but whose payload does not authenticate** (damage, not a wrong PIN) returns `Corrupt`,
+where v1 returns `InvalidPin` because it cannot tell the two apart. The kind of the slot is inside the payload, so it is
+unknown, and the attempt changes nothing except the counter:
+
+- **A panic PIN does not wipe** if its own slot is damaged in this way. The rule of §5 step 6, that a malformed panic slot
+  wipes every other slot, needs a payload that authenticates. v1 does not run the panic
+  wipe here either.
+- **The attempt is counted but never triggers the auto-wipe**, however far `failed_attempts` is past `max_attempts`: the
+  PIN was right. The next wrong PIN, which opens no envelope, wipes as in §5 step 5. In v1 the PIN of a damaged slot
+  is a wrong PIN and can trigger the wipe itself.
+- The file is written twice, as for every other outcome.
+
 **Session PIN change** (`change_pin` on a session):
 
 1. An empty new PIN is an argument error before any storage access. On a v1 file the call is an argument error

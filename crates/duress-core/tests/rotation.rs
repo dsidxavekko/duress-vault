@@ -401,3 +401,41 @@ fn a_damaged_panic_slot_makes_a_decoy_change_keep_the_data_key() {
     splice_old_envelopes(&st, &old);
     assert_eq!(secret(&v, DECOY).unwrap(), "decoy");
 }
+
+/// A slot whose envelope opens and whose payload does not authenticate: its PIN gets `Corrupt`, counts and changes
+/// nothing else, also past the attempt limit and also for a panic PIN. The next wrong PIN wipes as usual.
+#[test]
+fn the_pin_of_a_damaged_slot_never_wipes() {
+    const HEADER: usize = 52;
+    const SLOT: usize = 24 + 4096 + 16;
+    const COUNTER: std::ops::Range<usize> = 16..20;
+    let (v, st, _) = setup(2);
+    let intact = inner(&st);
+    let mut seen = Vec::new();
+    for slot in 0..4 {
+        let mut damaged = intact.clone();
+        damaged[HEADER + slot * SLOT + 100] ^= 1;
+        // The panic PIN comes last: it also gets `Corrupt`, after its wipe, when the decoy it opens is damaged.
+        let Some(pin) = [PRIMARY, DECOY, PANIC].into_iter().find(|pin| {
+            seal(&st, &damaged);
+            matches!(v.unlock(pin), Err(Error::Corrupt))
+        }) else {
+            continue; // the free slot
+        };
+        seen.push(pin);
+        seal(&st, &damaged);
+        for attempt in 1..=5u32 {
+            let writes = st.stores.load(Ordering::SeqCst);
+            assert!(matches!(v.unlock(pin), Err(Error::Corrupt)));
+            assert_eq!(st.stores.load(Ordering::SeqCst) - writes, 2);
+            let mut expected = damaged.clone();
+            expected[COUNTER].copy_from_slice(&attempt.to_le_bytes());
+            assert!(inner(&st) == expected, "only the counter changes");
+        }
+        for wrong in [&b"999999"[..], PRIMARY, DECOY, PANIC] {
+            assert!(matches!(v.unlock(wrong), Err(Error::InvalidPin)), "the wrong PIN wiped every slot");
+        }
+    }
+    seen.sort();
+    assert_eq!(seen, [PANIC, DECOY, PRIMARY], "each kind of slot was damaged once");
+}
