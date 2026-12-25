@@ -506,7 +506,8 @@ reader do not establish v2 properties.
 
 Test vectors for v2 are in `test-vectors/v2/` (the v1 JSON shape, with `format_version` 2 and a 16,929-byte
 `file`). They cover vaults migrated from v1 with primary, decoy and panic PINs, unlocking by each PIN, PINs rotated
-from sessions and from the admin view, the session change limit, and auto-wipe, which also randomizes the envelopes.
+from sessions and from the admin view, the session change limit, auto-wipe, which also randomizes the
+envelopes, a panic slot whose payload is damaged, and a PIN change from a panic session.
 `session_rotations` is the count stored in `file`; `session_rotations_after_unlocks` lists the stored count after each
 entry of `unlocks`. Each vector carries a
 `missed_envelope` known answer for the dummy payload key derived as above. The independent Python reference

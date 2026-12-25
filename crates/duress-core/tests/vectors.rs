@@ -26,7 +26,7 @@ fn vectors_in(version: &str) -> Vec<(PathBuf, Value)> {
         })
         .collect();
     out.sort_by(|a, b| a.0.cmp(&b.0));
-    assert!(out.len() >= if version == "v1" { 4 } else { 6 }, "test vectors missing in {}", dir.display());
+    assert!(out.len() >= if version == "v1" { 4 } else { 8 }, "test vectors missing in {}", dir.display());
     out
 }
 

@@ -31,6 +31,11 @@ pub enum Op {
         pin: &'static str,
         plaintext_prefix: &'static [u8],
     },
+    /// Flips one ciphertext byte in the payload of the v2 slot whose envelope `pin` opens, so that the envelope still
+    /// opens and the payload does not authenticate.
+    DamagePayload {
+        pin: &'static str,
+    },
     /// Migrates to format v2 from the primary session (`Session::upgrade_to_v2`).
     UpgradeV2,
     /// Unlocks with `pin` and rotates that profile's own PIN to `new_pin` (`Session::change_pin`). Ends the
@@ -262,19 +267,94 @@ pub fn scenarios_v2() -> Vec<Scenario> {
             ],
             unlocks: vec!["9999", "1379", "2005", "482915", "2005"],
         },
+        Scenario {
+            name: "07-damaged-panic-slot",
+            description: "The panic PIN's envelope opens but its slot payload does not authenticate; max_attempts = 2. \
+                          The panic PIN returns corrupt, is counted and never wipes, past the limit too; the other PINs \
+                          still open. The first wrong PIN past the limit then wipes every slot and every envelope.",
+            seed: [13; 32],
+            device_secret: Some([0x1d; 32]),
+            kdf: KDF,
+            max_attempts: 2,
+            setup: vec![
+                Op::Create { pin: "482915", secret: b"real", settings: b"" },
+                Op::AddDecoy { pin: "1379", secret: b"decoy", settings: b"" },
+                Op::AddPanic { pin: "0000", opens: 1, also_wipe: &[] },
+                Op::UpgradeV2,
+                Op::DamagePayload { pin: "0000" },
+            ],
+            unlocks: vec![
+                "0000", "0000", "0000", "1379", "482915", "0000", "0000", "0000", "9999", "0000", "1379", "482915",
+            ],
+        },
+        Scenario {
+            name: "08-panic-session-pin",
+            description: "Migrated to v2, then a session opened with the panic PIN changes its PIN. The PIN that was \
+                          typed is replaced; the decoy's own PIN stays, and the real profile stays wiped.",
+            seed: [14; 32],
+            device_secret: Some([0x1e; 32]),
+            kdf: KDF,
+            max_attempts: 0,
+            setup: vec![
+                Op::Create { pin: "482915", secret: b"real", settings: b"" },
+                Op::AddDecoy { pin: "1379", secret: b"decoy", settings: b"" },
+                Op::AddPanic { pin: "0000", opens: 1, also_wipe: &[] },
+                Op::UpgradeV2,
+                Op::ChangePin { pin: "0000", new_pin: "8642" },
+            ],
+            unlocks: vec!["0000", "8642", "1379", "482915", "8642"],
+        },
     ]
 }
 
-/// The rotation count of a v2 file: the last four bytes of the inner file, under the outer seal (SPEC, format v2).
-fn session_rotations(file: &[u8], device_secret: Option<[u8; 32]>) -> u32 {
+fn outer(device_secret: Option<[u8; 32]>) -> XChaCha20Poly1305 {
     let mut key = [0u8; 32];
     hkdf::Hkdf::<sha2::Sha256>::new(Some(b"duress/v1/outer"), &device_secret.unwrap_or_default())
         .expand(b"outer-key", &mut key)
         .unwrap();
-    let inner = XChaCha20Poly1305::new((&key).into())
+    XChaCha20Poly1305::new((&key).into())
+}
+
+/// The inner file under the outer seal.
+fn open_outer(file: &[u8], device_secret: Option<[u8; 32]>) -> Vec<u8> {
+    outer(device_secret)
         .decrypt(XNonce::from_slice(&file[1..25]), Payload { msg: &file[25..], aad: &file[..1] })
-        .unwrap();
+        .unwrap()
+}
+
+/// The rotation count of a v2 file: the last four bytes of the inner file (SPEC, format v2).
+fn session_rotations(file: &[u8], device_secret: Option<[u8; 32]>) -> u32 {
+    let inner = open_outer(file, device_secret);
     u32::from_le_bytes(inner[inner.len() - 4..].try_into().unwrap())
+}
+
+/// See [`Op::DamagePayload`]. Finds the slot by trying each one on a copy: the PIN must get `Corrupt` and nothing but
+/// the attempt counter may change (a panic PIN whose decoy is damaged also gets `Corrupt`, but it wipes).
+fn damage_payload(file: &[u8], s: &Scenario, pin: &str) -> Vec<u8> {
+    const HEADER: usize = 52;
+    const SLOT: usize = 24 + 4096 + 16;
+    let inner = open_outer(file, s.device_secret);
+    (0..4)
+        .find_map(|slot| {
+            let mut inner = inner.clone();
+            inner[HEADER + slot * SLOT + 100] ^= 1;
+            let nonce = [0xda; 24];
+            let sealed = outer(s.device_secret)
+                .encrypt(XNonce::from_slice(&nonce), Payload { msg: &inner, aad: &file[..1] })
+                .unwrap();
+            let damaged = [&file[..1], &nonce, &sealed].concat();
+            let st = Arc::new(MemoryStorage::new());
+            st.replace(Some(damaged.clone()));
+            let options = VaultOptions {
+                device_secret: s.device_secret,
+                min_unlock_duration: Duration::ZERO,
+                allow_without_device_secret: true,
+            };
+            let corrupt = matches!(Vault::new(st.clone(), options).unlock(pin.as_bytes()), Err(Error::Corrupt));
+            let after = open_outer(&st.snapshot().unwrap(), s.device_secret);
+            (corrupt && after[20..] == inner[20..]).then_some(damaged)
+        })
+        .expect("the PIN opens an envelope")
 }
 
 /// A valid `Decoy` plaintext (storage key 0x11…, secret "decoy", no settings) followed by one padding byte 0x01.
@@ -333,6 +413,11 @@ pub fn run(s: &Scenario) -> Value {
                     setup.push(
                         json!({"op": "tamper_slot", "pin": pin, "plaintext_prefix": hex::encode(plaintext_prefix)}),
                     );
+                }
+                Op::DamagePayload { pin } => {
+                    admin = None;
+                    st.replace(Some(damage_payload(&st.snapshot().unwrap(), s, pin)));
+                    setup.push(json!({"op": "damage_payload", "pin": pin}));
                 }
                 Op::UpgradeV2 => {
                     admin.as_mut().unwrap().session_mut().upgrade_to_v2().unwrap();
