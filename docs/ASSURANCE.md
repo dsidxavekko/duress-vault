@@ -112,7 +112,9 @@ replacement. They check that failed creation can be retried and a failed setting
 the session and stored bytes. An I/O error can also occur after replacement. In that case the
 change may already be visible. Follow the [recovery procedure](API.md#recovery-after-an-io-error)
 before retrying. The [process interruption tests](../crates/duress-core/tests/recovery.rs) cover
-selected exit points without simulating a power cut.
+selected exit points. For the v2 preview the [power cut test](../crates/duress-core/tests/power_cut.rs)
+lays out the files a cut can leave around every write and opens them again. It trusts the disk to keep
+what it has synced, so a cut on a real phone is still untested.
 
 The [released-file and host exchange tests](VALIDATION.md#compare-readers-and-writers) provide
 evidence of interoperability for specific examples. The independent Python reader checks the
