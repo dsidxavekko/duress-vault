@@ -1576,9 +1576,11 @@ class Scanner:
     }
     SECRET_USES = 200  # places one name may stand in before the scan gives up on it
 
-    def _made_before(self, src: Source, call: int, expr: str, depth: int = 0) -> str | None:
+    def _made_before(self, src: Source, call: int, expr: str, depth: int = 0,
+                     own: list[tuple[int, int]] | None = None) -> str | None:
         """Why the variable given as a device secret is none: it holds a device identifier, or new random bytes that
-        nothing but VaultConfig can have seen. Anything that could store or load them keeps the scan silent."""
+        nothing but VaultConfig can have seen. Anything that could store or load them keeps the scan silent. `own` is
+        the argument of the call being judged, when that call is not a VaultConfig."""
         if src.lang not in self.FAMILIES or depth > 1 or len(expr) > 200:
             return None
         got = self.SECRET_NAME.fullmatch(expr.strip().rstrip(";,").strip())
@@ -1628,7 +1630,7 @@ class Scanner:
             if inner and inner.group(1) != name:
                 return self._made_before(src, decl.start(), value, depth + 1)
             return None
-        if self._secret_escapes(src, name, lo, hi, [(decl.start(), decl.end()), *fills]):
+        if self._secret_escapes(src, name, lo, hi, [(decl.start(), decl.end()), *fills, *(own or [])]):
             return None
         return f"`{name}`, new random bytes that are never stored: the vault cannot be opened again"
 
@@ -1678,29 +1680,147 @@ class Scanner:
         secret = self._arg_value(src, a, b, "deviceSecret")
         if ds is None and by_order:
             ds = secret = by_order[0]
-        set_later = r"\bdeviceSecret\s*=(?!=)\s*(?!null\b|nil\b)"
         if ds is None and (not args.strip() or re.search(r"\w+\s*[:=]", args)):
-            rest = src.skel[b:b + 1500]
-            again = re.search(r"\bVaultConfig\s*\(", rest)
-            if src.lang == "dart" or not re.search(set_later, rest[:again.start()] if again else rest):
+            if src.lang == "dart" or not self._given_later(src, start, b):
                 self.add_at("device-secret", src, start, "VaultConfig(…) without deviceSecret" if args.strip() else
                             "VaultConfig() without a device secret")
-        elif ds in ("null", "nil", "None"):
-            self.add_at("device-secret", src, start, f"VaultConfig(…) with deviceSecret {ds}")
-        elif ds is not None and (why := self._constant_secret(secret)):
-            self.add_at("device-secret", src, start, f"VaultConfig(…) with a deviceSecret that is {why}")
-        elif ds is not None and (why := self._made_before(src, start, secret)):
-            self.add_at("device-secret", src, start, f"VaultConfig(…) takes its deviceSecret from {why}")
-        elif ds is not None and (why := self._nullable_secret(src, secret)):
-            self.add_at("device-secret", src, start, f"VaultConfig(…) takes its deviceSecret from {why}",
-                        severity="warning")
+        elif ds is not None:
+            self._judge_secret(src, start, ds, secret, "VaultConfig(…)")
         allow = self._arg_value(src, a, b, "allowWithoutDeviceSecret") or \
             self._arg_value(src, a, b, "allow_without_device_secret") or (by_order[2] if len(by_order) > 2 else "")
         self._judge_allow(src, start, allow, "VaultConfig(…)")
+        self._judge_min_unlock(src, start, a, b, "VaultConfig(…)", by_order[1] if len(by_order) > 1 else "")
+
+    def _judge_secret(self, src: Source, pos: int, ds: str, secret: str, what: str,
+                      own: list[tuple[int, int]] | None = None) -> None:
+        """What a VaultConfig is given as its device secret, by the constructor or by a copy of one (`own` is then
+        the copy's argument)."""
+        copied = own is not None
+        if ds in ("null", "nil", "None"):
+            self.add_at("device-secret", src, pos, f"{what} clears the device secret (deviceSecret {ds})" if copied
+                        else f"{what} with deviceSecret {ds}")
+        elif why := self._constant_secret(secret):
+            self.add_at("device-secret", src, pos,
+                        f"{what} {'sets' if copied else 'with'} a deviceSecret that is {why}")
+        else:
+            verb = "sets the" if copied else "takes its"
+            if why := self._made_before(src, pos, secret, own=own):
+                self.add_at("device-secret", src, pos, f"{what} {verb} deviceSecret from {why}")
+            elif why := self._nullable_secret(src, secret):
+                self.add_at("device-secret", src, pos, f"{what} {verb} deviceSecret from {why}", severity="warning")
+
+    def _judge_min_unlock(self, src: Source, pos: int, a: int, b: int, what: str, positional: str = "") -> None:
         ms = self._millis(src, self._arg_value(src, a, b, "minUnlockMs") or self._arg_value(src, a, b, "min_unlock_ms"))
-        if ms is None and len(by_order) > 1:
-            ms = self._millis(src, by_order[1])
-        self._judge_padding(src, start, ms, "VaultConfig(…)")
+        if ms is None and positional:
+            ms = self._millis(src, positional)
+        self._judge_padding(src, pos, ms, what)
+
+    def _check_copy(self, src: Source, start: int, a: int, b: int, full: str) -> bool:
+        """`copy`, `copyWith` and `replace`. Only the labels of VaultConfig and KdfConfig are looked at, so copies of
+        other classes pass. True if the call gives a device secret."""
+        args = src.code[a:b]
+        ds = self._named(args, "deviceSecret") or self._named(args, "device_secret")
+        secret = self._arg_value(src, a, b, "deviceSecret") or self._arg_value(src, a, b, "device_secret")
+        # A string is no byte array: such a `deviceSecret` belongs to another class.
+        if ds is not None and not re.fullmatch(r"(['\"])[^'\"]*\1", secret):
+            own = [(x, y) for x, y in self._args(src.skel, a, b)
+                   if re.match(r"\s*device(?:Secret|_secret)\s*[:=](?![=:])", src.skel[x:y])]
+            self._judge_secret(src, start, ds, secret, f"{full}(…)", own)
+        self._judge_allow(src, start, self._arg_value(src, a, b, "allowWithoutDeviceSecret"), f"{full}(…)")
+        self._judge_min_unlock(src, start, a, b, f"{full}(…)")
+        self._check_kdf_config(src, start, a, b, full)
+        return ds is not None
+
+    # ---- a secret given after the constructor: `VaultConfig().copy(deviceSecret = s)`, `config.deviceSecret = s`
+    # A label or assignment of the secret with a value other than null.
+    GIVEN = r"device(?:Secret|_secret)\s*{op}(?!=)(?!\s*(?:null|nil)\b)"
+    CHAIN_LINK = re.compile(r"\s*(?:[?!]+\s*)?\.\s*([A-Za-z_]\w*)\s*")
+    ASSIGNED_TO = re.compile(r"(?<![\w.])(?:(?:this|self)\s*\.\s*)?([A-Za-z_]\w*)\s*(?::\s*[\w.<>?\[\]]+\s*)?=\s*"
+                             r"(?:[\w.]+\s*(?:\?:|\?\?)\s*)?(?:new\s+)?(?:[A-Za-z_]\w*\s*\.\s*)*$")
+    DECLARES = r"\b(?:val|var|let|final|const|late|VaultConfig)\s+(?:[\w<>?.\[\]]+\s+)?"
+    LOOK_LIMIT = 4000  # characters of one block or argument list looked at
+
+    def _given_later(self, src: Source, start: int, b: int) -> bool:
+        """True if the VaultConfig made at `start`, whose arguments end at b, is given its secret afterwards: by a
+        call chained to it, or through the variable it is put in."""
+        i = b + 1
+        for _ in range(8):
+            if not (m := self.CHAIN_LINK.match(src.skel, i)):
+                break
+            found, i = self._link_gives(src, m.group(1), m.end())
+            if found:
+                return True
+        before = src.skel[max(src.statement_start(start), start - 300):start]
+        if re.search(r"(?<![\w.])with\s*\(\s*$", before):
+            block = re.match(r"\s*\)\s*(?=\{)", src.skel[i:i + 80])
+            return bool(block) and self._link_gives(src, "apply", i + block.end())[0]
+        held = self.ASSIGNED_TO.search(before) if src.in_block(start) else None
+        return bool(held) and self._variable_given(src, start, held.group(1),
+                                                   re.search(self.DECLARES + "$", before[:held.start(1)]) is not None)
+
+    def _link_gives(self, src: Source, name: str, i: int) -> tuple[bool, int]:
+        """Whether the chained `name(…)` or `name {…}` at i gives the secret, and where the link ends."""
+        if src.skel[i:i + 1] == "(":
+            end = src.group_end(i)
+            label = self.GIVEN.format(op="[:=]")
+            if name == "copy" and re.search(r"(?<![\w.])" + label, src.skel[i:min(end, i + self.LOOK_LIMIT)]):
+                return True, end
+            return False, end
+        if src.skel[i:i + 1] != "{":
+            return False, i
+        end = src.group_end(i)
+        body = src.skel[i:min(end, i + self.LOOK_LIMIT)]
+        assigned = self.GIVEN.format(op="=")
+        if name in ("apply", "run"):  # the config is `this`
+            found = re.search(r"(?<![\w.])(?:this\s*\.\s*)?" + assigned + r"|(?<![\w.])copy\s*\([^{}]*?(?<![\w.])"
+                              + assigned, body)
+        elif name in ("also", "let"):  # the config is `it` or the named parameter
+            param = re.match(r"\{\s*([A-Za-z_]\w*)\s*->", body)
+            it = r"(?<![\w.])" + (param.group(1) if param else "it") + r"\s*(?:[?!]+\s*)?\.\s*"
+            found = re.search(it + assigned + "|" + it + r"copy\s*\([^{}]*?(?<![\w.])" + assigned, body)
+        else:
+            found = None
+        return found is not None, end
+
+    def _variable_given(self, src: Source, start: int, name: str, declared: bool) -> bool:
+        """True if the variable `name`, which holds the config made at `start`, is given the secret: in the block that
+        declares it, or for one declared elsewhere in the function that does (a field: in the file)."""
+        fn = self._func_at(src, start)
+        local = re.compile(self.DECLARES + re.escape(name) + r"(?!\w)")
+        if declared:
+            src.in_block(start)
+            lo = src._innermost(start)[1]
+            hi = src.group_end(lo - 1) if lo else len(src.skel)
+        elif fn and local.search(src.skel, *fn["body"]):
+            lo, hi = fn["body"]
+        else:
+            lo, hi = 0, len(src.skel)
+        places = src.positions(name)
+        first = bisect.bisect_left(places, lo)
+        for pos in places[first:first + self.SECRET_USES]:
+            if pos >= hi:
+                break
+            after = pos + len(name)
+            if re.search(r"(?<![\w.])with\s*\(\s*$", src.skel[max(0, pos - 40):pos]):
+                block = re.match(r"\s*\)\s*(?=\{)", src.skel[after:after + 80])
+                found = bool(block) and self._link_gives(src, "apply", after + block.end())[0]
+            elif re.search(r"(?<!this)(?<!self)\.\s*$", src.skel[max(0, pos - 40):pos]):
+                continue  # a member of another object
+            elif not (m := self.CHAIN_LINK.match(src.skel, after)):
+                continue
+            elif m.group(1) in ("deviceSecret", "device_secret"):
+                found = re.match(self.GIVEN.format(op="="), src.skel[m.start(1):m.start(1) + 80]) is not None
+            else:
+                found = self._link_gives(src, m.group(1), m.end())[0]
+            if not found:
+                continue
+            # Another function's own variable or parameter of the same name is not this config.
+            other = self._func_at(src, pos)
+            if other and (not fn or other["body"] != fn["body"]) and (
+                    name in [p[1] for p in other["params"]] or local.search(src.skel, other["body"][0], pos)):
+                continue
+            return True
+        return False
 
     def _check_kdf_config(self, src: Source, start: int, a: int, b: int, full: str) -> None:
         m = self._int_arg(src, a, b, "mCostKib", "m_cost_kib")
@@ -1807,7 +1927,7 @@ class Scanner:
             elif PROFILE_INTERP.search(src.code[a:b]):
                 self.add_at("per-profile-name", src, m.start(), f"{name}[…] uses a settings key built from a profile")
             elif (value := re.compile(r"\s*=(?!=)\s*").match(src.skel, end)) and "keychain" not in name.lower() and (
-                    hit := self._secret_hit(src, value.end(), self._expr_end(src, value.end()))):
+                    hit := self._secret_hit(src, value.end(), self._expr_end(src, value.end()), plain=True)):
                 self.add_at("storage-key", src, m.start(), f"{name}[…] stores '{hit[0]}', which holds {hit[1]}",
                             severity=hit[2])
 
@@ -1831,7 +1951,7 @@ class Scanner:
             if w := self._unless_secret(src, w, a, key.start()):
                 self.add_at("storage-key", src, m.start(), f"NSUserDefaults {m.group(2)}: uses a key that names a "
                             f"profile ('{w}')" + self._ident_note(sev), severity=sev)
-            elif hit := self._secret_hit(src, a, key.start()):
+            elif hit := self._secret_hit(src, a, key.start(), plain=True):
                 self.add_at("storage-key", src, m.start(), f"NSUserDefaults {m.group(2)}: stores '{hit[0]}', which "
                             f"holds {hit[1]}", severity=hit[2])
 
@@ -2314,7 +2434,8 @@ class Scanner:
             elif secure is not None:
                 if secure:
                     self._judge_secure(src, start, *secure, f"{full}(…)")
-            elif (plain or "forKey" in args) and (hit := self._secret_hit(src, a, b)):
+            elif (plain or "forKey" in args) and (hit := self._secret_hit(
+                    src, a, b, plain=not re.search(r"(?i)secure|keychain|keystore|encrypted", chain))):
                 # Secure storage is where a device secret belongs; preferences and defaults are not.
                 self.add_at("storage-key", src, start, f"{full}(…) stores '{hit[0]}', which holds {hit[1]}",
                             severity=hit[2])
@@ -2357,16 +2478,7 @@ class Scanner:
             self._check_vault_config(src, start, a, b)
             return True
         if name in ("copy", "copyWith", "replace"):
-            ds = self._named(args, "deviceSecret") or self._named(args, "device_secret")
-            if ds in ("null", "nil", "None"):
-                self.add_at("device-secret", src, start, f"{full}(…) clears the device secret (deviceSecret {ds})")
-            elif ds is not None and (why := self._nullable_secret(src, self._arg_value(src, a, b, "deviceSecret"))):
-                self.add_at("device-secret", src, start, f"{full}(…) sets the deviceSecret from {why}",
-                            severity="warning")
-            self._judge_allow(src, start, self._arg_value(src, a, b, "allowWithoutDeviceSecret"), f"{full}(…)")
-            self._judge_padding(src, start, self._int_arg(src, a, b, "minUnlockMs"), f"{full}(…)")
-            self._check_kdf_config(src, start, a, b, full)
-            return ds is not None
+            return self._check_copy(src, start, a, b, full)
         if name == "KdfConfig":
             self._check_kdf_config(src, start, a, b, name)
             return True
@@ -2482,9 +2594,15 @@ class Scanner:
                 return hit
         return None
 
+    DART_NAMED = re.compile(r"\s*[A-Za-z_]\w*\s*:")
+
     def _shown_arg(self, src: Source, a: int, b: int) -> str | None:
-        """The same for the text a `Text(…)` call shows: its `text =` argument, else the first one."""
-        spans = self._args(src.skel, a, min(b, a + SHOWN_ARG_LIMIT))
+        """The same for the text a `Text(…)` call shows: its `text =` argument, else the first one. In Dart it is the
+        first positional argument: named ones (`key: …`) may come before it."""
+        dart = src.lang == "dart"
+        spans = self._args(src.skel, a, min(b, a + (4 if dart else 1) * SHOWN_ARG_LIMIT))
+        if dart:  # `flag ? a : b` and `{k: v}` do not start with `name:`
+            spans = [s for s in spans if not self.DART_NAMED.match(src.skel, *s)]
         if not spans:
             return None
         named = re.compile(r"\s*text\s*=(?!=)")
@@ -2609,8 +2727,10 @@ class Scanner:
                           b: int) -> None:
         """The PIN, the seed or the device secret written to a plain file."""
         args, names = src.skel[a:b], None
+        receiver = None
         if name == "write" and src.lang == "swift" and re.match(r"\s*(?:to|toFile)\s*:", args):
             names = [n for n in re.findall(r"[A-Za-z_]\w*", qual) if n not in ("self", "this")][:1]
+            receiver = qual
         elif name == "write" and src.lang in ("dart", "kt", "java") and chain:
             var = re.fullmatch(r"(\w+)[?!]?\.\s*", chain)
             if not var or not (re.search(self.WRITER + r"[^{}]*\)\s*\.\s*use\s*\{[^{}]*$", src.line_before(start))
@@ -2620,7 +2740,10 @@ class Scanner:
         elif name not in self.FLOW_WRITES and not (src.lang == "swift" and (
                 name == "createFile" and "contents" in args or name == "write" and "contentsOf" in args)):
             return
-        if hit := self._secret_hit(src, a, b, names=names):
+        hit = self._secret_hit(src, a, b, names=names, plain=True)
+        if not hit and receiver and (n := self._bare_secret(src, a, b, [receiver])):
+            hit = n, "what may be a wallet secret (only its name says so)", "warning"
+        if hit:
             self.add_at("storage-key", src, start, f"{full}(…) writes '{hit[0]}', which holds {hit[1]}, to a plain file",
                         severity=hit[2])
 
@@ -3579,19 +3702,93 @@ class Scanner:
         return d[2] if d else None
 
     def _secret_hit(self, src: Source, a: int, b: int, names: list[str] | None = None, clipboard: bool = False,
-                    skip_device: bool = False):
-        """(name, what it holds, severity) for the first secret variable among the names in src[a:b], or None."""
+                    skip_device: bool = False, plain: bool = False):
+        """(name, what it holds, severity) for the first secret variable among the names in src[a:b], or None.
+        `plain`: the sink is a plain file or preferences, where a value only called `secret` is a warning."""
         defs = self._flow(src)  # empty for languages without data flow: there the name itself decides
-        if names is None:
-            names = self._flow_idents(src, a, b, passing=False, sink=True)
-        for n in dict.fromkeys(names):
+        found = self._flow_idents(src, a, b, passing=False, sink=True) if names is None else names
+        for n in dict.fromkeys(found):
             d = self._flow_def(defs, n, a)
             kind = d[2] if d is not None and d[2] and d[4] else self._secret_kind(n)  # an alias, or the secret itself
             if d is not None and d[6]:
                 continue  # `final seed = address.hashCode`
             if kind and not (clipboard and kind[1]) and not (skip_device and kind[0] == "the device secret"):
                 return n, kind[0], kind[1]
+        if plain and (n := self._bare_secret(src, a, b, names)):
+            return n, "what may be a wallet secret (only its name says so)", "warning"
         return None
+
+    # `secret`, `secretBytes`, `walletSecret`, `profile.secret`: in this library `Profile.secret` is the wallet's seed or
+    # key material. Other words in the name (`clientSecret`, `secretName`, `isSecret`, `secretsCount`,
+    # `encryptedSecret`) say it is something else.
+    BARE_OWNERS = {"wallet", "profile", "vault", "account", "master"}
+    BARE_SHAPES = {"bytes", "data", "hex", "base64"}
+    # `client.secret`, `config.secret`: somebody else's secret.
+    OTHER_OWNERS = {"client", "api", "app", "oauth", "auth", "jwt", "webhook", "config", "env", "totp", "otp"}
+    # Members and calls that give the same value in another form.
+    BARE_SAME = {"toList", "toString", "toByteArray", "toCharArray", "toHex", "toHexString", "toBase64", "join",
+                 "copyOf", "encodeToByteArray", "base64EncodedString", "hexString", "value", "bytes", "utf8", "trim"}
+    BARE_PASS = FLOW_PASS | BARE_SAME | {"base64UrlEncode", "jsonEncode", "encodeToString"}
+    BARE_TOKEN = re.compile(r"[A-Za-z_]\w*|[(\[{)\]}]")
+    BARE_MEMBER = re.compile(r"\s*[?!]{0,2}\s*\.\s*([A-Za-z_]\w*)(?:\s*\([^()\n]{0,40}\))?")
+    BARE_PROTECTED = re.compile(r"(?i)encrypt|seal|wrap|cipher|hmac|hash|derive")
+
+    def _bare_secret(self, src: Source, a: int, b: int, names: list[str] | None) -> str | None:
+        """A name that is just `secret` whose value reaches the sink at src[a:b]: passed as it is or through
+        conversions, not measured, compared, used as a label or handed to another call."""
+        b = min(b, a + CALL_SCAN_LIMIT)
+        if "secret" not in (src.code[a:b] if names is None else " ".join(names)).lower():
+            return None
+        if names is None:
+            texts = [src.skel[a:b]]
+            texts += [" ".join(g or "" for g in m.groups()) for m in self.FLOW_INTERP.finditer(src.code[a:b])]
+        else:
+            texts = [" ".join(names)]
+        for text in texts:
+            stack, prev = [], ""
+            for m in self.BARE_TOKEN.finditer(text):
+                t = m.group(0)
+                if t in "([{":
+                    stack.append(t == "(" and prev in self.BARE_PASS)
+                elif t in ")]}":
+                    if stack:
+                        stack.pop()
+                elif all(stack) and self._bare_use(src, text, m, a):
+                    return t
+                prev = t
+        return None
+
+    def _bare_use(self, src: Source, text: str, m: re.Match, pos: int) -> bool:
+        if "secret" not in m.group(0).lower():
+            return False
+        ws = words(m.group(0))
+        if ws and ws[-1] in self.BARE_SHAPES:
+            ws = ws[:-1]
+        if ws and ws[0] in self.BARE_OWNERS:
+            ws = ws[1:]
+        if ws != ["secret"]:
+            return False
+        before, end = text[max(0, m.start() - 80):m.start()], m.end()
+        owner = re.search(r"([A-Za-z_]\w*)\s*[?!]{0,2}\.\s*$", before)
+        if owner and set(words(owner.group(1))) & self.OTHER_OWNERS:
+            return False
+        for _ in range(4):
+            member = self.BARE_MEMBER.match(text, end)
+            if not member:
+                break
+            if member.group(1) not in self.BARE_SAME:
+                return False  # `secret.length`, `secret.id`
+            end = member.end()
+        rest = text[end:end + 40].lstrip()
+        if rest.startswith("(") or rest.startswith(("==", "!=")) or before.rstrip().endswith(("==", "!=")):
+            return False
+        if re.match(r"[:=](?![=:])", rest) and not re.search(r"\?[^,:?]*$", before):
+            return False  # a label or a named argument, not the middle of `a ? secret : b`
+        d = self._flow_def(self._flow(src), m.group(0), pos)
+        if d is None:
+            return True
+        # `final secret = address.hashCode` is a measure, `final secret = seal(…)` is protected.
+        return not d[6] and not (d[3] and self.BARE_PROTECTED.search(src.skel[d[3][0]:min(d[3][1], d[3][0] + 300)]))
 
     def _clipboard_secret(self, src: Source, args: str) -> str | None:
         args = re.sub(r"\b(newPlainText\s*\()[^,()]*,", r"\1", args)  # its first argument is a label

@@ -26,7 +26,7 @@ funds that the seed backup restores.
 | | Attacker | In scope | What the library does |
 | --- | --- | --- | --- |
 | A1 | Street robber, minutes, forces an unlock | Yes | Decoy and panic PINs that look and feel like the real one |
-| A2 | Checkpoint, browses the phone, knows duress modes exist | Yes, under the conditions in §1 | The library puts nothing outside the encrypted file that reveals profiles; same time and writes for every outcome |
+| A2 | Checkpoint, browses the phone, knows duress modes exist | Yes, under the conditions in §1 | The library puts nothing outside the encrypted file that reveals profiles; the same number of writes and the same minimum time for every outcome (§4.1) |
 | A3 | Knows the xpub or expected balance | Partly | A decoy cannot fool them; a panic PIN destroys the real profile |
 | A4 | Forensic lab with the seized phone | No | Without `D` and the PIN the file reveals no structure; deeper forensic resistance is future work |
 | A5 | Malware on the device | No | Out of scope; nothing a library can do |
@@ -52,15 +52,18 @@ build and release path. Every input that crosses a boundary into the library is 
 - **Every attempt does the same work.** One Argon2id, then all four slots tried without early exit; one write
   before and exactly one after; the same minimum time for success and failure. *Evidence:* SPEC §5; statistical
   timing test (Welch's t across real, duress, panic and wrong PINs) in CI, which fails when padding is skipped for
-  one outcome; the same test through the app's UI on Android and iOS, which fails on a planted 25 ms delay.
+  one outcome. The minimum time is a floor, not constant time: a panic decrypts one slot more, and the floor hides that
+  only while it is longer than the slowest unlock on the phone, which the app has to ensure. *Evidence for the app:* the same test through the app's UI on Android and iOS, which fails on a planted 25 ms delay.
 - **The library keeps no "duress" state.** The session does not expose its kind, and nothing is stored outside the
   slots. *Evidence:* API (`Session` has no kind); the PIN scenario check (15 checks, including the app's files and
   settings) run by the demo and by a real wallet.
 
 ### 4.2 Secrets cannot be recovered without the PIN (G1; R3, R5, R13)
 
-- PINs exist only as Argon2id inputs (64 MiB, t = 3), keyed with a secret derived from `D`; slot keys are never
-  stored. *Evidence:* SPEC §4; RFC test vectors for the primitives in the independent reader.
+- PINs exist only as Argon2id inputs (64 MiB, t = 3), keyed with a secret derived from `D`. PINs and the
+  key of the real profile's own slot are never stored in clear or in another slot. The keys of the other slots are stored
+  inside encrypted slots: all of them in the real profile's directory, and a decoy's in the panic PINs that open it. So
+  whoever opens the real profile can open every slot, also in an older copy of the file. *Evidence:* SPEC §3.1 and §4; RFC test vectors for the primitives in the independent reader.
 - Authenticated encryption (XChaCha20-Poly1305) on both layers; any failure is `Corrupt`, never "no PIN set"
   (fail closed). *Evidence:* tampering tests, fuzzing of the parser and of whole operation sequences on crafted
   files (`fuzz/`).
@@ -80,7 +83,7 @@ build and release path. Every input that crosses a boundary into the library is 
 
 | Principle | How |
 | --- | --- |
-| Economy of mechanism | One small Rust core (about 1,650 lines); three standard primitives (Argon2id, XChaCha20-Poly1305, HKDF/HMAC-SHA256); no network, no server |
+| Economy of mechanism | One small Rust core (about 1,900 lines without tests, comments and blank lines); three standard primitives (Argon2id, XChaCha20-Poly1305, HKDF/HMAC-SHA256); no network, no server |
 | Fail-safe defaults | Failed authentication does not open a session. Storage errors propagate as `Io`. Default Argon2id memory is 64 MiB with a 750 ms minimum unlock duration. KDF parameters are bounded on read and creation. |
 | Complete mediation | Every operation goes through the locked read–check–write path; management re-checks the real PIN |
 | Least privilege | A session can write only its own slot; only `open_admin` can change other profiles |

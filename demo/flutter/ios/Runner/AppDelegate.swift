@@ -27,6 +27,8 @@ import UIKit
           result(FlutterStandardTypedData(bytes: try DeviceSecret.get(vaultFile: vault)))
         } catch is DeviceSecret.EarlierRecipe {
           result(FlutterError(code: "device_secret_outdated", message: nil, details: nil))
+        } catch is DeviceSecret.KeyMissing {
+          result(FlutterError(code: "device_secret_missing", message: nil, details: nil))
         } catch {
           result(FlutterError(code: "device_secret", message: "\(error)", details: nil))
         }
@@ -130,18 +132,25 @@ enum DeviceSecret {
   /// The vault file is there, but only the key of the earlier recipe is.
   struct EarlierRecipe: Error {}
 
-  /// Throws `EarlierRecipe`, and makes no key, if `vaultFile` was made with the earlier recipe. `service` is a parameter
-  /// only for the tests, which must not touch the items of an installed app.
-  static func get(vaultFile: String, service: String = defaultService) throws -> Data {
+  /// The vault file is there, but the key it was made with is not. A new key could never open it.
+  struct KeyMissing: Error {}
+
+  /// A key is made only while there is no `vaultFile`. With the file there and no key, throws `EarlierRecipe` if only the
+  /// key of the earlier recipe is left and `KeyMissing` otherwise; a failed Keychain read throws `KeychainError`.
+  /// `service` and `useEnclave` are parameters only for the tests: they must not touch the items of an installed app, and
+  /// they also run the path without a Secure Enclave.
+  static func get(
+    vaultFile: String, service: String = defaultService, useEnclave: Bool = SecureEnclave.isAvailable
+  ) throws -> Data {
     lock.lock()
     defer { lock.unlock() }
-    if SecureEnclave.isAvailable {
+    if useEnclave {
       if FileManager.default.fileExists(atPath: vaultFile), try load(service, enclaveAccount) == nil,
         try load(service, "se") != nil
       {
         throw EarlierRecipe()
       }
-      let blob = try loadOrAdd(service, enclaveAccount) {
+      let blob = try loadOrAdd(service, enclaveAccount, vaultFile: vaultFile) {
         try SecureEnclave.P256.KeyAgreement.PrivateKey().dataRepresentation
       }
       let key = try SecureEnclave.P256.KeyAgreement.PrivateKey(dataRepresentation: blob)
@@ -150,7 +159,7 @@ enum DeviceSecret {
       return shared.hkdfDerivedSymmetricKey(using: SHA256.self, salt: Data(), sharedInfo: info, outputByteCount: 32)
         .withUnsafeBytes { Data($0) }
     }
-    return try loadOrAdd(service, "kc") {
+    return try loadOrAdd(service, "kc", vaultFile: vaultFile) {
       var bytes = Data(count: 32)
       let status = bytes.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, 32, $0.baseAddress!) }
       guard status == errSecSuccess else { throw KeychainError(status: status) }
@@ -169,12 +178,15 @@ enum DeviceSecret {
     }
   }
 
-  /// The stored item, or a new one from `make` if there is none. If another process stored one first
-  /// (`errSecDuplicateItem`), that one is used and the new value is dropped: every caller ends up on the same key.
+  /// The stored item, or a new one from `make` if there is none and no `vaultFile` either. If another process stored one
+  /// first (`errSecDuplicateItem`), that one is used and the new value is dropped: every caller ends up on the same key.
   private static func loadOrAdd(
-    _ service: String, _ account: String, make: () throws -> Data
+    _ service: String, _ account: String, vaultFile: String, make: () throws -> Data
   ) throws -> Data {
+    // Looked at before the Keychain: a key is stored before its vault is written, so a vault seen here has a key to load.
+    let vaultExists = FileManager.default.fileExists(atPath: vaultFile)
     if let existing = try load(service, account) { return existing }
+    if vaultExists { throw KeyMissing() }
     let fresh = try make()
     if try add(fresh, service, account) { return fresh }
     guard let existing = try load(service, account) else { throw KeychainError(status: errSecItemNotFound) }

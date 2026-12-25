@@ -4,6 +4,16 @@ import argparse
 import re
 from pathlib import Path
 
+# Code and escaped characters are matched only to be skipped: a link written inside them is not a link.
+CODE_SPAN = r"(?<!`)(?P<ticks>`+)(?!`)(?:[^\n]|\n(?![ \t]*(?:\n|[-*+] |#)))+?(?<!`)(?P=ticks)(?!`)"
+MARKDOWN = re.compile(
+    r"^[ \t]*(?P<fence>```+(?=[^`\n]*$)|~~~+)(?s:.*?)(?:^[ \t]*(?P=fence)[`~]*[ \t]*$|\Z)"
+    r"|\\."
+    r"|(?P<text>\[(?:\\.|`[^`\n]*`|\[[^][\n]*\]|[^][\\`])*\]\()"
+    r"(?P<path>(?:[\w.-]+/)*[\w.-]+\.md(?:#[^)\n]*)?)\)"
+    r"|" + CODE_SPAN,
+    re.MULTILINE)
+
 
 def render(changelog: str, tag: str, repository: str, preview: str | None = None) -> str:
     version = tag.removeprefix("v")
@@ -17,8 +27,7 @@ def render(changelog: str, tag: str, repository: str, preview: str | None = None
 
     base = f"https://github.com/{repository}/blob/{preview or tag}"
     # Release descriptions have no repository-relative base for documentation links.
-    changes = re.sub(r"\]\(((?:[\w.-]+/)*[\w.-]+\.md(?:#[^)]*)?)\)",
-                     lambda m: f"]({base}/{m[1]})", matches[0])
+    changes = MARKDOWN.sub(lambda m: f"{m['text']}{base}/{m['path']})" if m["path"] else m[0], matches[0])
     if preview:
         return f"**Dry run for {version}. No signed release.**\n\n{changes}\n\n[Full changelog]({base}/CHANGELOG.md)\n"
     return f"""**Pre-release, not audited. Do not protect real funds with it.** Report vulnerabilities privately: see

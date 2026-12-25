@@ -36,7 +36,7 @@ flowchart TB
 | `crates/duress-ffi` | Rust | Exports the core through UniFFI: records, error mapping, objects (`Vault`, `Session`, `Admin`), a callback interface for app-provided storage. Installs a global allocator that zeroes every heap block before freeing it, so the copies of PINs and secrets made at the FFI boundary do not stay in memory |
 | Bindings | Kotlin, Swift, Python, Dart | Generated from `duress-ffi` (never edited by hand). Dart adds a Native Assets build hook that picks the right prebuilt library per platform, and patches that zero argument buffers |
 | Integration checks | Python, Dart, Kotlin | `tools/duress-check` (static scan of an app), the PIN scenario and the app-level timing check — they test the *app's* integration, not the library |
-| `reference/python` | Python | An independent reader written from the specification alone; proves the spec is complete and checks the test vectors |
+| `reference/python` | Python | An independent reader and writer, written from the specification alone; shows that the spec is complete and checks the test vectors |
 | `demo/flutter` | Dart | Reference integration used in end-to-end tests on Android and iOS |
 
 ## An unlock, step by step

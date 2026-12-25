@@ -33,16 +33,43 @@ PIN is used ([SPEC §10.3](docs/SPEC.md#103-format-migration-full-only-in-a-mana
 - README, ASSURANCE.md, DEVELOPMENT.md and older entries here call the reviews of the library what they were: AI audits.
   Some were described as external, independent or internal reviews. No independent professional audit has been done.
 - The README is reorganised, with new images, and [docs/README.md](docs/README.md) lists all guides.
+- INTEGRATION.md §1 says for iOS too that no device key may be created while a vault file exists.
+- **Migrating wallets:** ANDROID.md §9 and GETTING-STARTED.md §5 say not to offer decoys, panic PINs, auto-wipe or a PIN change
+  until the wallet's old PIN slot is deleted. A panic erases only the vault, so the old slot would still open the real wallet.
+- ASSURANCE.md no longer says that slot keys are never stored: the real profile's encrypted slot holds the keys of the others.
+  It and GETTING-STARTED.md call the equal unlock time what it is, a minimum. All examples that add a panic PIN name the
+  warning and the check of the recovery phrase.
 
 ### Project
 
 - `reference/python/write_v1.py` writes vault files from the specification alone, and the Rust tests unlock and manage them.
+- The Python reference raises `Corrupt` for slot contents of the wrong length, like the Rust decoder.
+- iOS demo: never creates a new device key while a vault file exists, with or without the Secure Enclave, and reports the
+  missing key like the Android demo.
+- Demo: "Try again" that answers late, or is tapped during a reset, no longer replaces the screen with an outdated state.
+- Dart: `String` arguments (names, paths) are encoded straight into buffers that are wiped. The SDK encoder left a second
+  copy in its own buffer.
+- `duress-check` finds a seed in `SelectableText` after named arguments, and warns when a value called only `secret`,
+  `secretBytes`, `walletSecret` or `profile.secret` goes to a plain file or preferences. Its README says what a device
+  report does not prove.
+- Releases: the check of the packages refuses Android, Linux and macOS dynamic libraries with data appended, a tag must be a
+  well-formed version, and release notes no longer rewrite links inside code or escaped brackets.
+- Releases: the check also refuses every file it does not expect in the Android, iOS and Dart packages, and packaging leaves
+  out `.DS_Store`.
+- `check_storage` no longer hangs when a storage's `store` panics on the writing thread, and names a panic in `lock` as one.
+- The code comments of the library and its bindings warn about what a panic PIN does in `unlock` and `openAdmin`, about
+  `minUnlockMs`, weak KDF values, auto-wipe and what `checkStorage` leaves behind. UniFFI counts comments in its checksums, so
+  bindings and native libraries must come from the same build, as always.
+- `duress-check` judges a device secret and `minUnlockMs` given to `copy` like those of a new `VaultConfig`, and an unrelated
+  `deviceSecret =` nearby no longer excuses a config without one.
+- CI: every attempt of the demo tests starts without an earlier `device.log`, and every job has a time limit.
 - `duress-check` no longer takes minutes on files with thousands of calls nested in each other. A call's arguments are
   read up to 100 levels deep; a call it judges that goes deeper is a `not-scanned` warning. Real code stays far below.
 - CI: line coverage of the Rust workspace must stay at 95 % or more (was 80 %). New tests cover the Dart isolate router,
   which must refuse the storage of another isolate, and the debug form of slots, which must not show secrets.
 - CI: the optional iOS checks on Apple Silicon run daily and by hand, no longer on every push: often no runner was free.
-- CI: the iOS checks use the JDK 21 of the runner image and download one only if it is missing.
+- CI: the iOS checks use the JDK 21 of the runner image and download one only if it is missing. A downloaded JDK with a bad
+  signature stops the job; before, it was only a warning.
 - `duress-check` no longer takes quadratic time on a long run of escaped quotes.
 - `duress-check` has a new warning, `background-lock`, for an app in which no code reacts to the background. A hook that
   exists is not judged. With `--strict` the new warning fails the check.

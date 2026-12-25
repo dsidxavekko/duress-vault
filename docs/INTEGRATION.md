@@ -149,8 +149,12 @@ A simpler and weaker option is 32 random bytes in the Keychain with `kSecAttrAcc
 
 Create either item once, under a lock (`NSLock`), and never overwrite it: if `SecItemAdd` returns
 `errSecDuplicateItem`, another caller stored one first, so load and use that one and drop the new key or bytes.
-Otherwise two first calls at once can end up with different secrets. The demo's `DeviceSecret` in
-`demo/flutter/ios/Runner/AppDelegate.swift` does both.
+Otherwise two first calls at once can end up with different secrets.
+
+**Never create either item while a vault file exists:** a new one could never open that file. If the read returns
+`errSecItemNotFound`, report that the device key is missing; pass on any other Keychain error, which may be temporary.
+The demo's `DeviceSecret` in `demo/flutter/ios/Runner/AppDelegate.swift` does all of this with either item, and reports
+a missing one to Flutter as `device_secret_missing`.
 
 The device secret is **the same for all profiles** and does not depend on the PIN — its existence says nothing about
 decoys.

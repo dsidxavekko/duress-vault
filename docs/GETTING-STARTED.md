@@ -28,8 +28,8 @@ The wallet keeps everything that differs between profiles — the seed and the s
 fixed size (16,637 bytes). The user has one real PIN and may add up to three more: duress PINs that open complete
 decoy wallets, and panic PINs that open a decoy *and* silently destroy the real profile. `unlock(pin)` returns a
 session for whichever profile the PIN opens and **never tells the app which kind it is**, so the app cannot
-accidentally behave differently. Every outcome — real, duress, panic, wrong — takes the same time, and the real, duress and
-panic PINs cause the same file writes. The wallet's job is to show whatever profile it got, keep all per-profile state inside it, and leave no
+accidentally behave differently. Every outcome — real, duress, panic, wrong — takes at least the same minimum time, which
+hides the difference while it is longer than the slowest unlock on the phone (§6). The real, duress and panic PINs cause the same file writes. The wallet's job is to show whatever profile it got, keep all per-profile state inside it, and leave no
 other traces (see INTEGRATION.md). Funds that the seed backup restores survive a panic; anything else in the real
 profile is gone (INTEGRATION.md §6).
 
@@ -304,9 +304,9 @@ try {
     val decoyId = admin.addDecoy(decoyPin, Profile(decoyWords, decoySettingsJson))
     decoyWords.fill(0)
 
-    // Before this: a mandatory warning that the panic PIN destroys the real wallet on this phone, confirmation that a
-    // backup exists of everything in it (INTEGRATION.md §6), and a check that the panic PIN is not a typing error
-    // away from the real or a decoy PIN (INTEGRATION.md §3).
+    // Before this: a mandatory warning that the panic PIN destroys the real wallet on this phone, a check of some words
+    // of the recovery phrase and of the backup of everything else in the wallet (INTEGRATION.md §6), and a check that
+    // the panic PIN is not a typing error away from the real or a decoy PIN (INTEGRATION.md §3).
     admin.addPanic(panicPin, decoyId, alsoWipe = emptyList())
 } finally {
     admin.wipe()
@@ -319,6 +319,7 @@ defer { admin.wipe() }
 var decoyWords = try bip85MnemonicBytesFromSeed(seed: bip39Seed64, words: 12, index: try coldcardDecoyIndex(words: 12, n: 1))
 defer { decoyWords.resetBytes(in: 0..<decoyWords.count) }
 let decoyId = try admin.addDecoy(pin: decoyPin, profile: Profile(secret: decoyWords, settings: decoySettings))
+// Only after the warning, the check of the recovery phrase and the check for similar PINs (see the Kotlin example).
 _ = try admin.addPanic(pin: panicPin, opens: decoyId, alsoWipe: [])
 ```
 
@@ -328,6 +329,7 @@ try {
   final words = bip85MnemonicBytesFromSeed(seed: bip39Seed64, words: 12, index: coldcardDecoyIndex(words: 12, n: 1));
   final decoyId = admin.addDecoy(pin: decoyPin, profile: Profile(secret: words, settings: decoySettings));
   words.fillRange(0, words.length, 0);
+  // Only after the warning, the check of the recovery phrase and the check for similar PINs (see the Kotlin example).
   admin.addPanic(pin: panicPin, opens: decoyId, alsoWipe: []);
 } finally {
   admin.wipe();
@@ -397,8 +399,10 @@ that is too close to the real or a decoy PIN; the rule is in INTEGRATION.md §3.
 **Existing users.** When an existing wallet adopts the vault, move its current seed and settings into a new vault
 as the real profile. Before deleting the old copies (old Keystore/Keychain entries, preference files), prove that the
 new vault opens: fetch the device secret again, open the file through a new `Vault` with the new PIN and compare the
-secret. Better, keep the old copy until the first successful unlock after a restart of the app. PINs shorter than six
-digits should be replaced (SPEC §10.2).
+secret. Better, keep the old copy until the first successful unlock after a restart of the app. **Until the old copy is
+deleted, do not offer decoys, panic PINs, auto-wipe or a PIN change:** a panic erases only the vault, and the old copy would
+still open the real wallet ([ANDROID.md §9](ANDROID.md#9-existing-users)). PINs shorter than six digits should be replaced
+(SPEC §10.2).
 
 **Errors.** Show one generic message for `InvalidPin`, whatever the reason. Handle the rest as in the table in
 [API.md](API.md#errors). On a full phone every PIN, a panic PIN included, fails with `Io` and wipes nothing: show one
@@ -427,7 +431,7 @@ returns before the bytes are on disk; that is yours to ensure.
 - `maxAttempts` (default 0 = off): auto-wipe after that many wrong PINs since the last unlock with the **real** PIN.
   Opening a decoy does not reset the count, so typing errors add up while the owner uses a decoy, and an attacker can
   detect a decoy with it. We recommend not offering it together with decoys (INTEGRATION.md §6). Offer it only after
-  the user confirmed a backup of everything in the wallet.
+  the user has entered some words of the recovery phrase and confirmed a backup of everything else in the wallet.
 
 ## 7. Before you ship
 

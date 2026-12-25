@@ -46,10 +46,13 @@ pub struct Check {
 const LOCK_HOLD: Duration = Duration::from_millis(200);
 /// How long a second lock request may take once the first lock is released.
 const LOCK_RELEASE: Duration = Duration::from_secs(5);
+const LOCK_PANICKED: &str = "lock panicked on a second thread";
 /// Writes made while another thread reads, for [`check_storage`]'s `threads` check.
 const CONCURRENT_WRITES: usize = 200;
 
-/// Runs every check on `storage`, which must be empty, and returns one [`Check`] per check, in order.
+/// Runs every check on `storage`, which must be empty, and returns one [`Check`] per check, in order. Use a new
+/// location and delete it afterwards: the checks create a test vault with PINs that are public in this source, then
+/// overwrite it with test bytes, which stay.
 ///
 /// `reopen` is a second instance on the same location (as the app would create after a restart, or in another
 /// part of the app): it shows that data reaches the location and is not only kept in the instance. The checks with
@@ -195,7 +198,8 @@ fn whole_files_while_writing(s: &Arc<dyn Storage>, reader: &Arc<dyn Storage>) ->
     let mut reads = 0usize;
     let mut problem = None;
     loop {
-        let finished = done_rx.try_recv().is_ok();
+        // A writer that panics drops the sender without sending, so a closed channel means finished too.
+        let finished = done_rx.try_recv() != Err(mpsc::TryRecvError::Empty);
         reads += 1;
         match reader.load() {
             Ok(Some(b)) if b == files[0] || b == files[1] => {}
@@ -269,6 +273,8 @@ fn second_lock_waits(s: &Arc<dyn Storage>, other: &Arc<dyn Storage>) -> Check {
     });
     match rx.recv_timeout(LOCK_HOLD) {
         Ok(Err(e)) => return check(NAME, Err(io("lock from a second thread", e))),
+        // The thread ended without an answer.
+        Err(mpsc::RecvTimeoutError::Disconnected) => return check(NAME, Err(LOCK_PANICKED.into())),
         Ok(Ok(())) => {
             return Check {
                 name: NAME,
@@ -279,13 +285,16 @@ fn second_lock_waits(s: &Arc<dyn Storage>, other: &Arc<dyn Storage>) -> Check {
                     .into(),
             }
         }
-        Err(_) => {}
+        Err(mpsc::RecvTimeoutError::Timeout) => {}
     }
     drop(first);
     let result = match rx.recv_timeout(LOCK_RELEASE) {
         Ok(Ok(())) => Ok(()),
         Ok(Err(e)) => Err(io("lock from a second thread", e)),
-        Err(_) => Err(format!("a second lock was still blocked {LOCK_RELEASE:?} after the first was released")),
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            Err(format!("a second lock was still blocked {LOCK_RELEASE:?} after the first was released"))
+        }
+        Err(mpsc::RecvTimeoutError::Disconnected) => Err(LOCK_PANICKED.into()),
     };
     check(NAME, result)
 }

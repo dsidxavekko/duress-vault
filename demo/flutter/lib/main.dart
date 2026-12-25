@@ -283,9 +283,11 @@ class _RootState extends State<Root> {
   int _locks = 0; // counts every lock, so that an unlock knows whether the app was locked while it ran
   Timer? _idle;
   late final AppLifecycleListener _lifecycle;
-  bool _working = false; // an unlock or a reset is running
+  bool _working = false; // an unlock, a setup or a reset is running
+  int _loads = 0; // counts loads and resets: a load publishes only while its number is still the last one
 
-  /// Runs unlock and reset one at a time: a reset must never delete the files while an unlock reads or writes them.
+  /// Runs unlock, setup and reset one at a time: a reset must never delete the files while another one reads or writes
+  /// them.
   Future<T> _exclusive<T>(Future<T> Function() work) async {
     if (_working) throw StateError('another action is in progress');
     _working = true;
@@ -331,6 +333,7 @@ class _RootState extends State<Root> {
     if (_working) return;
     try {
       await _exclusive(() async {
+        _loads++; // what a load that is still running has read is about to be deleted
         try {
           await resetDemo();
         } finally {
@@ -362,7 +365,11 @@ class _RootState extends State<Root> {
     super.dispose();
   }
 
+  /// Reads the files and checks the device key. Only the latest load publishes, and none that a reset has overtaken.
   Future<void> _load() async {
+    // A reset shows the new state itself. A load beside it would read files that are being deleted.
+    if (_working) return;
+    final load = ++_loads;
     // Only on a retry: setState is not allowed while initState runs.
     if (_loadError != null) setState(() => _loadError = null);
     try {
@@ -379,7 +386,7 @@ class _RootState extends State<Root> {
           keyError = e.code;
         }
       }
-      if (!mounted) return;
+      if (!mounted || load != _loads) return;
       setState(() {
         _path = path;
         _setupState = state;
@@ -388,7 +395,7 @@ class _RootState extends State<Root> {
     } catch (e) {
       // Without the device secret the vault cannot be opened or created: say so instead of spinning forever. The
       // error may pass, so nothing is deleted and no reset is offered.
-      if (mounted) {
+      if (mounted && load == _loads) {
         setState(
           () => _loadError =
               'Could not get the device secret. Nothing was changed. Try again, or restart the phone.\n$e',
@@ -465,7 +472,7 @@ class _RootState extends State<Root> {
     if (_setupState == SetupState.empty) {
       return SetupScreen(
         locks: _locks,
-        onCreate: (values) async {
+        onCreate: (values) => _exclusive(() async {
           try {
             await _setup(_path!, values);
           } finally {
@@ -473,7 +480,7 @@ class _RootState extends State<Root> {
               setState(() => _setupState = SetupFiles(_path!).state);
             }
           }
-        },
+        }),
       );
     }
     if (_open != null) {
