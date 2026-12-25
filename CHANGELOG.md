@@ -37,6 +37,8 @@ PIN is used ([SPEC §10.3](docs/SPEC.md#103-format-migration-full-only-in-a-mana
 ### Project
 
 - `reference/python/write_v1.py` writes vault files from the specification alone, and the Rust tests unlock and manage them.
+- `duress-check` no longer takes minutes on files with thousands of calls nested in each other. A call's arguments are
+  read up to 100 levels deep; a call it judges that goes deeper is a `not-scanned` warning. Real code stays far below.
 - CI: line coverage of the Rust workspace must stay at 95 % or more (was 80 %). New tests cover the Dart isolate router,
   which must refuse the storage of another isolate, and the debug form of slots, which must not show secrets.
 - CI: the optional iOS checks on Apple Silicon run daily and by hand, no longer on every push: often no runner was free.
