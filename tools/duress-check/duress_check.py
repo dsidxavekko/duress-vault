@@ -467,6 +467,9 @@ def _skip_group(text: str, i: int, open_c: str, close_c: str, end: int | None = 
 # (with them, ten times as many). A widget tree can be one long call; this bounds the work on unbalanced input. A call
 # the rules judge that is longer is a `not-scanned` warning.
 CALL_SCAN_LIMIT = 20000
+# How deep in parentheses, counted from a call, its arguments are looked at. Each nested call is scanned again by every
+# call around it; this keeps thousands of them linear. The deepest in the Flutter SDK is 23. Reported like the limit above.
+CALL_DEPTH_LIMIT = 100
 # Data-flow work allowed per file (names followed for file names and log messages): one unit per name and per value it
 # can have. Keeps a file with thousands of calls linear; reaching it is a `not-scanned` warning.
 FLOW_FILE_WORK = 100000
@@ -506,7 +509,7 @@ class Source:
         # Where a comment, a multi-line string or an interpolation starts that is still open at the end of the file:
         # everything after it was taken for its text.
         self.unclosed: list[tuple[int, str]] = []
-        self.cut: set[int] = set()  # calls whose arguments were cut at CALL_SCAN_LIMIT
+        self.cut: set[int] = set()  # calls cut at CALL_SCAN_LIMIT or CALL_DEPTH_LIMIT
         self.code, self.skel = self._lex()
         self._match_brackets()
 
@@ -780,16 +783,34 @@ class Source:
         k = bisect.bisect_left(self._solid, a) + CALL_SCAN_LIMIT
         return min(end, a + 10 * CALL_SCAN_LIMIT, self._solid[k] if k < len(self._solid) else end)
 
+    def _deep_ends(self) -> dict[int, int]:
+        """For each `(` with more than CALL_DEPTH_LIMIT parentheses nested in it: where the first one too deep opens."""
+        ends: dict[int, int] = {}
+        opens: list[int] = []
+        for m in re.finditer(r"[()]", self.skel):
+            if m.group(0) == ")":
+                if opens:
+                    opens.pop()
+                continue
+            opens.append(m.start())
+            if len(opens) > CALL_DEPTH_LIMIT:
+                ends.setdefault(opens[-1 - CALL_DEPTH_LIMIT], m.start())
+        return ends
+
     def calls(self) -> list[tuple[str, str, int, int, int]]:
         """(name, qualifier, start, args_start, args_end) for every `name(` and `name<T>(` in code."""
         if not hasattr(self, "_calls"):
             self._calls = out = []
+            deep = self._deep_ends()
             for m in CALL.finditer(self.skel):
                 open_i = m.end() - 1
                 close_i = self.group_end(open_i)
                 if close_i - open_i > CALL_SCAN_LIMIT and (end := self._cut_end(open_i, close_i)) < close_i:
                     self.cut.add(m.start())
                     close_i = end
+                if (end := deep.get(open_i, close_i)) < close_i:
+                    self.cut.add(m.start())
+                    close_i = end + 1  # the last character is taken for the closing one below
                 before = self.skel[max(0, m.start() - 120): m.start()]
                 # One way to match each space (no `\s*[?!]?\s*`): an ambiguous pattern backtracks exponentially.
                 q = QUALIFIER.search(before) if before.rstrip()[-1:] == "." else None
@@ -2257,7 +2278,7 @@ class Scanner:
             judged = len(self.findings)
             kind = self._scan_call(src, name, qual, chain, full, start, a, b, args)
             if start in src.cut and len(self.findings) == judged and (kind or self.JUDGED_WHOLE.match(name)):
-                self._limit(src, f"The arguments of {name}(…) are too long", start)
+                self._limit(src, f"The arguments of {name}(…) are too long or nested too deeply", start)
 
     def _scan_call(self, src: Source, name: str, qual: str, chain: str, full: str, start: int, a: int, b: int,
                    args: str) -> bool:
@@ -3268,6 +3289,14 @@ class Scanner:
             return " " + " ; ".join([a or b for a, b in cls.INTERP.findall(inner)] + cls.INTERP_CHAIN.findall(inner)) + " "
 
         text = cls.STRING_LIT.sub(interpolated, text)
+        # Where each `(` closes, in one pass: looking for it again at every name takes cubic time on nested calls.
+        closes: dict[int, int] = {}
+        opens: list[int] = []
+        for m in re.finditer(r"[()]", text):
+            if m.group(0) == "(":
+                opens.append(m.start())
+            elif opens:
+                closes[opens.pop()] = m.end()
         names = []
         for m in re.finditer(r"[A-Za-z_]\w*", text):
             end = m.end()
@@ -3275,7 +3304,7 @@ class Scanner:
                 continue
             call = re.compile(r"\s*\(").match(text, end)
             if call:
-                end = _skip_group(text, call.end() - 1, "(", ")")
+                end = closes.get(call.end() - 1, len(text))
             # A name used as a receiver (`helper().name(x)`) is not the value: the member's result is.
             if re.compile(r"\s*[?!]?\.\s*[A-Za-z_]").match(text, end):
                 continue
