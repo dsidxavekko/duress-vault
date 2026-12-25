@@ -713,8 +713,36 @@ Unlock time, median, for the real / decoy / panic / wrong PIN:
 | v2, no minimum | 12 | 261 / 258 / 266 / 252 ms | 0.96 |
 | v2, default 750 ms | 30 | 762.2 / 761.6 / 763.6 / 761.8 ms | 1.88 (limit 4.5) |
 
-These times include the file writes, so they are not comparable with the `kdfBenchmark` table above. Not covered: slower phones, a
+These times include the file writes, so they are not comparable with the `kdfBenchmark` table above. Not covered: a
 key in StrongBox, a real iPhone, and a power cut (a killed process does not lose what the system has already accepted).
+
+#### Redmi Note 11, the same day
+
+`feature/format-v2` @ `dc3cf84` on a Xiaomi Redmi Note 11 NFC (2201117TY, Snapdragon 680), Android 16, LineageOS
+23.2-20260923-UNOFFICIAL-spes, build BP4A.251205.006. The same test app and Keystore secret (no StrongBox), over USB.
+
+| Check | Result |
+| --- | --- |
+| Migration, default KDF, 10 runs | median 2.9 ms (2.8 to 5.6 ms); every PIN and the `blob_key` are right afterwards |
+| Process killed 50 times, 42 of them during the migrations (low KDF cost) | the vault opened every time, and every PIN did what it should; of the 42, 15 were still v1 and 27 v2 |
+
+| Format and minimum time | Attempts per PIN | Medians, real / decoy / panic / wrong | Largest \|t\|, real, decoy and panic | Largest \|t\| with the wrong PIN |
+| --- | --- | --- | --- | --- |
+| v1, no minimum | 12 | 386.8 / 390.3 / 392.1 / 389.3 ms | 1.43 | 1.43 |
+| v2, no minimum | 12 | 392.5 / 401.5 / 396.4 / 397.0 ms | 2.28 | 2.28 |
+| v2, default 750 ms | 30 | 752.3 / 752.3 / 752.3 / 751.9 ms | 0.20 | **8.23** (limit 4.5) |
+
+The wrong PIN stands apart by 0.4 ms. A second run (30 attempts per PIN and format, v1 and v2 mixed) timed `unlock` alone and
+`unlock` with reading the profile:
+
+| Timed | v1: real / decoy / panic / wrong | v2: real / decoy / panic / wrong |
+| --- | --- | --- |
+| `unlock` alone | 751.4 / 751.4 / 751.4 / 751.9 ms | 751.4 / 751.3 / 751.3 / 751.8 ms |
+| with the profile read | 752.5 / 752.6 / 752.6 / 751.9 ms | 752.6 / 752.5 / 752.5 / 751.8 ms |
+
+So v2 did not add it, and its sign depends on what is timed: a wrong PIN throws, a right one returns a session whose profile is then
+read, and both happen after the minimum time. The likely cause is that work in Kotlin; it was not traced further. A wrong PIN is
+visible on the screen anyway; the three PINs that open a profile did not differ (largest |t| 2.10 in the second run).
 
 ### Release checks before alpha.11, 2026-12-23 and 2026-12-24
 

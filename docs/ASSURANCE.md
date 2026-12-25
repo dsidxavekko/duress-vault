@@ -9,8 +9,8 @@
 > (R1–R14), threats (A1–A5) and user goals (G1–G4) are defined in [SPEC.md Appendix A](SPEC.md#appendix-a-threat-model-and-requirements).
 
 This evidence covers **format v1**. The [v2 preview](SPEC.md#experimental-v2-profile-pin-rotation)
-has an independent Python writer and reader, and migration, recovery after a killed process and unlock timing were checked on one phone
-([DEVELOPMENT.md](DEVELOPMENT.md#format-v2-on-a-phone-2026-12-25)). It still needs a format review by people, slower phones and a real iPhone.
+has an independent Python writer and reader, and migration, recovery after a killed process and unlock timing were checked on two phones
+([DEVELOPMENT.md](DEVELOPMENT.md#format-v2-on-a-phone-2026-12-25)). It still needs a format review by people and a real iPhone.
 
 ## 1. Claim
 

@@ -65,8 +65,8 @@ Dates depend on funding (grant applications are in progress) and on feedback fro
 - [x] Prototype [one-way v1 migration and profile PIN rotation](SPEC.md#experimental-v2-profile-pin-rotation)
       in Rust and UniFFI. Released packages through alpha.11 remain v1 only.
 - [x] Independent v2 vectors: a Python writer and reader built from the specification.
-- [ ] Before a release decision: a format review by people, and timing, migration and recovery on slower phones and a
-      real iPhone. One phone, a Pixel 10 Pro, [passed](DEVELOPMENT.md#format-v2-on-a-phone-2026-12-25). Rollback protection remains separate work.
+- [ ] Before a release decision: a format review by people, and timing, migration and recovery on a
+      real iPhone. Two phones, a Pixel 10 Pro and a slower Redmi Note 11, [passed](DEVELOPMENT.md#format-v2-on-a-phone-2026-12-25). Rollback protection remains separate work.
 
 ## Next: integration kit
 
