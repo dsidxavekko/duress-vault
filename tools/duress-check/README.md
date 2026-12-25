@@ -281,9 +281,14 @@ More limits, by area:
   nothing is judged while one exclusion goes somewhere the scan cannot follow (a value from a channel without a Dart
   caller, Objective-C, React Native).
 - Data flow for file names and log messages: a helper that returns the name or message, a parameter up to two call
-  steps away (call sites in other files count) and a field of the same class are followed inside one file. Not
-  followed: a helper declared in another file, a name defined in two places, a third parameter step, a closure or
-  function reference.
+  steps away (call sites in other files count) and a field of the same class are followed. In Dart, Kotlin, Java and
+  Swift a helper may be declared in another file of the same language if exactly one definition fits: a top-level one
+  for a bare name (`message()`), a member for `Names.file()` or for a variable that the file declares with that type.
+  Not followed: an inherited or extension member, a member of a variable whose type the file does not show, a name
+  defined in two places, a third parameter step, a closure or function reference, and a helper in another JS/TS or
+  Objective-C file.
+- Objective-C messages: only `NSUserDefaults` keys and values, the clipboard, Keychain attributes and logs. A
+  store of your own is judged by the code inside it.
 - Data flow beyond one step inside a file for anything else: a device secret from a helper declared in another file or
   with a null check the scan cannot see (a name checked anywhere in the file is not reported). A secret is
   followed only through assignments inside one file and one function (`val x = pin`, a variable later passed to

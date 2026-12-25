@@ -66,6 +66,9 @@ change the format ([SPEC §10.3](docs/SPEC.md#103-format-migration)).
 - CI: line coverage of the Rust workspace must stay at 90 % or more (was 80 %).
 - CI: the iOS checks use the JDK 21 of the runner image and download one only if it is missing.
 - `duress-check` no longer takes quadratic time on a long run of escaped quotes.
+- `duress-check` follows a file name or log message into a helper that another Dart, Kotlin, Java or Swift file declares,
+  when exactly one definition fits. In Objective-C it checks `NSUserDefaults` keys and values, and `[pin length]` in a log is
+  no longer reported.
 - `duress-check` reports a secret that a getter returns (`print(getPin())`), and a comparison in one argument no longer
   hides a secret in another. It does not guess the value of a constant that is assigned again, defined twice or
   shadowed by a parameter, and it reports KDF values the library refuses, `pCost` included.
