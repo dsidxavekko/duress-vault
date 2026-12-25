@@ -332,7 +332,11 @@ fn find_ignoring_whitespace(text: &str, pattern: &str) -> Vec<(usize, usize)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{find_ignoring_whitespace as find, fix_interpolation, wipe_lowering};
+    use camino::Utf8Path;
+
+    use super::{
+        apply, find_ignoring_whitespace as find, fix_interpolation, wipe_lowering, wipe_scratch, Patch, PATCHES,
+    };
 
     #[test]
     fn argument_buffers_are_wiped_even_if_filling_them_throws() {
@@ -394,5 +398,42 @@ mod tests {
         assert!(find("init(table, other);", "init(table);").is_empty());
         assert!(find("xreturn toRustBuffer(buf);", "return toRustBuffer(buf);").is_empty());
         assert!(find("calloc.free(other);", "calloc.free(frameData);").is_empty());
+    }
+
+    #[test]
+    fn a_patch_replaces_every_match_and_must_match() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = Utf8Path::from_path(dir.path()).unwrap();
+        std::fs::write(out.join("a.dart"), "x; f( 1 ); y; f(1); z").unwrap();
+        let patch = |from, to| Patch { file: "a.dart", from, to };
+        apply(out, &[patch("f(1);", "g();"), patch("g(); z", "end")], "a test patch").unwrap();
+        assert_eq!(std::fs::read_to_string(out.join("a.dart")).unwrap(), "x; g(); y; end");
+
+        let e = apply(out, &[patch("gone();", "")], "a test patch").unwrap_err().to_string();
+        assert!(e.contains("a.dart") && e.contains("a test patch") && e.contains("gone();"), "{e}");
+        assert_eq!(std::fs::read_to_string(out.join("a.dart")).unwrap(), "x; g(); y; end", "left as it was");
+    }
+
+    /// The whole wiping step on a file that holds just the code it looks for.
+    #[test]
+    fn wiping_needs_both_the_patches_and_an_argument_buffer() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = Utf8Path::from_path(dir.path()).unwrap();
+        let generated = |tail: &str| {
+            for file in PATCHES.iter().map(|p| p.file).chain(["duress_ffi.dart"]) {
+                let code: Vec<_> = PATCHES.iter().filter(|p| p.file == file).map(|p| p.from).collect();
+                let tail = if file == "duress_ffi.dart" { tail } else { "" };
+                std::fs::write(out.join(file), code.join("\n") + tail).unwrap();
+            }
+        };
+        generated("\nfinal buf = Uint8List(n);\nwrite(value, buf);\nreturn toRustBuffer(buf);\n");
+        wipe_scratch(out).unwrap();
+        assert!(std::fs::read_to_string(out.join("duress_ffi.dart"))
+            .unwrap()
+            .contains("buf.fillRange(0, buf.length, 0);"));
+
+        generated("");
+        let e = wipe_scratch(out).unwrap_err().to_string();
+        assert!(e.contains("duress_ffi.dart") && e.contains("no argument buffer"), "{e}");
     }
 }
