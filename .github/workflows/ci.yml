@@ -292,6 +292,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+          verify-signature: true # a failed check of a downloaded JDK stops the job; the default only warns
       - run: scripts/interop-v1.sh
       - run: tests/host-bindings/run.sh
       - run: dart pub get
