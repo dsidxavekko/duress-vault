@@ -40,7 +40,7 @@ It adds 288 bytes of key envelopes. The measurements and Python reference reader
 | `reference/python` | Independent pure-Python reader and file writer, written from SPEC only (tests only) |
 | `tests/python` | Tests of the generated Python bindings, interop with the independent reader, tests of the checker |
 | `test-vectors/v1` | Format test vectors for other implementations (SPEC §11) |
-| `test-vectors/v2` | Test vectors for the experimental v2 format (branch `feature/profile-pin-rotation`; SPEC, v2 section) |
+| `test-vectors/v2` | Test vectors for the experimental v2 format (branch `feature/format-v2`; SPEC, v2 section) |
 | `fuzz/` | cargo-fuzz targets (nightly Rust; separate workspace) |
 | `scripts/` | Builds, bindings generation, release packaging and the release gate |
 
@@ -684,7 +684,7 @@ Not covered: a real iPhone, and the demo on the Redmi Note 12. Traps met on the 
 
 ### Format v2 on a phone, 2026-12-25
 
-`feature/profile-pin-rotation` @ `e13c4bd` on a Google Pixel 10 Pro, Android 17, stock build CP4A.261205.008.B3. A temporary test app
+`feature/format-v2` @ `e13c4bd` on a Google Pixel 10 Pro, Android 17, stock build CP4A.261205.008.B3. A temporary test app
 (debug build, Kotlin bindings, synthetic data) used a real vault file and a device secret from the Android Keystore, without StrongBox.
 
 | Check | Result |
