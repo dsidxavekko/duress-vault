@@ -469,7 +469,8 @@ unknown, and the attempt changes nothing except the counter:
    sessions get the same result.
 4. Otherwise `session_rotations` is increased by one and **stored durably before the new PIN is compared** with the
    slots. A PIN that opens any slot, the session's own included, gets `PinInUse`, after a second store. On success a
-   second store writes the new envelope. The increment is never given back.
+   second store writes the new envelope and the slot with the same index, sealed again with a fresh nonce, for every
+   kind of session. The increment is never given back.
 5. The call never touches `failed_attempts` and never wipes anything. It takes at least `min_unlock_duration`.
 6. Only a successful **primary** attempt (`unlock` or `open_admin`) resets `session_rotations` to 0, in its final
    write. A decoy or panic PIN, a wrong PIN and an auto-wipe leave the value as it is. PIN changes through the admin
@@ -497,8 +498,10 @@ counter directly.
 - An admin change of a decoy or panic PIN draws a new data key and updates the directory. For a decoy, the panic
   slots that open it are re-pointed in the same write. If a damaged panic slot exists, which cannot be re-pointed, the
   old data key is only re-wrapped under the new PIN, so the change still works.
-- A decoy or panic **session** change only re-wraps the existing data key, because the directory and the panic slots
-  hold it and the session cannot update them. **Limit:** someone who learned that data key earlier (the old PIN, the
+- A decoy or panic **session** change keeps the existing data key, because the directory and the panic slots hold it and
+  the session cannot update them. It wraps that key under the new PIN and seals the slot of the typed PIN again (after a
+  panic PIN the panic slot, not the decoy's). Two copies of the file with the outer layer open then show one changed slot and
+  its envelope, as for the primary. **Limit:** someone who learned that data key earlier (the old PIN, the
   device secret and a copy of the file) can still decrypt later versions of the decoy's slot. An admin change of the
   decoy's PIN replaces the key, unless a damaged panic slot exists.
 - **What a new data key does not cover.** It protects later versions of that profile's own slot only. With the device

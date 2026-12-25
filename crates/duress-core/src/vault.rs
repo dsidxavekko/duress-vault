@@ -581,9 +581,9 @@ impl Session {
     /// wipes anything. It takes at least `min_unlock_duration`. An empty new PIN is rejected before any storage access.
     ///
     /// On the primary profile the data key is replaced too, so an older envelope cannot open data written from now
-    /// on. A decoy or panic session only rewraps its data key, because the primary's directory and panic slots hold
-    /// that key: the old PIN together with an old copy of the file still opens a newer file's decoy, until the PIN is
-    /// changed through [`Admin::change_pin`].
+    /// on. A decoy or panic session keeps its data key and only seals the slot again, because the primary's directory
+    /// and panic slots hold that key: the old PIN together with an old copy of the file still opens a newer file's
+    /// decoy, until the PIN is changed through [`Admin::change_pin`].
     ///
     /// Limit of the deniability: an observer who knows this design, holds a decoy PIN and uses up the changes can see
     /// that locking and unlocking with that PIN does not restore them, which suggests it is not the primary PIN.
@@ -625,6 +625,8 @@ impl Session {
         }
         let i = self.index as usize;
         let content = file.read_slot(i, &self.key)?;
+        // After a panic PIN the slot to seal again is that PIN's own. Read before anything is counted, like the above.
+        let typed = self.panic.as_ref().map(|p| file.read_slot(p.index as usize, &p.key)).transpose()?;
         // Only the primary's own handle may skip the count: `Admin::session_mut` can hold any session, and a decoy's
         // would otherwise test PINs without a limit.
         if !counted && content.kind() != SlotKind::Primary {
@@ -651,10 +653,14 @@ impl Session {
             file.write_slot(i, &key, &content)?;
             key
         } else {
-            match &self.panic {
-                Some(p) => file.bind_pin(p.index as usize, &pin, &p.key),
-                None => file.bind_pin(i, &pin, &self.key),
-            }
+            // The data key stays, but the slot of the typed PIN is sealed again like the primary's above: otherwise two
+            // copies of the file, with the outer layer open, show whether the primary made the change.
+            let (slot, key, typed) = match (&self.panic, typed) {
+                (Some(p), Some(typed)) => (p.index as usize, &p.key, typed),
+                _ => (i, &self.key, content),
+            };
+            file.bind_pin(slot, &pin, key);
+            file.write_slot(slot, key, &typed)?;
             self.key.clone()
         };
         self.shared.store(&guard, &file)?;

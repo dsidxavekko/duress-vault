@@ -37,6 +37,9 @@ change the format ([SPEC §10.3](docs/SPEC.md#103-format-migration)).
   `maxSessionRotations()`.
 - v2: a primary PIN change, and an admin change of a decoy or panic PIN, now replaces the slot's data key. A decoy or
   panic session's change keeps it, as does an admin change while a damaged panic slot exists.
+- v2: a decoy or panic session's PIN change now also seals the slot of that PIN again, as a primary's always did. Before,
+  only the envelope changed, so someone with two copies of the file and the device secret (or a vault without one) could
+  tell that the change was not made by the primary profile. The format is unchanged and existing v2 files open.
 - v2: the file now holds the count of session changes and is 16,929 bytes. Files written by earlier builds of this
   preview (16,925 bytes) no longer open (`Corrupt`); create a new test vault.
 - v2: the migration also rewrites free slots, an `Admin` handle holding another profile's session can no longer change

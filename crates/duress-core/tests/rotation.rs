@@ -439,3 +439,41 @@ fn the_pin_of_a_damaged_slot_never_wipes() {
     seen.sort();
     assert_eq!(seen, [PANIC, DECOY, PRIMARY], "each kind of slot was damaged once");
 }
+
+/// The slots and the envelopes, by index, that differ between two inner files.
+fn changed(a: &[u8], b: &[u8]) -> (Vec<usize>, Vec<usize>) {
+    const HEADER: usize = 4 * 5 + 32;
+    const SLOT: usize = 24 + 4096 + 16;
+    const ENVELOPE: usize = 24 + 32 + 16;
+    assert_eq!(a.len(), HEADER + SLOT_COUNT * (SLOT + ENVELOPE) + 4);
+    let differ = |start: usize, len: usize| {
+        let part = |i: usize| start + i * len..start + (i + 1) * len;
+        (0..SLOT_COUNT).filter(|&i| a[part(i)] != b[part(i)]).collect()
+    };
+    (differ(HEADER, SLOT), differ(HEADER + SLOT_COUNT * SLOT, ENVELOPE))
+}
+
+/// Someone who can open the outer layer of two copies must not learn from a PIN change which kind of profile made it:
+/// each kind rewrites one slot and the envelope of the same slot, that of the PIN that was typed.
+#[test]
+fn a_session_change_rewrites_the_same_parts_for_every_kind() {
+    for pin in [PRIMARY, DECOY, PANIC] {
+        let (v, st, _) = setup(0);
+        let mut session = v.unlock(pin).unwrap();
+        let mut old = inner(&st);
+        for new in [&b"2468"[..], b"1357"] {
+            session.change_pin(new).unwrap();
+            let now = inner(&st);
+            let (slots, envelopes) = changed(&old, &now);
+            assert_eq!(envelopes.len(), 1, "{pin:?}");
+            assert_eq!(slots, envelopes, "{pin:?}");
+            old = now;
+        }
+        // A refused PIN changes neither, again for every kind.
+        assert!(matches!(session.change_pin(b"1357"), Err(Error::PinInUse)));
+        assert_eq!(changed(&old, &inner(&st)), (vec![], vec![]), "{pin:?}");
+        // What was sealed again still opens, and does what it did.
+        let expected = if pin == PRIMARY { "real" } else { "decoy" };
+        assert_eq!(secret(&v, b"1357").unwrap(), expected);
+    }
+}
