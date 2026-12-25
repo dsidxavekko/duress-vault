@@ -307,7 +307,7 @@ CI runs the same commands on every push and pull request (`.github/workflows`): 
 simulator; Flutter pinned to 3.50.1) and `fuzz.yml`. See [Changes to main](#changes-to-main) for the documentation-only rules. The required iOS checks (`ios.yml`, called from `mobile.yml`) run on Intel
 (`macos-15-intel`): GitHub often has no macOS arm64 runner free, and a job that never starts fails the whole
 workflow, even with `continue-on-error`. The same checks on Apple Silicon run separately and optionally
-(`ios-arm64.yml`, on pushes and daily). Intel runners are supported by GitHub until August 2027. The Intel job
+(`ios-arm64.yml`, daily and by hand). Intel runners are supported by GitHub until August 2027. The Intel job
 runs the Swift tests and host interoperability checks. Flutter is dropping Intel Macs and the demo took
 ~30 minutes there. The iOS demo and its native tests (`RunnerTests`) run on Apple Silicon daily
 and on manual runs (`gh workflow run ios-arm64.yml`, e.g. before a release).
