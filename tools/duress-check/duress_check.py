@@ -773,6 +773,7 @@ class Scanner:
         self.xcodeprojs: list[str] = []
         self.files_scanned = 0
         self._flow_cache: dict = {}
+        self._flow_shared: dict = {}
         self._contents: dict[str, bytes | None] = {}
         self._unchecked: set[str] = set()
 
@@ -1047,6 +1048,7 @@ class Scanner:
             self._scan_calls(src)
             self._scan_log_lambdas(src)
             self._scan_subscripts(src)
+            self._scan_objc_defaults(src)
             self._scan_clipboard_assignments(src)
             self._scan_guard_assignments(src)
             self._scan_auto_submit(src)
@@ -1485,6 +1487,30 @@ class Scanner:
                     hit := self._secret_hit(src, value.end(), self._expr_end(src, value.end()))):
                 self.add_at("storage-key", src, m.start(), f"{name}[…] stores '{hit[0]}', which holds {hit[1]}",
                             severity=hit[2])
+
+    # `[[NSUserDefaults standardUserDefaults] setObject:pin forKey:@"k"]`, `[defaults boolForKey:@"k"]`
+    OBJC_STORE = re.compile(r"\[\s*(?:\[\s*NSUserDefaults\s+standardUserDefaults\s*\]|"
+                            r"NSUserDefaults\s*\.\s*standardUserDefaults|(?:self\s*\.\s*)?(\w+))\s+(?=(\w+)\s*:)")
+    OBJC_DEFAULTS = re.compile(r"\bNSUserDefaults\s*\*\s*(\w+)")
+    OBJC_FOR_KEY = re.compile(r"(?:\b|(?<=[a-z]))[fF]orKey\s*:")
+
+    def _scan_objc_defaults(self, src: Source) -> None:
+        """Messages to NSUserDefaults that read or write a key."""
+        if src.lang != "objc":
+            return
+        stores = set(self.OBJC_DEFAULTS.findall(src.skel))
+        for m in self.OBJC_STORE.finditer(src.skel):
+            a, b = m.end(), src.group_end(m.start()) - 1
+            key = self.OBJC_FOR_KEY.search(src.skel, a, b)
+            if not key or (m.group(1) and m.group(1) not in stores and m.group(1).lstrip("_") not in stores):
+                continue
+            w, sev = self._revealing_name(src, key.end(), b)
+            if w:
+                self.add_at("storage-key", src, m.start(), f"NSUserDefaults {m.group(2)}: uses a key that names a "
+                            f"profile ('{w}')" + self._ident_note(sev), severity=sev)
+            elif hit := self._secret_hit(src, a, key.start()):
+                self.add_at("storage-key", src, m.start(), f"NSUserDefaults {m.group(2)}: stores '{hit[0]}', which "
+                            f"holds {hit[1]}", severity=hit[2])
 
     # ---- clipboard
     CLIP_CALLS = {"setData", "setPrimaryClip", "newPlainText", "setString", "setStringAsync", "setText", "setClipboard",
@@ -1934,7 +1960,52 @@ class Scanner:
                     out.append((src, text, m.end(), 0))
         return out
 
-    def _flow_resolve(self, src: Source, name: str, pos: int, phops: int) -> list[tuple[Source, str, int, int]]:
+    HIDDEN_DECL = re.compile(r"\b(?:private|fileprivate)\b")
+
+    def _flow_elsewhere(self, src: Source, name: str, owner: str | None) -> list[tuple[Source, str, int, int]]:
+        """The one definition of `name` that another file of the same language family offers here: a top-level one for
+        a bare name, a member of the type `owner` names or has in this file otherwise. Nothing if two would fit."""
+        family = self.FAMILIES.get(src.lang)
+        if family is None or name in self.MEMBER_SKIP or owner == "" or self._definition(src, name) is not None:
+            return []
+        if (family, name) not in self._flow_shared:
+            found: list[tuple[Source, str, int, str | None]] = []
+            for other in self.sources:
+                if self.FAMILIES.get(other.lang) != family or not (value := self._definition(other, name, members=True)):
+                    continue
+                for p in other.positions(name):
+                    at = other.code.find(value, p + len(name))
+                    if at < 0 or at - p > 400 or not other.type_scope(p):
+                        continue
+                    if not self.HIDDEN_DECL.search(other.line_before(p)) and not (other.lang == "dart" and name[0] == "_"):
+                        body = self._type_body(other, p)
+                        # Overloads: the scan cannot tell which one is called.
+                        same = sum(1 for d in self._decls(other) if d["kind"] == "fn" and d["name"] == name
+                                   and self._type_body(other, d["start"]) == body)
+                        if same <= 1:
+                            found.append((other, value, at, body[2] if body else None))
+                    break
+            self._flow_shared[family, name] = found
+        found = [f for f in self._flow_shared[family, name] if f[0] is not src]
+        if not found:
+            return []
+        if owner is None:
+            # A name bound here in a way _definition does not read: a loop, closure or pattern variable.
+            n = re.escape(name)
+            bound = rf"(?<![\w.]){n}\s*(?:->|,[^()\n]{{0,80}}->|:|in\b)|\b(?:final|va[lr]|let|const|catch|for)\b[^=;\n]{{0,80}}\b{n}\b"
+            fits = [] if any(self._around(src, name, bound)) else [f for f in found if f[3] is None]
+        else:
+            fits = [f for f in found if f[3] and (f[3] == owner or self._has_type(src, owner, f[3]))]
+        return [(s, value, at, 0) for s, value, at, _ in fits] if len(fits) == 1 else []
+
+    def _has_type(self, src: Source, name: str, type_name: str) -> bool:
+        """Whether this file declares `name` with that type or makes it with that constructor."""
+        n, t = re.escape(name), re.escape(type_name)
+        return any(self._around(src, name, rf"(?<![\w.]){n}\s*(?::\s*{t}\b|(?::[^=\n]{{0,60}})?=\s*(?:new\s+|const\s+)?{t}\s*[(.])"
+                                           rf"|\b{t}\??\s+{n}\b"))
+
+    def _flow_resolve(self, src: Source, name: str, pos: int, phops: int,
+                      owner: str | None = None) -> list[tuple[Source, str, int, int]]:
         """Where the value of `name` at pos comes from: (file, expression, position, 1 if through a call site)."""
         fn = self._func_at(src, pos)
         if fn and name in [p[1] for p in fn["params"]]:
@@ -1956,13 +2027,21 @@ class Scanner:
         for d, scope in src._ctor_params.get(name, ()):
             if scope and scope[0] <= pos < scope[1]:
                 out += [(s, t, p, 1) for s, t, p in self._site_values(src, d, name, scope[2])]
-        return out
+        return out or self._flow_elsewhere(src, name, owner)
+
+    # `${names.file()}` in a string: the whole chain, next to the first name that INTERP takes from it.
+    INTERP_CHAIN = re.compile(r"(?:\$\{|\\\()\s*([A-Za-z_][\w?!]*(?:\([\w, ]*\))?(?:\.[A-Za-z_]\w*(?:\([\w, ]*\))?)+)\s*[})]")
+    FLOW_OWNER = re.compile(r"([A-Za-z_]\w*)\s*(?:\([^()]*\)\s*)?[?!]?\.\s*$")
 
     @classmethod
-    def _flow_names(cls, text: str) -> list[str]:
-        """Names a value uses, including those interpolated into its strings."""
-        text = cls.STRING_LIT.sub(lambda m: " " + " ".join(a or b for a, b in cls.INTERP.findall(m.group(2))) + " ",
-                                  text)
+    def _flow_names(cls, text: str) -> list[tuple[str, str | None]]:
+        """Names a value uses, including those interpolated into its strings, each with the name it is a member of
+        (`paths` in `paths.file()`; "" if that is some other expression), or None for a bare name."""
+        def interpolated(m: re.Match) -> str:
+            inner = m.group(2)
+            return " " + " ; ".join([a or b for a, b in cls.INTERP.findall(inner)] + cls.INTERP_CHAIN.findall(inner)) + " "
+
+        text = cls.STRING_LIT.sub(interpolated, text)
         names = []
         for m in re.finditer(r"[A-Za-z_]\w*", text):
             end = m.end()
@@ -1974,7 +2053,11 @@ class Scanner:
             # A name used as a receiver (`helper().name(x)`) is not the value: the member's result is.
             if re.compile(r"\s*[?!]?\.\s*[A-Za-z_]").match(text, end):
                 continue
-            names.append(m.group(0))
+            before = text[max(0, m.start() - 120):m.start()]
+            owner = None
+            if before.rstrip().endswith("."):
+                owner = r.group(1) if (r := cls.FLOW_OWNER.search(before)) else ""
+            names.append((m.group(0), None if owner in ("this", "self") else owner))
         return list(dict.fromkeys(names))[:12]
 
     DIAGNOSTIC = re.compile(r"\b(?:checkNotNull|requireNotNull|require|check|error|precondition|preconditionFailure|"
@@ -2000,17 +2083,17 @@ class Scanner:
     def _flow_hit(self, src: Source, a: int, b: int, kind: str) -> tuple[str, str | None, str] | None:
         """A profile-revealing value that a name in src.code[a:b] stands for through helpers, fields or parameters
         (`kind` is "file" or "log"): (rule, word, name used at the call), or None."""
-        queue = [(src, n, a, 0, 0, n) for n in self._flow_names(src.code[a:b])]
-        seen: set[tuple[int, str, int]] = set()
+        queue = [(src, n, o, a, 0, 0, n) for n, o in self._flow_names(src.code[a:b])]
+        seen: set[tuple[int, str, str | None, int]] = set()
         i = 0
         while i < len(queue) and i < self.FLOW_VISITS and src._flow_left > 0:
-            s, name, pos, hops, phops, via = queue[i]
+            s, name, owner, pos, hops, phops, via = queue[i]
             i += 1
             src._flow_left -= 1
-            if (id(s), name, pos) in seen:
+            if (id(s), name, owner, pos) in seen:
                 continue
-            seen.add((id(s), name, pos))
-            for s2, text, pos2, ph in self._flow_resolve(s, name, pos, phops):
+            seen.add((id(s), name, owner, pos))
+            for s2, text, pos2, ph in self._flow_resolve(s, name, pos, phops, owner):
                 text = self._without_diagnostics(text)
                 literal = " ".join(m.group(2) for m in self.STRING_LIT.finditer(text))
                 if kind == "log":
@@ -2024,7 +2107,7 @@ class Scanner:
                 if w or rule == "per-profile-name":
                     return rule, w, via
                 if hops + 1 < self.FLOW_HOPS:
-                    queue += [(s2, n, pos2, hops + 1, phops + ph, via) for n in self._flow_names(text)]
+                    queue += [(s2, n, o, pos2, hops + 1, phops + ph, via) for n, o in self._flow_names(text)]
         if i < len(queue) or (queue and src._flow_left <= 0):
             self._limit(src, "Too many values to follow for a file name or log message", a)
         return None
@@ -2087,10 +2170,16 @@ class Scanner:
     FLOW_NO_ARGS = re.compile(r"\s*\(\s*\)")
     FLOW_COMPARE = re.compile(r"[=!]==?|<=|>=")
 
+    # `[pin length]`, `[pin isEqualToString:other]` and `[other isEqualToString:pin]` say less than the PIN.
+    FLOW_OBJC_TEST = re.compile(r"\s+(?:length|count|hash|isEqual\w*|hasPrefix|hasSuffix)\b")
+    FLOW_OBJC_EQUAL = re.compile(r"\bisEqual\w*\s*:\s*$")
+
     def _sink_sees(self, name: str, text: str, end: int) -> bool:
         """Whether a sink gets the value of `name`, which ends at `end` in text: not its length, and a call only when
         the name says that it returns the value."""
         rest = text[end:end + 40]
+        if self.FLOW_OBJC_TEST.match(rest) or self.FLOW_OBJC_EQUAL.search(text[max(0, end - len(name) - 40):end - len(name)]):
+            return False
         if rest.lstrip().startswith("("):
             call = self.FLOW_NO_ARGS.match(rest)
             if not call or not self.FLOW_GETTER.match(name):

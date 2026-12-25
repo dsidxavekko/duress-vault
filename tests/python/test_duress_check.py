@@ -1846,6 +1846,150 @@ fun a(ctx: Context) { File(ctx.filesDir, name()) }
         self.assertLess(time.process_time() - start, 20)
 
 
+class CrossFileNames(unittest.TestCase):
+    """A file name or log message that a helper in another file returns."""
+
+    KT = "android/app/src/main/kotlin/w/"
+
+    def found(self, files, name):
+        app = good_app()
+        app.update(files)
+        return [r for r in rules(scan(app)) if os.path.basename(name) in r]
+
+    def dart(self, helper, use):
+        return self.found({"lib/names.dart": helper, "lib/use.dart": "import 'names.dart';\n" + use}, "use.dart")
+
+    def test_dart_top_level_helper(self):
+        use = """\
+void a() {
+  File(storeName());
+  File(okName());
+  print(message());
+  print('done ${message()}');
+  print(okName());
+}
+"""
+        self.assertEqual(self.dart("""\
+String storeName() => 'decoy_store';
+String okName() => 'c7';
+String message() => 'opened decoy';
+""", use), [("file-name", "use.dart", 3), ("log-leak", "use.dart", 5), ("log-leak", "use.dart", 6)])
+
+    def test_dart_member_of_a_named_type_or_a_variable_of_it(self):
+        helper = """\
+class Names {
+  static String shared() => 'decoy_store';
+  String own() => 'decoy_other';
+}
+"""
+        use = """\
+void a(Names names, Other other) {
+  print(Names.shared());
+  print(names.own());
+  print('${names.own()}');
+  print(Other.shared());
+  print(other.own());
+  print(own());
+}
+"""
+        self.assertEqual(self.dart(helper, use), [("log-leak", "use.dart", n) for n in (3, 4, 5)])
+
+    def test_kotlin_object_and_parameter_of_a_helper(self):
+        files = {self.KT + "Names.kt": 'object Names { fun file(kind: String): String = "s_" + kind }\n'
+                                       'fun note(): String = "duress unlocked"\n',
+                 self.KT + "Use.kt": 'fun a(ctx: Context) {\n  Log.d("t", note())\n'
+                                     '  File(ctx.filesDir, Names.file("decoy_a"))\n}\n'}
+        self.assertIn(("log-leak", "Use.kt", 2), self.found(files, "Use.kt"))
+        self.assertIn(("file-name", "Use.kt", 3), self.found(files, "Use.kt"))
+
+    def test_kotlin_parameter_in_a_neutral_call(self):
+        files = {self.KT + "Names.kt": 'object Names { fun label(k: String): String = "s_" + k }\n',
+                 self.KT + "Use.kt": 'fun a() { Log.d("t", Names.label(kind())) }\nfun kind() = "decoy_a"\n'}
+        self.assertEqual(self.found(files, "Use.kt"), [("log-leak", "Use.kt", 1)])
+
+    def test_swift_static_property(self):
+        files = {"ios/Runner/Names.swift": 'enum Names { static let label = "decoy open" }\n',
+                 "ios/Runner/Use.swift": 'func a() {\n  print(Names.label)\n  print("x \\(Names.label)")\n}\n'}
+        self.assertEqual(self.found(files, "Use.swift"), [("log-leak", "Use.swift", 2), ("log-leak", "Use.swift", 3)])
+
+    def test_java_static_method_and_instance(self):
+        base = "android/app/src/main/java/w/"
+        files = {base + "Names.java": 'class Names {\n  static String note() { return "duress unlocked"; }\n'
+                                      '  String own() { return "decoy open"; }\n}\n',
+                 base + "Use.java": 'class Use {\n  void a(Names names, Other other) {\n    Log.d("t", Names.note());\n'
+                                    '    Log.d("t", names.own());\n    Log.d("t", other.own());\n  }\n}\n'}
+        self.assertEqual(self.found(files, "Use.java"), [("log-leak", "Use.java", 3), ("log-leak", "Use.java", 4)])
+
+    def test_what_another_file_cannot_offer_is_not_followed(self):
+        for helper in ("String _message() => 'opened decoy';\nvoid x() { final message = 'opened decoy'; }\n",
+                       "class A { String message() => 'opened decoy'; }\n",
+                       "class A { String message() => 'opened decoy'; }\nclass B { String message() => 'x'; }\n"):
+            self.assertEqual(self.dart(helper, "void a(e) { print(message()); print(_message()); print(e.message()); }\n"),
+                             [], helper)
+        files = {self.KT + "Names.kt": 'private fun note(): String = "duress unlocked"\n',
+                 self.KT + "Use.kt": 'fun a() { Log.d("t", note()) }\n'}
+        self.assertEqual(self.found(files, "Use.kt"), [])
+
+    def test_two_definitions_or_overloads_are_not_followed(self):
+        use = "void a() { print(message()); }\n"
+        self.assertEqual(self.found({"lib/n1.dart": "String message() => 'opened decoy';\n",
+                                     "lib/n2.dart": "String message() => 'c7';\n", "lib/use.dart": use}, "use.dart"), [])
+        files = {self.KT + "Names.kt": 'fun note(): String = "duress"\nfun note(x: Int): String = "c7"\n',
+                 self.KT + "Use.kt": 'fun a() { Log.d("t", note(1)) }\n'}
+        self.assertEqual(self.found(files, "Use.kt"), [])
+
+    def test_a_name_bound_in_the_file_hides_the_other_file(self):
+        helper = "final String label = 'opened decoy';\n"
+        self.assertEqual(self.dart(helper, "void a() { print(label); }\n"), [("log-leak", "use.dart", 2)])
+        self.assertEqual(self.dart(helper, "void a(List<String> xs) { for (final label in xs) { print(label); } }\n"), [])
+        self.assertEqual(self.dart(helper, "void a(String label) { print(label); }\n"), [])
+
+    def test_other_language_is_not_followed(self):
+        files = {self.KT + "Names.kt": 'fun note(): String = "duress unlocked"\n',
+                 "lib/use.dart": "void a() { print(note()); }\n"}
+        self.assertEqual(self.found(files, "use.dart"), [])
+
+    def test_many_files_scan_fast(self):
+        files = good_app()
+        for i in range(150):
+            files[f"lib/n{i}.dart"] = "".join(f"String h{i}_{j}() => h{(i + 1) % 150}_{j}();\n" for j in range(20)) + \
+                "void a() {\n" + "".join(f"  print(h{(i + 7) % 150}_{j}());\n" for j in range(20)) + "}\n"
+        files["lib/chain.dart"] = "void c() { print('${" + "a." * 20000 + "'); print('${a" + "(" * 20000 + "'); }\n"
+        start = time.process_time()
+        scan(files)
+        self.assertLess(time.process_time() - start, 20)
+
+
+class ObjcDefaults(unittest.TestCase):
+    """Objective-C messages: NSUserDefaults keys and values, and what a message says about a PIN."""
+
+    @staticmethod
+    def found(body):
+        app = good_app()
+        app["ios/Runner/D.m"] = "- (void)f:(NSString *)pin {\n" + body + "}\n"
+        return [r for r in rules(scan(app)) if "D.m" in r]
+
+    def test_defaults(self):
+        self.assertEqual(self.found("""\
+  [[NSUserDefaults standardUserDefaults] setObject:pin forKey:@"k"];
+  [NSUserDefaults.standardUserDefaults setBool:YES forKey:@"decoy_on"];
+  NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
+  [d boolForKey:@"is_decoy"];
+  [d setObject:@"x" forKey:@"theme"];
+  [d setInteger:[pin length] forKey:@"n"];
+  [cache setObject:pin forKey:@"k"];
+"""), [("storage-key", "D.m", 2), ("storage-key", "D.m", 3), ("storage-key", "D.m", 5)])
+
+    def test_messages_that_do_not_give_the_pin(self):
+        self.assertEqual(self.found("""\
+  NSLog(@"%lu", [pin length]);
+  NSLog(@"%d", [pin isEqualToString:other]);
+  NSLog(@"%d", [other isEqualToString:pin]);
+  NSLog(@"%@", pin);
+  NSLog(@"%@", [pin lowercaseString]);
+"""), [("log-leak", "D.m", 5), ("log-leak", "D.m", 6)])
+
+
 class SecretSourceFlow(unittest.TestCase):
     """A secret held in a neutrally named variable: the PIN, the device secret or a value judged secret by name."""
 
