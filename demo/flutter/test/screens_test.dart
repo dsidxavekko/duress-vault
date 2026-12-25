@@ -114,6 +114,43 @@ void main() {
       expect(find.byKey(const Key('unlockFailed')), findsNothing);
     });
 
+    // The frame that shows the result must not also build a new field: only a refused PIN stays on this screen, so that
+    // work would make its result appear later than a wallet.
+    testWidgets('the PIN field is emptied when the check starts, not with the '
+        'result', (tester) async {
+      final unlock = Completer<bool>();
+      final pins = <String>[];
+      await tester.pumpWidget(
+        _app(
+          LockScreen(
+            onUnlock: (pin) {
+              pins.add(pin);
+              return unlock.future;
+            },
+            onReset: () async {},
+          ),
+        ),
+      );
+      final field = find.byKey(const Key('pinField'));
+      TextEditingController controller() =>
+          tester.widget<TextField>(field).controller!;
+      await tester.enterText(field, '123456');
+      await tester.tap(find.byKey(const Key('unlock')));
+      await tester.pump();
+      expect(pins, ['123456']);
+      expect(controller().text, isEmpty);
+
+      await tester.enterText(field, '99');
+      await tester.pump();
+      expect(controller().text, isEmpty, reason: 'typed during the check');
+
+      final before = controller();
+      unlock.complete(false);
+      await tester.pump();
+      expect(find.byKey(const Key('wrongPin')), findsOneWidget);
+      expect(controller(), same(before));
+    });
+
     testWidgets('Reset demo is unavailable while an unlock is pending', (
       tester,
     ) async {
