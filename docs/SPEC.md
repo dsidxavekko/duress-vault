@@ -85,6 +85,9 @@ Any such error is `Corrupt` (fail closed, R5). Rules that need the slot's own in
 a `Panic` whose `decoy_index` is its own slot is malformed (§5 step 6), and a directory entry naming the primary's own
 slot fails the directory check (§5).
 
+A writer MUST put the primary's own index in every `wipe` list: a reader wipes only what the list names, so without it the
+panic PIN would open the decoy and leave the real profile. It MUST NOT name `decoy_index` or the panic slot itself.
+
 ## 4. KDF (R2, R3, R13)
 
 `K = Argon2id(password = PIN, salt = header.salt, m = m_cost_kib, t = t_cost, p = p_cost, secret = KS, out = 32)`,
@@ -351,6 +354,10 @@ is an implementation detail, not part of the format.
 `reference/python` is an independent implementation of the reader and the unlock algorithm, written from this
 document only, in pure Python (its own ChaCha20, Poly1305, HChaCha20 and Argon2id, checked against RFC vectors).
 It passes all test vectors, and files it rewrites (including after a panic) are read by the Rust implementation.
+
+`test-vectors/v1-python/*.json` go the other way: `reference/python/write_v1.py` builds the files from this document
+without the library, and the Rust tests unlock and manage them. `slots` gives the layout instead of `setup`, and
+`blob_name_db` is `blob_name("db")` of the profile that opened (§8).
 
 ## Appendix A. Threat model and requirements
 

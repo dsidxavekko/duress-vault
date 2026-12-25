@@ -34,7 +34,7 @@ Details: `docs/SPEC.md`.
 | `demo/flutter` | Flutter demo: real, duress and panic PINs on one screen, device secret; end-to-end test on Android and iOS |
 | `tools/duress` | Local build environment checks for Rust, Android, iOS and Dart |
 | `tools/duress-check` | Integration checker: static scan and the joined pass/fail report |
-| `reference/python` | Independent pure-Python reader written from SPEC only (tests only) |
+| `reference/python` | Independent pure-Python reader and file writer, written from SPEC only (tests only) |
 | `tests/python` | Tests of the generated Python bindings, interop with the independent reader, tests of the checker |
 | `test-vectors/v1` | Format test vectors for other implementations (SPEC §11) |
 | `fuzz/` | cargo-fuzz targets (nightly Rust; separate workspace) |
@@ -188,7 +188,7 @@ generator 78 %). Notable changes go in
 | `tests/python/test_duress_check.py` | Integration checker: a clean app passes; planted leaks in Dart, Kotlin (including Compose interceptor scope), Swift (SwiftUI and UIKit), React Native JSX, manifests and layouts are reported by the right rule at the right line; Android backup rules judged against the path `Vault.withFile` opens (followed through variables, functions and constants, including a member another file defines once; several definitions are a warning; never-backed-up directories; includes and excludes; a name it cannot follow is a warning; SDK files named with `blobName` or a database literal, or by a constant, getter or function that holds one (same file or one other file; several definitions are a warning), judged like the vault, next to it, in `databases`, guessed or never backed up); the iOS backup exclusion judged against the same path (the vault's directory passes, another directory or the vault file itself is an error, `Library/Caches` is not judged, a helper followed to its callers, a Flutter channel judged on the Dart side, an exclusion it cannot follow stops the judgement); comments, strings and escapes; ignores; CLI, grouped summaries, Markdown and JSON; device reports joined with the scan (missing parts with and without `--all`, failing runs, reports that claim a pass they do not have, warnings with `--strict`, timing outcomes required with `--all`, empty `--run-id`, unreadable or malformed lines, NaN/Infinity; timing pairs in any order or with sorted keys, a pair with itself or repeated, the summary's `<` or `>=` from t alone, t just below 4.5); a long qualifier chain scans in linear time (no regex backtracking). Name flow: a file name or log message returned by a helper, passed through parameters (two steps) or kept in a field is reported at the use in Dart, Kotlin, Java and Swift, a neutral helper, an ambiguous name and a third step are not, and thousands of calls scan within a time bound. Checked with mutants (each planted checker bug fails a test). Guardrails: `minUnlockMs` 0 or below 750, a `KdfConfig` below the defaults and `Vault.withStorage` are reported in Dart, Kotlin and Swift, not in test directories; the values are resolved from named constants (same file, or defined once in another file; a name defined twice is not guessed), separators, `*`, `+`, `-`, a lone `<<`, suffixes and casts, and a value the scan cannot evaluate stays silent; cycles and 5000-term or deeply nested expressions scan in linear time. Device secret flow: a secret cleared after construction (`copyWith`, `copy`, assignment) is an error; one from a nullable helper, `?.`, `as?` or `try?` without a null check is a warning; `!`, `??`/`?:` with a throw, `guard let`, `requireNotNull` and a non-nullable helper are not reported; a PIN, device secret or seed held in a neutrally named variable (Dart, Kotlin, Swift: assigned from it or passed to `unlock`) is reported when logged, copied or persisted, locals stay in their function, secure storage and non-secrets stay silent; the same under their own names, except derived values (length, comparison) and plain strings; what could not be scanned is reported | 234 |
 | `crates/duress-core/tests/model.rs` | 256 random sequences of up to 40 actions against a reference model | 1 (property) |
 | `crates/duress-core/src/format.rs`, `src/vault.rs` | Slot and header parsing on random and corrupted data; only canonical slots decode (zero padding, no duplicate indices); a planted header above the KDF bounds is `Corrupt` before any Argon2id work and `create` refuses one | 9 |
-| `crates/duress-core/tests/vectors.rs` | Test vectors; with `insecure-test-rng`, byte-for-byte regeneration, a malformed panic slot wipes in the one final write, a damaged panic slot blocks only a decoy's PIN change | 1–5 |
+| `crates/duress-core/tests/vectors.rs` | Test vectors; with `insecure-test-rng`, byte-for-byte regeneration, a malformed panic slot wipes in the one final write, a damaged panic slot blocks only a decoy's PIN change. Files from the Python writer (`test-vectors/v1-python`) unlock as recorded and can be managed | 3–7 |
 | `crates/duress-core/tests/bip85.rs` | Official BIP-85 test vectors, Coldcard indexes | 4 |
 | `crates/duress-ffi/tests/ffi.rs` | The FFI layer from Rust: every exported method, argument conversion (profile ids above one byte are unknown, not truncated; a device secret must be 32 bytes) and the mapping of every core and storage error; separate `withStorage` vaults on one storage count every attempt (fails without the process-wide lock); two processes on one foreign storage with a lock file count every attempt (fails without the lock file) and a symlinked lock file is refused | 16 |
 | `tests/python/test_doctor.py` | Version boundaries, startup diagnostics, optional platforms, JSON and troubleshooting hints; the Android SDK and NDK the doctor checks are the ones `scripts/build-android.sh` uses (`ANDROID_SDK_ROOT` alone, an empty newer NDK directory, version order, a missing NDK stops the build); `android-paths --export` lines quote paths, work under `eval`, skip a missing NDK and refuse a missing SDK | 18 |
@@ -197,7 +197,7 @@ generator 78 %). Notable changes go in
 | `tests/python/test_release_notes.py` | Tag selection, dry-run notes, Markdown links and rejection of missing, empty or duplicate changelog sections | 4 |
 | `tests/python/test_bindings.py` | Python bindings; `with_storage_and_lock_file` keeps the bytes in the app's storage and blocks while another holder has the lock file (fails without it) | 13 |
 | `tests/python/test_interop.py` | Files between the Python reference and Rust, both ways; the attempt counter saturates at 2³²−1 on both sides, and a decoy or panic unlock does not lower a saturated counter | 4 |
-| `reference/python/check_vectors.py` | Independent reader against the test vectors + RFC vectors for the primitives | 6 vectors |
+| `reference/python/check_vectors.py` | Independent reader against the test vectors + RFC vectors for the primitives | 6 v1 + 4 v1-python vectors |
 | `dart/duress/test/duress_test.dart` | Dart bindings, including storage implemented in Dart, with and without a lock file (empty lock file, symlink refused) | 13 |
 | `dart/duress/test/isolates_test.dart` | Storage implemented in Dart used from several isolates at once; a callback that reaches a foreign isolate gives `Io` | 4 |
 | `tests/host-bindings/run.sh` | The generated Kotlin and Swift code on the host: a failing `store()`, text forms, and (Swift, macOS) no PIN or secret left in freed memory | – |
@@ -553,6 +553,13 @@ Regenerate the test vectors (only after a deliberate format change):
 
 ```bash
 cargo run -p duress-core --example gen_vectors --features insecure-test-rng
+```
+
+`test-vectors/v1-python` comes from the independent writer, not from the library. CI runs it with `--check`, which fails
+when the stored files differ from a fresh run. Regenerate them only after changing the writer:
+
+```bash
+python3 -I reference/python/write_v1.py
 ```
 
 ## Decisions
