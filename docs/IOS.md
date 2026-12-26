@@ -2,7 +2,8 @@
 
 [← All documentation](README.md)
 
-> **For:** iOS developers. **You get:** a runnable test that opens, switches, saves and locks a vault.
+> **For:** iOS developers. **You get:** a runnable test that opens, switches, saves and locks a vault, and a second one
+> that [moves an existing wallet](#move-an-existing-wallet) into a vault and recovers from a lost device key.
 
 The [executable example](../ios/Tests/DuressTests/IntegrationExample.swift) uses the public
 `Duress` module and a temporary file. It demonstrates the session lifecycle for v1. All PINs,
@@ -60,5 +61,55 @@ Its native file-length assertion checks package loading. The session test below 
 (`NSPrivacyAccessedAPICategoryFileTimestamp`, reason C617.1). The Dart package cannot carry one: a Flutter app adds this
 entry to its own `PrivacyInfo.xcprivacy`.
 
-The example omits UI, device-secret provisioning and recovery. A simulator run does not establish
-physical device behavior.
+This first example omits UI, device-secret provisioning and recovery; the next section covers the last two. A simulator
+run does not establish physical device behavior.
+
+## Move an existing wallet
+
+[MigrationExample.swift](../ios/Tests/DuressTests/MigrationExample.swift) is for an app that already keeps one wallet
+behind a PIN, for example in a Keychain item. Run it like the first example, with
+`-only-testing:DuressTests/MigrationExample` (six tests). The old wallet and the device key are fakes in memory, so the
+tests can lose the key or make a read fail. The rules are those of [ANDROID.md §9](ANDROID.md#9-existing-users).
+
+**What your app supplies**
+
+| Protocol | In your app |
+| --- | --- |
+| `OldWallet` | Your present PIN check and storage. `exists()` must throw when the Keychain read fails with anything but `errSecItemNotFound`. An error taken for "no wallet" would start the first-launch setup over a real one. Keep your limit on wrong PINs: until the move, the old code checks the PIN |
+| `DeviceKey` | `DeviceSecret` from the demo's [AppDelegate.swift](../demo/flutter/ios/Runner/AppDelegate.swift), with the Secure Enclave or, without one, the Keychain. Copy it with its fixed point, and throw `DeviceKeyMissing` for its `KeyMissing` |
+| `costs`, `minUnlockMs` | The defaults of `CreateConfig` and `VaultConfig`. The low values in the tests are for tests only |
+
+**The move**
+
+1. The first unlock with the right PIN opens the old wallet and creates the vault with the same PIN and secret. Face ID gives
+   no PIN, so a biometric unlock moves nothing. Every prompt that takes the PIN calls the same `unlock(pin:)`.
+2. The example fetches the device secret again, opens the file through a new `Vault` and compares the secret. The old
+   wallet stays.
+3. After the next launch, the first unlock through the vault compares both secrets once more and deletes the old wallet.
+   If that fails, the user still gets in, and the next unlock tries again.
+4. Until `oldWalletIsGone()` is true, do not offer decoys, panic PINs, auto-wipe or a PIN change. The old wallet would
+   still open with its PIN after a panic.
+
+If the app is killed at any point, either the old wallet is still complete or the vault has already opened after a
+restart. An old decoy cannot be moved this way; see [ANDROID.md §9](ANDROID.md#9-existing-users) for the two choices.
+
+**When the vault does not open**
+
+| What happens | What the app does |
+| --- | --- |
+| `InvalidPin` | Wrong PIN. Nothing else to do |
+| Any Keychain or enclave error except a missing key | Keep the file and the key, say "Try again, or restart the phone", offer no reset |
+| `DeviceKeyMissing`, the first time | The same. Ask the user to restart the phone |
+| `DeviceKeyMissing` after a restart, old wallet still there | `discardUnreadableVault()`, then `unlock(pin:)` moves the old wallet again |
+| `DeviceKeyMissing` after a restart, old wallet gone | Ask for the recovery phrase and check it first. Then `discardUnreadableVault()` and `setUp(secret:pin:)`. Decoys and panic PINs are lost and have to be set up again |
+| `Corrupt` | Not a wrong PIN: the file is damaged or belongs to another device key. Offer the restore from the recovery phrase; the example does not delete such a file |
+
+`discardUnreadableVault()` refuses while the device key can be read. It deletes through `Vault.delete()`, which keeps the
+lock file. The way back after a panic is a different one, because the vault still opens then:
+[INTEGRATION.md §6](INTEGRATION.md#after-a-panic).
+
+Keychain items stay when the user deletes the app, and the vault file does not. After a reinstall the example therefore
+finds either nothing, and runs the first launch, or an old wallet that was never deleted, and moves it again.
+
+**Not covered:** your real Keychain code, SDK databases of the old wallet, and a physical iPhone. Test an update from the
+released version of your app on a device before you ship it.

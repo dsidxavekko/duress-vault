@@ -80,6 +80,12 @@ change the format ([SPEC §10.3](docs/SPEC.md#103-format-migration)).
 
 ### Project
 
+- `duress-check` warns about a PIN or a seed that is a field of a stored class (Room, Hive, Drift, Isar, SwiftData and
+  others), about strings that name a duress feature in a Swift `CodingKey` enum or `encode(to:)`, and about a seed shown in
+  a Flutter `SelectionArea` or a `UITextView`. It also sees Dart fields with an annotation on the same line, such as
+  `@HiveField(0) bool isDecoy`.
+- New [iOS migration example](docs/IOS.md#move-an-existing-wallet): an existing wallet moves into a vault on the first PIN
+  unlock, the old copy is deleted only after a restart, and a lost device key leads to a restore. Six tests in the Swift package.
 - `reference/python/write_v1.py` writes vault files from the specification alone, and the Rust tests unlock and manage them.
 - The Python reference raises `Corrupt` for slot contents of the wrong length, like the Rust decoder.
 - iOS demo: never creates a new device key while a vault file exists, with or without the Secure Enclave, and reports the

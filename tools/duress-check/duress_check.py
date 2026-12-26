@@ -375,7 +375,7 @@ def seed_like(text: str) -> str | None:
 # What selectable text shows: a chain of names such as `wallet.mnemonic.join(' ')`.
 SHOWN_TOKEN = re.compile(r"[A-Za-z_]\w*|[?!]{0,2}\.|[(\[{)\]}]|\S")
 # Calls that show what they are given.
-SHOWN_WRAPPERS = {"TextSpan", "String", "List", "Array"}
+SHOWN_WRAPPERS = {"TextSpan", "String", "List", "Array", "NSAttributedString", "AttributedString"}
 SHOWN_GETTER = re.compile(r"(?:get|read|load|fetch)(?:_|(?=[A-Z]))")
 # Translations: `l10n.seedPhrase` is a label, not the seed.
 SHOWN_LABEL_ROOTS = {"l10n", "loc", "localizations", "Localizations", "AppLocalizations", "i18n", "intl", "strings",
@@ -1183,6 +1183,7 @@ class Scanner:
             self._scan_objc_defaults(src)
             self._scan_models(src)
             self._scan_serializers(src)
+            self._scan_swift_encoders(src)
             self._scan_js_stores(src)
             self._scan_clipboard_assignments(src)
             self._scan_guard_assignments(src)
@@ -1994,7 +1995,8 @@ class Scanner:
     MODEL_HEAD = re.compile(r"\b(?:class|struct)\s+([A-Za-z_]\w*)")
     MODEL_FIELD = {
         "kt": re.compile(r"\b(?:val|var)\s+([A-Za-z_]\w*)\s*:"),
-        "dart": re.compile(r"(?m)^[ \t]*(?:(?:late|final|external)[ \t]+){0,3}[A-Za-z_][\w<>?,. ]{0,80}?[ \t](?:get[ \t]+)?([A-Za-z_]\w{0,80})\s*(?:=|;)"),
+        "dart": re.compile(r"(?m)^[ \t]*(?:@[\w.]{1,40}(?:\([^()\n]{0,80}\))?[ \t]+){0,3}"
+                           r"(?:(?:late|final|external)[ \t]+){0,3}[A-Za-z_][\w<>?,. ]{0,80}?[ \t](?:get[ \t]+)?([A-Za-z_]\w{0,80})\s*(?:=|;)"),
         "swift": re.compile(r"\b(?:var|let)\s+([A-Za-z_]\w*)\s*[:=][^\n{]*(?=\n|;|$)"),
     }
     MODEL_KEY = re.compile(r"@(?:SerialName|Json|SerializedName)\s*\(\s*(?:name\s*=\s*)?\"([^\"\n]*)\"")
@@ -2040,7 +2042,15 @@ class Scanner:
                 flat.append(src.skel[i:a + m.start() + 1] + " " * (end - a - m.start() - 1))
                 i = end
         flat.append(src.skel[i:b])
-        found = [(a + m.start(1), m.group(1)) for m in self.MODEL_FIELD[src.lang].finditer("".join(flat))]
+        fields = [(a + m.start(1), m) for m in self.MODEL_FIELD[src.lang].finditer("".join(flat))]
+        if stored:
+            for pos, m in fields:
+                rest = self.FIELD_REST.match(src.skel, a + m.end()).group(0)
+                if (what := self._row_secret(m.group(1))) and not self.FIELD_PLAIN_TYPE.search(m.group(0) + rest):
+                    self.add_at("storage-key", src, pos, f"{owner} has a field '{m.group(1)}', which by its name holds "
+                                f"{what}, and is stored on the device: a copy outside the vault defeats it; delete it "
+                                "once the wallet is migrated", severity="warning")
+        found = [(pos, m.group(1)) for pos, m in fields]
         found += [(a + m.start(1), m.group(1)) for m in self.MODEL_KEY.finditer(src.code[a:b])]
         for pos, name in sorted(found):
             # A serialized class is often a server's answer: there only the unmistakable words count.
@@ -2049,6 +2059,52 @@ class Scanner:
                 self.add_at("storage-key", src, pos, f"{owner} has a field '{name}' that names a profile ('{w}')" + (
                     " and is stored on the device" if stored else "; check that it is written nowhere outside the vault"),
                     severity=None if stored else "warning")
+
+    FIELD_REST = re.compile(r"[^,;\n)]{0,80}")
+    FIELD_PLAIN_TYPE = re.compile(r"(?i)\b(?:bool|boolean|int|integer|int32|int64|long|double|float|date|datetime)\b")
+
+    def _row_secret(self, name: str) -> str | None:
+        """What a database field holds by its name: the PIN or the seed itself, not a hash or an encrypted copy, a
+        label (`seedLabel`) or a marker on a map (`pinColor`)."""
+        ws = words(name)
+        if self.BARE_PROTECTED.search(name):
+            return None
+        if ws and (ws[-1] in ("pin", "passcode") or ws[-2:] == ["pin", "code"]) and not set(ws) & self.FLOW_NOT_PIN:
+            return "the PIN"
+        return "the seed" if _seed_chain([name]) else None
+
+    # ---- Swift `encode(to:)` and the raw values of its keys
+    ENCODE_TO = re.compile(r"\bfunc\s+encode\s*\(\s*to\s+\w+\s*:[^(){}]{0,80}\)\s*(?:throws\s*)?\{")
+    CODING_KEYS = re.compile(r"\benum\s+\w+\s*:[^{}]{0,120}\bCodingKey\b[^{}]{0,80}\{")
+    KEY_CASE = re.compile(r"([A-Za-z_]\w*)`?\s*=\s*$")
+
+    def _scan_swift_encoders(self, src: Source) -> None:
+        """`case kind = "decoy_kind"` in a CodingKey enum and `container.encode("decoy")` in `encode(to:)`: strings
+        that are written under a neutral name. A warning with the unmistakable words only, as for other serializers."""
+        if src.lang != "swift" or not re.search(r"\b(?:Codable|Encodable)\b", src.skel):
+            return
+        starts = [a for a, _ in src.strings]
+
+        def inside(m: re.Match) -> list[tuple[int, int]]:
+            end = src.group_end(m.end() - 1)
+            return src.strings[bisect.bisect_left(starts, m.end()):bisect.bisect_left(starts, end)]
+
+        for m in self.CODING_KEYS.finditer(src.skel):
+            for a, b in inside(m):
+                case = self.KEY_CASE.search(src.skel[max(m.end(), a - 100):a - 1])
+                # A case whose own name says it is reported at the field or at `forKey:`.
+                if case and not _match(words(case.group(1)), SINGLE_WORDS, []):
+                    self._judge_encoded(src, a, b)
+        for m in self.ENCODE_TO.finditer(src.skel):
+            for a, b in inside(m):
+                if re.search(r"\.\s*encode(?:IfPresent)?\s*\([^(){};]{0,200}$", src.skel[max(m.end(), a - 240):a - 1]):
+                    self._judge_encoded(src, a, b)
+
+    def _judge_encoded(self, src: Source, a: int, b: int) -> None:
+        text = src.text[a:b] if b - a <= 80 else ""
+        if " " not in text and (w := _match(words(text), SINGLE_WORDS, [])) and not self._already(src, a, "storage-key"):
+            self.add_at("storage-key", src, a, f"An encoder writes '{text}', which names a profile ('{w}'); check that "
+                        "it is written nowhere outside the vault", severity="warning")
 
     # ---- hand-written serializers: `toJson()`, `toMap()`, `toDictionary`
     SERIALIZER = r"(?:toJson|toJSON|toMap|toJsonObject|toJSONObject)"
@@ -2695,6 +2751,11 @@ class Scanner:
                 if (name == "SelectableText" or name == "rich" and qual.endswith("SelectableText.")) and (
                         hit := self._shown_arg(src, a, b)):
                     self._add_selectable(src, start, "SelectableText", hit)
+            calls = src.calls()
+            self._scan_selected_texts(
+                src, [(start, b, "SelectionArea") for name, _, start, _, b in calls if name == "SelectionArea"],
+                [(start, b, "") for name, qual, start, _, b in calls
+                 if name == "disabled" and qual.endswith("SelectionContainer.")])
         elif src.lang == "js":
             self._scan_selectable_jsx(src)
         elif src.lang in ("kt", "swift"):
@@ -2707,17 +2768,43 @@ class Scanner:
                 ranges = [(self._view_start(src, m.start()), m.start(), ".textSelection(.enabled)")
                           for m in self.TEXT_SELECTION.finditer(src.skel)]
             self._scan_selected_texts(src, ranges, off)
+        if src.lang == "swift":
+            self._scan_text_views(src)
         if src.lang in ("kt", "java"):
             for m in self.TEXT_SELECTABLE_CODE.finditer(src.skel):
                 names = re.findall(r"[A-Za-z_]\w*", src.chain(m.start())[-SHOWN_ARG_LIMIT:])
                 if _seed_chain(names):
                     self._add_selectable(src, m.start(), "textIsSelectable", ".".join(names))
 
+    TEXT_VIEW = re.compile(r"(\b(?:let|var)\s+)?(?<!\w)(\w+)\s*(?::\s*UITextView\b[?!]?(?:\s*=\s*(\{))?|=\s*UITextView\s*\()")
+    TEXT_VIEW_OFF = re.compile(r"(?:(?<!\w)(\w+)\s*[?!]?\s*\.\s*)?(?:isSelectable|isUserInteractionEnabled)\s*=\s*false\b")
+    TEXT_VIEW_SET = re.compile(r"(?<!\w)(\w+)\s*[?!]?\s*\.\s*(?:text|attributedText)\s*=(?!=)\s*")
+
+    def _scan_text_views(self, src: Source) -> None:
+        """`textView.text = mnemonic`: a UITextView can be selected and copied from unless the app turns that off."""
+        if "UITextView" not in src.skel:
+            return
+        off = {m.group(1) for m in self.TEXT_VIEW_OFF.finditer(src.skel)}
+        at = sorted(m.start() for m in self.TEXT_VIEW_OFF.finditer(src.skel))
+        views, quiet = set(), off
+        for m in self.TEXT_VIEW.finditer(src.skel):
+            views.add(m.group(2))
+            if m.group(3):  # `let box: UITextView = { … }()` configures the view under another name
+                k = bisect.bisect_left(at, m.end())
+                if k < len(at) and at[k] < src.group_end(m.end() - 1):
+                    quiet.add(m.group(2))
+            elif not m.group(1) and at:
+                quiet.add(m.group(2))  # a parameter: the view was made, and may have been configured, elsewhere
+        for m in self.TEXT_VIEW_SET.finditer(src.skel):
+            if m.group(1) in views and m.group(1) not in quiet and (hit := self._shown(src, m.end(), self._expr_end(src, m.end()))):
+                self._add_selectable(src, m.start(), "UITextView", hit)
+
     def _scan_selected_texts(self, src: Source, ranges: list, off: list) -> None:
         """The `Text(…)` calls inside selectable ranges, each judged once."""
         if not ranges:
             return
-        texts = [c for c in src.calls() if c[0] in ("Text", "BasicText")]
+        texts = [c for c in src.calls() if c[0] in ("Text", "BasicText") or c[0] == "rich" and c[1].endswith("Text.")
+                 and not c[1].endswith("SelectableText.")]
         starts = [c[2] for c in texts]
         off_starts, off_ends = [], []  # the outermost DisableSelection blocks, in order
         for a, b, _ in sorted(off):

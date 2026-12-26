@@ -4445,5 +4445,152 @@ class HostileText(unittest.TestCase):
         self.assertNotIn("\x1b", err.getvalue())
 
 
+class StoredSecretsEncodersAndTextViews(unittest.TestCase):
+    """The PIN or the seed in a database row, strings an `encode(to:)` writes, and more kinds of selectable text."""
+
+    def found(self, rel, text, rule):
+        app = good_app()
+        app[rel] = textwrap.dedent(text)
+        return [f for f in scan(app) if f.rule == rule and f.path == rel]
+
+    def test_secret_fields_of_stored_classes(self):
+        for rel, text, lines in (
+            ("android/app/src/main/kotlin/w/Row.kt", """\
+                @Entity(tableName = "w")
+                data class Row(
+                    @PrimaryKey val id: Int,
+                    val seedPhrase: String,
+                    val pin: String,
+                    val userPinCode: String?,
+                    val encryptedSeed: ByteArray,
+                    val pinHash: String,
+                    val pinLength: Int,
+                    val pin2: Boolean,
+                    val hasPin: Boolean,
+                    val mnemonic: Boolean,
+                    val seedLabel: String,
+                    val pinColor: String,
+                )
+                data class Form(val pin: String, val mnemonic: String)
+                """, [4, 5, 6]),
+            ("lib/row.dart", """\
+                @HiveType(typeId: 1)
+                class Row {
+                  @HiveField(0) late String mnemonic;
+                  @HiveField(1)
+                  String? pin;
+                  @HiveField(2) bool hasPin = false;
+                  @HiveField(3) String address = '';
+                }
+                class Notes extends Table {
+                  TextColumn get recoveryPhrase => text()();
+                }
+                """, [3, 5, 10]),
+            ("ios/Runner/Row.swift", """\
+                @Model final class Row {
+                  var mnemonic: String = ""
+                  var address: String = ""
+                  var pinAttempts: Int = 0
+                }
+                """, [2]),
+        ):
+            with self.subTest(rel):
+                found = self.found(rel, text, "storage-key")
+                self.assertEqual([f.line for f in found], lines)
+                self.assertEqual({f.severity for f in found}, {"warning"})
+
+    def test_annotation_on_the_line_of_a_dart_field(self):
+        found = self.found("lib/row.dart", """\
+            @HiveType(typeId: 1)
+            class Row {
+              @HiveField(0) bool isDecoy = false;
+            }
+            """, "storage-key")
+        self.assertEqual([(f.line, f.severity) for f in found], [(3, "error")])
+
+    def test_strings_of_a_swift_encoder(self):
+        found = self.found("ios/Runner/State.swift", """\
+            struct State: Encodable {
+              var flag: Bool
+              enum CodingKeys: String, CodingKey {
+                case flag = "decoy_mode"
+                case name = "wallet_name"
+              }
+              func encode(to encoder: Encoder) throws {
+                var box = encoder.container(keyedBy: CodingKeys.self)
+                try box.encode(flag, forKey: .flag)
+                try box.encode("duress", forKey: .name)
+                var list = encoder.unkeyedContainer()
+                try list.encode("decoy")
+                try list.encode("Never share a duress code")
+                print("done")
+              }
+            }
+            """, "storage-key")
+        self.assertEqual(sorted(f.line for f in found), [4, 10, 12])
+
+    def test_keys_that_are_only_decoded_pass(self):
+        self.assertEqual(self.found("ios/Runner/Reply.swift", """\
+            struct Reply: Decodable {
+              enum CodingKeys: String, CodingKey { case flag = "decoy_mode" }
+            }
+            """, "storage-key"), [])
+
+    def test_selection_area(self):
+        found = self.found("lib/words.dart", """\
+            Widget a() => SelectionArea(
+              child: Column(children: [
+                Text(mnemonic),
+                Text.rich(TextSpan(text: mnemonic)),
+                Text(address),
+                SelectionContainer.disabled(child: Text(mnemonic)),
+              ]),
+            );
+            Widget b() => Text(mnemonic);
+            """, "clipboard-seed")
+        self.assertEqual([(f.line, f.severity) for f in found], [(3, "warning"), (4, "warning")])
+
+    def test_text_view(self):
+        found = self.found("ios/Runner/Words.swift", """\
+            final class Words: UIViewController {
+              let open = UITextView()
+              @IBOutlet weak var outlet: UITextView!
+              let closed = UITextView()
+              let made: UITextView = {
+                let v = UITextView()
+                v.isSelectable = false
+                return v
+              }()
+              let label = UILabel()
+              func show(mnemonic: String, address: String) {
+                closed.isSelectable = false
+                open.text = mnemonic
+                outlet.attributedText = NSAttributedString(string: mnemonic)
+                open.text = address
+                closed.text = mnemonic
+                made.text = mnemonic
+                label.text = mnemonic
+              }
+            }
+            """, "clipboard-seed")
+        self.assertEqual([(f.line, f.severity) for f in found], [(13, "warning"), (14, "warning")])
+
+    def test_large_inputs_stay_fast(self):
+        for rel, text in (
+            ("ios/Runner/A.swift", "struct A: Codable {}\n" + "enum K: String, CodingKey { case a = \"b\" }\n" * 8000),
+            ("ios/Runner/B.swift", "struct A: Codable { func encode(to e: Encoder) throws {\n"
+                                   + "try c.encode(\"a\", forKey: .b)\n" * 8000 + "} }\n"),
+            ("ios/Runner/C.swift", "let v = UITextView()\nv.text = a\nv.isSelectable = false\n" * 8000),
+            ("lib/a.dart", "final w = SelectionArea(child: Text(a));\n" * 8000),
+            ("lib/b.dart", "@HiveType(typeId: 1)\nclass W {\n" + "@a " * 20000 + "\n}\n"),
+        ):
+            with self.subTest(rel):
+                app = good_app()
+                app[rel] = text
+                start = time.monotonic()
+                scan(app)
+                self.assertLess(time.monotonic() - start, 10)
+
+
 if __name__ == "__main__":
     unittest.main()
