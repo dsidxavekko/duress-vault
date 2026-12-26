@@ -1,8 +1,8 @@
-//! A crafted vault file followed by a sequence of unlocks and management calls.
+//! A crafted vault file, v1 or v2, followed by a sequence of unlocks and management calls.
 //!
 //! Without a device secret the outer key is public, so anyone who can plant a file controls everything below it:
 //! the header and, for PINs they choose, the slot contents — directories pointing at the wrong slots, panic slots
-//! that wipe or open odd targets, profiles of odd sizes. The library must never panic on such a file, must keep
+//! that wipe or open odd targets, profiles of odd sizes, v2 envelopes that hold another slot's key. The library must never panic on such a file, must keep
 //! the file at its fixed size, and must keep its own invariants.
 //!
 //! Randomness comes from a seed in the input (`insecure-test-rng`), so every run is reproducible and the slot a new
@@ -31,7 +31,30 @@ struct Input {
     failed_attempts: u32,
     salt: [u8; 32],
     slots: [Slot; SLOT_COUNT],
+    v2: Option<V2>,
     ops: Vec<Op>,
+}
+
+/// What makes the crafted file a v2 file. Its slots are sealed as in v1, so the slot key of a PIN serves as a data key
+/// here, and the key references below name data keys.
+#[derive(Arbitrary, Debug)]
+struct V2 {
+    session_rotations: u32,
+    envelopes: [Envelope; SLOT_COUNT],
+}
+
+#[derive(Arbitrary, Debug)]
+enum Envelope {
+    Random,
+    /// Holds the key the slot is sealed under, as the library writes it.
+    Own {
+        pin: u8,
+    },
+    /// Holds any key: a slot that looks damaged, or two PINs for one key.
+    Other {
+        pin: u8,
+        key: u8,
+    },
 }
 
 #[derive(Arbitrary, Debug)]
@@ -141,9 +164,18 @@ fuzz_target!(|input: Input| testing::with_seed(input.seed, || run(&input)));
 fn run(input: &Input) {
     let device_secret = input.device_secret.then_some(DEVICE_SECRET);
     let keys: [[u8; 32]; 6] = std::array::from_fn(|i| fuzzing::slot_key(device_secret, KDF, &input.salt, PINS[i]));
+    let key = |i: u8| keys[i as usize % keys.len()];
     let slots = std::array::from_fn(|i| match &input.slots[i] {
         Slot::Random => None,
-        Slot::Sealed { pin, body } => Some((keys[*pin as usize % keys.len()], plaintext(body, &keys))),
+        Slot::Sealed { pin, body } => Some((key(*pin), plaintext(body, &keys))),
+    });
+    let v2 = input.v2.as_ref().map(|v2| fuzzing::V2Trailer {
+        session_rotations: v2.session_rotations,
+        envelopes: std::array::from_fn(|i| match (&v2.envelopes[i], &input.slots[i]) {
+            (Envelope::Own { pin }, Slot::Sealed { pin: own, .. }) => Some((key(*pin), key(*own))),
+            (Envelope::Other { pin, key: data }, _) => Some((key(*pin), key(*data))),
+            _ => None,
+        }),
     });
     let file = fuzzing::seal_file(
         device_secret,
@@ -152,6 +184,7 @@ fn run(input: &Input) {
         input.failed_attempts,
         input.salt,
         &slots,
+        v2.as_ref(),
     );
 
     let storage = Arc::new(MemoryStorage::new());
@@ -164,7 +197,7 @@ fn run(input: &Input) {
     let mut session = None;
     let mut admin = None;
     let mut known: Vec<ProfileId> = Vec::new();
-    let mut len = FILE_LEN;
+    let mut len = if v2.is_some() { V2_FILE_LEN } else { FILE_LEN };
     // Counted session PIN changes since the last attempt that may have opened the primary profile.
     let mut changes = 0;
     for op in input.ops.iter().take(24) {

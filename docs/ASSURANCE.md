@@ -59,7 +59,7 @@ build and release path. Every input that crosses a boundary into the library is 
   one outcome. The minimum time is a floor, not constant time: a panic decrypts one slot more, and the floor hides that
   only while it is longer than the slowest unlock on the phone, which the app has to ensure. *Evidence for the app:* the same test through the app's UI on Android and iOS, which fails on a planted 25 ms delay.
 - **The library keeps no "duress" state.** The session does not expose its kind, and nothing is stored outside the
-  slots. *Evidence:* API (`Session` has no kind); the PIN scenario check (15 checks, including the app's files and
+  slots. *Evidence:* API (`Session` has no kind); the PIN scenario check (15 checks, 16 with a restart as in the demo, including the app's files and
   settings) run by the demo and by a real wallet.
 
 ### 4.2 Secrets cannot be recovered without the PIN (G1; R3, R5, R13)
@@ -78,7 +78,8 @@ build and release path. Every input that crosses a boundary into the library is 
 
 - The wipe and the opening of the decoy are one atomic write: either the old file or the new one exists. If the storage
   refuses to write (a full disk), nothing is wiped and no profile opens. A panic
-  slot that cannot be decoded wipes everything but itself — it fails safe, never open. *Evidence:* SPEC §5–7; the
+  slot that decrypts but cannot be decoded wipes everything but itself — it fails safe, never open. A panic slot too
+  damaged to authenticate cannot be recognised as one: its PIN causes no panic wipe and opens nothing. *Evidence:* SPEC §5–7; the
   model-based property test (256 random action sequences against a reference model), checked with planted bugs.
 - Management (adding decoys, changing PINs) needs the real PIN, so a decoy session cannot change the real profile.
   *Evidence:* `open_admin` tests; the FFI test suite.
@@ -99,7 +100,7 @@ build and release path. Every input that crosses a boundary into the library is 
 
 | Weakness (CWE) | Countermeasure | Evidence |
 | --- | --- | --- |
-| Memory safety (CWE-119, -416, -787) | Rust; `#![forbid(unsafe_code)]` in the core; the only hand-written `unsafe` is the zeroing allocator (unit-tested) | Compiler; fuzzing with sanitizers on nightly |
+| Memory safety (CWE-119, -416, -787) | Rust; `#![forbid(unsafe_code)]` in the core; hand-written `unsafe` is in two places of `duress-ffi`, both unit-tested: the zeroing allocator (`wipe_alloc.rs`) and the entry point through which the Dart bindings name their isolate (`dart_isolates.rs`), which reads a table that Dart passes by pointer and never frees | Compiler; fuzzing with sanitizers on nightly |
 | Untrusted input (CWE-20, -400, -1284) | Exact-length parsing, bounded KDF parameters, profile ids checked to one byte, sizes checked before writing | Property tests, fuzz targets, FFI tests |
 | Timing side channels (CWE-208) | Fixed work per attempt, constant padding, AEAD tag checks are constant-time | Statistical timing tests in CI |
 | Sensitive data left in memory (CWE-226, -244) | `Zeroize` on keys, secrets and the Argon2id memory blocks; zeroing allocator for FFI copies; Dart scratch buffers zeroed | Allocator and binding tests; `tests/argon2_memory.rs` for the Argon2id blocks |

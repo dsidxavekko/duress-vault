@@ -172,6 +172,18 @@ class ReferenceV2(unittest.TestCase):
         with self.assertRaises(ref.Corrupt):
             v.unlock(b"482915")
 
+    def test_a_newer_version_is_not_corruption(self):
+        good = load("01-migrated.json").file
+        for version in range(256):
+            for file in (bytes([version]) + good[1:], bytes([version])):
+                if file == good:
+                    continue
+                v = ref.Vault(file, None)
+                expected = ref.UnsupportedVersion if 3 <= version <= 15 else ref.Corrupt
+                with self.subTest(version=version, length=len(file)), self.assertRaises(expected):
+                    v.unlock(b"482915")
+                self.assertEqual(v.file, file, "nothing may be written")
+
     def test_slot_plaintext_of_the_wrong_length_is_rejected(self):
         # A well-formed decoy slot, so that only the length is wrong.
         body = b"k" * 32 + struct.pack("<II", 0, 0)

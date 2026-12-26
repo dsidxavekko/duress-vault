@@ -962,9 +962,9 @@ class WalletScreen extends StatelessWidget {
 }
 
 /// Shown when the vault file cannot be opened on this device, e.g. a file from another phone or from an older
-/// demo build without the device secret. Never shown for a wrong PIN. `Corrupt` says nothing about profiles: it
-/// comes from the file (or a damaged panic slot, after its wipe), so a separate screen for it is safe; never vary the
-/// wrong-PIN path by which PIN was typed.
+/// demo build without the device secret. Never shown for a wrong PIN. `Corrupt` says nothing about profiles: the whole
+/// file or the slot of the typed PIN is damaged, whatever kind it is, so a separate screen for it is safe. It does not say
+/// that a panic PIN wiped anything (docs/API.md, "Errors"). Never vary the wrong-PIN path by which PIN was typed.
 ///
 /// With [keyError] the platform says why. After an update that replaced the device-secret recipe retrying cannot help, so
 /// it is not offered; otherwise it comes first. The reset asks before it deletes anything: the file may be healthy.

@@ -131,7 +131,7 @@ Pick a test that can answer the question under review. All use throwaway files o
 | Can the current reader still edit a released file? | `cargo test --locked -p duress-core --test released_v1` | The shared fixture opens, settings remain isolated, edits survive reopening and the panic scenario has the expected result. |
 | Which old writers produced this fixture? | `scripts/check-v1-writers.sh` | The eleven local release tags from alpha.1 through alpha.11 reproduce identical bytes for one deterministic configuration. |
 | Do the language bindings agree? | `scripts/interop-v1.sh` | Four writers × four readers give 16 passes on the macOS host. Each reader checks binary data and writer-specific settings. |
-| Does the independent reader agree? | `python3 -I reference/python/check_vectors.py` | The Python reference matches the six v1 vectors. |
+| Does the independent reader agree? | `python3 -I reference/python/check_vectors.py` | The Python reference matches all 22 vectors: 6 v1 and 8 v2 ones from the library, and 4 of each format from the Python writers. |
 | Does a failed write leave the old state usable? | `cargo test --locked -p duress-core --test storage_faults` | Synthetic lock, read, full-storage and read-only failures exercise creation, retry, cached settings and persisted bytes. After the fault clears, the same session retries the write. A fresh session must read the new settings. |
 | What if a process exits between writes? | `cargo test --locked -p duress-core --test recovery` | Process interruption at selected boundaries is covered. Power loss and physical storage faults remain outside the test. |
 
@@ -261,7 +261,7 @@ scripts/test-package.sh dart "dist/duress-dart-$version.zip"
 
 | Consumer | What it verifies | What still needs device testing |
 | --- | --- | --- |
-| [Android](../tests/consumers/android) | Builds a debug APK and checks for both Duress and JNA libraries in arm64-v8a, armeabi-v7a and x86_64. | The APK is inspected without launching it. Run the Android device suite for runtime behavior. |
+| [Android](../tests/consumers/android) | Builds a debug and a shrunk release APK, checks both for the Duress and JNA libraries in arm64-v8a, armeabi-v7a and x86_64, and checks that R8 kept the annotations JNA reads. | The APKs are inspected without launching them. Run the Android device suite for runtime behavior. |
 | [Swift](../tests/consumers/ios) | Runs a native file-length assertion on an iPhone simulator. Set `SIMULATOR` to select a UDID. | Physical device behavior and the app's Keychain configuration. |
 | [Dart](../tests/consumers/dart) | Resolves the local package, runs the native-assets hook and checks file length on the current host. CI uses Linux and macOS. | The Flutter app's Android and iOS paths. |
 

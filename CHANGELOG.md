@@ -7,9 +7,10 @@ vulnerability with a public identifier is listed under its release. None has bee
 Versions follow [Semantic Versioning](https://semver.org); the vault file format has its own version in
 [docs/SPEC.md](docs/SPEC.md).
 
-**Upgrading.** Only the latest release is supported ([SECURITY.md](SECURITY.md)); upgrade by replacing the package
-with the new one and checking its checksums and attestation. Every release through alpha.11 uses vault format v1, so existing
-vault files open unchanged, except one created with KDF costs above the current limits, which returns `Corrupt`.
+**Upgrading.** `main` and the latest release are supported ([SECURITY.md](SECURITY.md)): a fix comes as a new release, and
+earlier releases get none. Upgrade by replacing the package with the new one and checking its checksums and attestation.
+Every release through alpha.11 uses vault format v1, so existing vault files open unchanged, except one created with KDF
+costs above the current limits, which returns `Corrupt`.
 Changes that need action from an app are listed under **Changed** with the steps to take. A format change comes with a
 one-way migration of the whole file that the app requests explicitly from a primary session; ordinary unlocks never
 change the format ([SPEC §10.3](docs/SPEC.md#103-format-migration)).
@@ -77,9 +78,25 @@ change the format ([SPEC §10.3](docs/SPEC.md#103-format-migration)).
   from a `Vault`, `withStorage` from two languages in one process, what `checkStorage` does not test, and that
   `profile()` does not show a save through another handle. README says that the OpenSSF badges are self-assessed and that the
   first integration is by the author.
+- API.md and ASSURANCE.md say that a panic PIN whose own slot is too damaged to authenticate causes no panic wipe: v2
+  returns `Corrupt`, v1 `InvalidPin`. API.md promised a wipe for every damaged panic slot; only a slot that decrypts but is malformed
+  causes one. Behaviour is unchanged.
+- The Swift session example no longer keeps a `Vault` after the wallet locks: every attempt builds one and wipes it. An app that
+  copied the older example should do the same, because a `Vault` holds keys that allow offline guessing (INTEGRATION.md §2).
+- ANDROID.md lists the R8 rule `-keepattributes RuntimeVisibleAnnotations,AnnotationDefault`, which the packages before alpha.11
+  lack, for apps that do not use Android's default rule files.
+- ASSURANCE.md names both places with hand-written `unsafe`, not only the allocator. ARCHITECTURE.md describes a decoy's PIN change
+  as it works. SECURITY.md says that the latest release is supported besides `main`. README, GOVERNANCE.md, VALIDATION.md,
+  DEVELOPMENT.md and the README of `duress-check` had outdated statements about alpha.11 and v2, the key that signs
+  releases, test counts and the backup rules.
 
 ### Project
 
+- Fuzzing covers crafted v2 files: `parse_inner` parses the v2 trailer and `vault_ops` starts from forged v2 envelopes too. A property
+  test in the core runs random calls on such files on stable Rust.
+- The Python reference raises `UnsupportedVersion` for the version bytes 3 to 15, as SPEC §5 says, instead of `Corrupt`.
+- The zeroing allocator no longer makes a `&mut [u8]` to memory that may be uninitialised, which Rust does not define. What it wipes
+  is unchanged.
 - `duress-check` warns about a PIN or a seed that is a field of a stored class (Room, Hive, Drift, Isar, SwiftData and
   others), about strings that name a duress feature in a Swift `CodingKey` enum or `encode(to:)`, and about a seed shown in
   a Flutter `SelectionArea` or a `UITextView`. It also sees Dart fields with an annotation on the same line, such as
@@ -173,7 +190,7 @@ read the first entry below before it updates. New in the public API: `Vault.dele
   `Isolate.run`; Dart throws an exception instead of risking a use after free. A closure that captures one by accident
   is refused too.
 - **Breaking (check package):** `measureUnlockTiming` requires `shown` and `expected`. `runPinScenario` opens the
-  decoy first, tries ten wrong PINs and compares layout, messages and stored state more strictly; an empty or fully
+  decoy first, makes ten attempts and compares layout, messages and stored state more strictly; an empty or fully
   ignored snapshot fails.
 - **Breaking for builds from source:** Android needs Rust 1.98. Older versions built a library that could not lock,
   and so not open, any vault file. The published packages are not affected; other targets keep Rust 1.89.

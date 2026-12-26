@@ -60,7 +60,7 @@ tested implementation that any wallet (Bitcoin, Monero, Zcash or any other) can 
 
 The [alpha.11 packages](https://github.com/dsidxavekko/duress-vault/releases/tag/v0.1.0-alpha.11)
 and quick start use **format v1**. This branch also includes an [experimental v2 API](docs/API.md#experimental-v2)
-for changing a profile’s own PIN. Migration is explicit and one-way. Alpha.10 and older cannot open a migrated file.
+for changing a profile’s own PIN. Migration is explicit and one-way. No released package, alpha.11 included, can open a migrated file.
 
 ```mermaid
 flowchart LR

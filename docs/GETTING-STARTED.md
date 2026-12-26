@@ -82,7 +82,7 @@ dependencies {
 ```
 
 `minSdk` 24. Native libraries are included for `arm64-v8a`, `armeabi-v7a` and `x86_64`. Release builds that shrink
-code with R8 need keep rules for JNA: the AAR carries them from `v0.1.0-alpha.4`; with `alpha.3` or older, copy
+code with R8 need keep rules for JNA: the AAR carries all of them from `v0.1.0-alpha.11`; with an older one, copy
 them from [ANDROID.md §1](ANDROID.md#1-add-the-library) into your `proguard-rules.pro`. An existing
 native wallet: follow [ANDROID.md](ANDROID.md) step by step.
 
@@ -120,8 +120,8 @@ brute-forced offline. Use the recipes in [INTEGRATION.md §1](INTEGRATION.md#1-d
 Android Keystore (StrongBox when available), or a Secure Enclave key on iOS. Both are wired into the demo
 (`demo/flutter/android/.../MainActivity.kt`, `demo/flutter/ios/Runner/AppDelegate.swift`), which Flutter apps can
 copy (method channel `duress/device`, method `deviceSecret`; its argument is the path of the vault file as a string,
-because Android generates a key only while that file does not exist, and iOS recognises a vault of the earlier recipe by
-it. The error code `device_secret_missing` means that the vault is there but its key is gone, `device_secret_outdated`
+because both platforms generate a key only while that file does not exist, and iOS recognises a vault of the earlier
+recipe by it. The error code `device_secret_missing` means that the vault is there but its key is gone, `device_secret_outdated`
 (iOS) that only the key of the earlier recipe is there; every other error may pass. `deleteDeviceSecret` deletes the key: call it only
 in a reset, after the vault file is gone). Never create a key while a vault file exists, and do not
 treat a passing Keystore error as a lost key: both rules are in INTEGRATION.md §1.

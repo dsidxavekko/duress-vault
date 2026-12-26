@@ -31,7 +31,8 @@
 //! # Ok::<(), duress_core::Error>(())
 //! ```
 
-// The core is safe Rust only. Hand-written `unsafe` code is limited to the zeroing allocator in duress-ffi.
+// The core is safe Rust only. Hand-written `unsafe` code is limited to duress-ffi: the zeroing allocator and the entry
+// point of the Dart isolate router.
 #![forbid(unsafe_code)]
 
 #[cfg(feature = "bip85")]
@@ -74,7 +75,7 @@ pub mod testing {
 #[doc(hidden)]
 pub mod fuzzing {
     use crate::format::{SlotContent, VaultFile};
-    pub use crate::format::{INNER_LEN, SLOT_PLAINTEXT_LEN};
+    pub use crate::format::{INNER_LEN, SLOT_PLAINTEXT_LEN, V2_INNER_LEN};
     use crate::KdfParams;
 
     /// Parses an inner file (header + slots). A parsed file must serialise back to the same bytes.
@@ -99,7 +100,8 @@ pub mod fuzzing {
     }
 
     /// Builds a complete sealed vault file: each slot is either random bytes or `plaintext` (exactly
-    /// `SLOT_PLAINTEXT_LEN` bytes) encrypted under `key`.
+    /// `SLOT_PLAINTEXT_LEN` bytes) encrypted under `key`. With `v2` it is a v2 file, and the keys of the slots are data
+    /// keys.
     pub fn seal_file(
         device_secret: Option<[u8; 32]>,
         kdf: KdfParams,
@@ -107,8 +109,16 @@ pub mod fuzzing {
         failed_attempts: u32,
         salt: [u8; 32],
         slots: &[Option<([u8; 32], Vec<u8>)>; crate::SLOT_COUNT],
+        v2: Option<&V2Trailer>,
     ) -> Vec<u8> {
-        crate::vault::seal_file_for(device_secret, kdf, max_attempts, failed_attempts, salt, slots)
+        crate::vault::seal_file_for(device_secret, kdf, max_attempts, failed_attempts, salt, slots, v2)
+    }
+
+    /// What a v2 file has besides its slots. An envelope is random bytes or `(PIN key, data key)`: nothing makes it match
+    /// the slot next to it.
+    pub struct V2Trailer {
+        pub session_rotations: u32,
+        pub envelopes: [Option<([u8; 32], [u8; 32])>; crate::SLOT_COUNT],
     }
 }
 

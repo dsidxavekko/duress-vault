@@ -23,6 +23,7 @@ const WRAP_LEN: usize = NONCE_LEN + 32 + TAG_LEN;
 const ROTATIONS_LEN: usize = 4;
 /// What v2 appends to the v1 inner file: the PIN envelopes and the rotation count.
 const V2_TRAILER_LEN: usize = SLOT_COUNT * WRAP_LEN + ROTATIONS_LEN;
+pub const V2_INNER_LEN: usize = INNER_LEN + V2_TRAILER_LEN;
 pub const V2_FILE_LEN: usize = FILE_LEN + V2_TRAILER_LEN;
 /// PIN changes that [`crate::Session::change_pin`] allows between two unlocks of the primary profile. One count for
 /// the whole vault, the same for every kind of session (SPEC §5).
@@ -96,7 +97,7 @@ pub struct VaultFile {
 
 impl VaultFile {
     pub fn parse(inner: &[u8]) -> Result<Self> {
-        if ![INNER_LEN, INNER_LEN + V2_TRAILER_LEN].contains(&inner.len()) {
+        if ![INNER_LEN, V2_INNER_LEN].contains(&inner.len()) {
             return Err(Error::Corrupt);
         }
         let mut r = Reader::new(&inner[..HEADER_LEN]);
@@ -117,7 +118,7 @@ impl VaultFile {
     }
 
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(if self.wraps.is_some() { INNER_LEN + V2_TRAILER_LEN } else { INNER_LEN });
+        let mut out = Vec::with_capacity(if self.wraps.is_some() { V2_INNER_LEN } else { INNER_LEN });
         let h = &self.header;
         for v in [h.kdf.m_cost_kib, h.kdf.t_cost, h.kdf.p_cost, h.max_attempts, h.failed_attempts] {
             out.extend_from_slice(&v.to_le_bytes());
@@ -572,13 +573,26 @@ mod tests {
             prop_assert!(matches!(SlotContent::decode(&pt), Err(Error::Corrupt)));
         }
 
-        /// Arbitrary inner files never panic the header parser.
+        /// Arbitrary inner files of either format never panic the parser.
         #[test]
-        fn parse_arbitrary_inner(header in proptest::collection::vec(any::<u8>(), HEADER_LEN)) {
+        fn parse_arbitrary_inner(
+            header in proptest::collection::vec(any::<u8>(), HEADER_LEN),
+            valid_kdf in any::<bool>(),
+            trailer in proptest::option::of(proptest::collection::vec(any::<u8>(), V2_TRAILER_LEN)),
+        ) {
             let mut inner = header;
+            if valid_kdf {
+                // Random costs are nearly always out of bounds, and then nothing behind them is read.
+                inner[..12].copy_from_slice(&[0, 0, 1, 0, 3, 0, 0, 0, 1, 0, 0, 0]);
+            }
             inner.resize(INNER_LEN, 0);
-            if let Ok(f) = VaultFile::parse(&inner) {
-                prop_assert_eq!(f.to_bytes(), inner);
+            inner.extend(trailer.iter().flatten());
+            match VaultFile::parse(&inner) {
+                Ok(f) => {
+                    prop_assert_eq!(f.wraps.is_some(), trailer.is_some());
+                    prop_assert_eq!(f.to_bytes(), inner);
+                }
+                Err(_) => prop_assert!(!valid_kdf),
             }
         }
     }

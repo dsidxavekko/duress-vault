@@ -1162,6 +1162,7 @@ pub(crate) fn seal_file_for(
     failed_attempts: u32,
     salt: [u8; 32],
     slots: &[Option<([u8; 32], Vec<u8>)>; SLOT_COUNT],
+    v2: Option<&crate::fuzzing::V2Trailer>,
 ) -> Vec<u8> {
     let storage = Arc::new(crate::MemoryStorage::new());
     let vault = Vault::new(
@@ -1174,10 +1175,18 @@ pub(crate) fn seal_file_for(
         header: crate::format::Header { kdf, max_attempts, failed_attempts, salt },
         slots: vec![vec![0u8; crate::format::SLOT_LEN]; SLOT_COUNT],
     };
+    // The format is part of what a slot authenticates, so it comes first.
+    if let Some(v2) = v2 {
+        file.init_wraps();
+        file.session_rotations = v2.session_rotations;
+    }
     for (i, slot) in slots.iter().enumerate() {
         match slot {
             Some((key, pt)) => file.write_plaintext(i, key, pt),
             None => file.randomize_slot(i),
+        }
+        if let Some((pin, data)) = v2.and_then(|v2| v2.envelopes[i]) {
+            file.bind_pin(i, &Zeroizing::new(pin), &Zeroizing::new(data));
         }
     }
     let g = vault.shared.guard().expect("memory storage");
@@ -1576,6 +1585,225 @@ mod tests {
             assert!(matches!(admin.set_max_attempts(3), Err(Error::Corrupt)), "v2: {v2}");
             assert!(matches!(admin.change_pin(PinTarget::Primary, b"777777"), Err(Error::Corrupt)), "v2: {v2}");
             assert!(vault.shared.load().unwrap().slots == slots, "v2: {v2}: something was written");
+        }
+    }
+
+    /// A panic slot that no longer authenticates cannot be told from any other, so its PIN wipes nothing (docs/API.md,
+    /// "Errors"): on v1 it is a wrong PIN, on v2 its envelope shows the damage.
+    #[test]
+    fn a_panic_slot_that_does_not_authenticate_wipes_nothing() {
+        for v2 in [false, true] {
+            let (vault, mut admin, _, panic) = populated();
+            if v2 {
+                admin.session_mut().upgrade_to_v2().unwrap();
+            }
+            let mut file = vault.shared.load().unwrap();
+            file.slots[panic][100] ^= 1;
+            write(&vault, &file);
+            let e = vault.unlock(PANIC).err().unwrap();
+            assert!(if v2 { matches!(e, Error::Corrupt) } else { matches!(e, Error::InvalidPin) }, "v2: {v2}: {e}");
+            assert_eq!(vault.unlock(PRIMARY).unwrap().secret(), b"real", "v2: {v2}");
+            assert_eq!(vault.unlock(DECOY).unwrap().secret(), b"decoy", "v2: {v2}");
+        }
+    }
+
+    /// One slot of a crafted v2 file. Data keys and PINs are numbers from 0 to 3, so that envelopes, directories and
+    /// panic slots often point at each other, rightly or wrongly.
+    #[derive(Clone, Debug)]
+    struct CraftedSlot {
+        /// 0: random bytes, 1 to 3: a slot of that kind, 4: `raw` as the plaintext.
+        kind: u8,
+        raw: Vec<u8>,
+        /// The PIN and the data key in the envelope; the slot itself is sealed under the key with its own number.
+        envelope: Option<(u8, u8)>,
+        dir: Vec<(u8, bool, u8)>,
+        decoy: (u8, u8),
+        wipe: Vec<u8>,
+        damaged: bool,
+    }
+
+    mod crafted_v2 {
+        use super::*;
+        use proptest::prelude::*;
+
+        fn slot() -> impl Strategy<Value = CraftedSlot> {
+            (
+                0..5u8,
+                proptest::collection::vec(prop_oneof![0..5u8, any::<u8>()], 0..120),
+                proptest::option::weighted(0.9, (0..4u8, 0..4u8)),
+                proptest::collection::vec((0..4u8, any::<bool>(), 0..4u8), 0..4),
+                (0..4u8, 0..4u8),
+                proptest::sample::subsequence(vec![0u8, 1, 2, 3], 0..=4),
+                proptest::bool::weighted(0.1),
+            )
+                .prop_map(|(kind, raw, envelope, dir, decoy, wipe, damaged)| CraftedSlot {
+                    kind,
+                    raw,
+                    envelope,
+                    dir,
+                    decoy,
+                    wipe,
+                    damaged,
+                })
+        }
+
+        fn plaintext(i: usize, slot: &CraftedSlot, keys: &[Key; SLOT_COUNT]) -> Zeroizing<Vec<u8>> {
+            let key = |k: u8| keys[k as usize].clone();
+            let profile = || StoredProfile {
+                storage_key: Zeroizing::new([i as u8; 32]),
+                secret: Zeroizing::new(vec![i as u8]),
+                settings: Zeroizing::new(vec![]),
+            };
+            let content = match slot.kind {
+                1 => SlotContent::Primary {
+                    profile: profile(),
+                    dir: slot
+                        .dir
+                        .iter()
+                        .map(|&(index, panic, k)| DirEntry {
+                            index,
+                            kind: if panic { SlotKind::Panic } else { SlotKind::Decoy },
+                            key: key(k),
+                        })
+                        .collect(),
+                },
+                2 => SlotContent::Decoy { profile: profile() },
+                3 => SlotContent::Panic {
+                    decoy_index: slot.decoy.0,
+                    decoy_key: key(slot.decoy.1),
+                    wipe: slot.wipe.clone(),
+                },
+                _ => {
+                    let mut pt = Zeroizing::new(vec![0; crate::format::SLOT_PLAINTEXT_LEN]);
+                    pt[..slot.raw.len()].copy_from_slice(&slot.raw);
+                    return pt;
+                }
+            };
+            content.encode().unwrap()
+        }
+
+        fn pin(n: u8) -> [u8; 6] {
+            [b'1' + n; 6]
+        }
+
+        /// The file the library would have written: a primary, its decoy, a panic PIN for it and a free slot, PIN and data
+        /// key `i` for slot `i`.
+        fn intact() -> [CraftedSlot; SLOT_COUNT] {
+            let slot = |i: u8| CraftedSlot {
+                kind: (i + 1) % 4,
+                raw: vec![],
+                envelope: (i < 3).then_some((i, i)),
+                dir: vec![(1, false, 1), (2, true, 2)],
+                decoy: (1, 1),
+                wipe: vec![0],
+                damaged: false,
+            };
+            [slot(0), slot(1), slot(2), slot(3)]
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig::with_cases(192))]
+
+            /// Whoever can seal the outer layer controls everything in a v2 file. Calls on such a file never panic, keep
+            /// its size and version, count attempts and session PIN changes by the rules, and never let two slots answer
+            /// to one PIN unless the file already did.
+            #[test]
+            fn calls_on_a_crafted_v2_file_keep_the_rules(
+                forged in proptest::collection::vec((0..SLOT_COUNT, slot()), 0..=SLOT_COUNT),
+                rotations in prop_oneof![0..7u32, Just(u32::MAX)],
+                max_attempts in 0..4u32,
+                failed_attempts in prop_oneof![0..4u32, Just(u32::MAX)],
+                managed in any::<bool>(),
+                calls in proptest::collection::vec((0..11u8, 0..5u8, 0..5u8, 0..5u8), 1..20),
+            ) {
+                let mut slots = intact();
+                for (i, slot) in forged {
+                    slots[i] = slot;
+                }
+                let storage = Arc::new(MemoryStorage::new());
+                let vault = Vault::new(storage.clone(), options(Some([7; 32])));
+                let mut file = VaultFile {
+                    wraps: None,
+                    session_rotations: 0,
+                    header: crate::format::Header {
+                        kdf: KdfParams { m_cost_kib: 8, t_cost: 1, p_cost: 1 },
+                        max_attempts,
+                        failed_attempts,
+                        salt: [3; 32],
+                    },
+                    slots: vec![vec![0; crate::format::SLOT_LEN]; SLOT_COUNT],
+                };
+                file.init_wraps();
+                file.session_rotations = rotations;
+                // One Argon2id per PIN is enough: the salt never changes.
+                let pin_keys: [Key; 5] = std::array::from_fn(|n| vault.shared.slot_key(&pin(n as u8), &file).unwrap());
+                let keys: [Key; SLOT_COUNT] = std::array::from_fn(|_| crypto::random_key());
+                for (i, slot) in slots.iter().enumerate() {
+                    file.randomize_slot(i);
+                    if slot.kind != 0 {
+                        file.write_plaintext(i, &keys[i], &plaintext(i, slot, &keys));
+                    }
+                    if let Some((p, data)) = slot.envelope {
+                        file.bind_pin(i, &pin_keys[p as usize], &keys[data as usize]);
+                    }
+                    if slot.damaged {
+                        file.slots[i][100] ^= 1;
+                    }
+                }
+                write(&vault, &file);
+                let shared_pin = |f: &VaultFile| {
+                    pin_keys.iter().any(|k| (0..SLOT_COUNT).filter(|&i| f.resolve(i, k).is_some()).count() > 1)
+                };
+
+                let mut session = None;
+                let mut admin = managed.then(|| vault.open_admin(&pin(0)).ok()).flatten();
+                for (call, p, x, y) in calls {
+                    let before = vault.shared.load().unwrap();
+                    let (pin, id) = (&pin(p), ProfileId(x));
+                    let mut session_changes = 0;
+                    match (call, &mut session, &mut admin) {
+                        (0..=2, ..) => match vault.unlock(pin) {
+                            Ok(s) => session = Some(s),
+                            Err(Error::InvalidPin) => prop_assert_eq!(
+                                vault.shared.load().unwrap().header.failed_attempts,
+                                before.header.failed_attempts.saturating_add(1)
+                            ),
+                            Err(e) => prop_assert!(matches!(e, Error::Corrupt), "{}", e),
+                        },
+                        (3 | 4, ..) => admin = vault.open_admin(pin).ok().or(admin),
+                        (5, Some(s), _) => {
+                            if matches!(s.change_pin(pin), Ok(()) | Err(Error::PinInUse)) {
+                                prop_assert!(before.session_rotations < MAX_SESSION_ROTATIONS);
+                                session_changes = 1;
+                            }
+                        }
+                        (6, Some(s), _) => drop(s.save(profile(&[x]))),
+                        (7, _, Some(a)) => drop(a.add_decoy(pin, profile(&[x]))),
+                        (8, _, Some(a)) => drop(a.add_panic(pin, id, &[ProfileId(y)])),
+                        (9, _, Some(a)) => {
+                            let target = if y == 0 { PinTarget::Primary } else { PinTarget::Profile(id) };
+                            drop(a.change_pin(target, pin));
+                        }
+                        (10, _, Some(a)) => {
+                            drop((a.profiles(), a.read_decoy(id), a.update_decoy(ProfileId(y), profile(b"new"))));
+                            drop((a.remove(id), a.session_mut().upgrade_to_v2()));
+                        }
+                        _ => {}
+                    }
+                    let stored = storage.snapshot().unwrap();
+                    prop_assert_eq!((stored[0], stored.len()), (2, V2_FILE_LEN));
+                    let after = vault.shared.load().unwrap();
+                    // Only an attempt may reset the count, and only a session's PIN change adds to it.
+                    prop_assert!(
+                        after.session_rotations == before.session_rotations.wrapping_add(session_changes)
+                            || (call < 5 && after.session_rotations == 0)
+                    );
+                    if call >= 5 {
+                        prop_assert_eq!(after.header.failed_attempts, before.header.failed_attempts);
+                    }
+                    prop_assert!(shared_pin(&before) || !shared_pin(&after), "call {} gave two slots one PIN", call);
+                }
+            }
         }
     }
 }

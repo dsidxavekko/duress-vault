@@ -9,6 +9,7 @@
 //! nor values left on the stack.
 
 use std::alloc::{GlobalAlloc, Layout};
+use std::mem::MaybeUninit;
 
 use zeroize::Zeroize;
 
@@ -26,8 +27,10 @@ unsafe impl<A: GlobalAlloc> GlobalAlloc for WipeOnFree<A> {
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        // `zeroize` writes with volatile stores, so the compiler cannot drop them as dead stores before the free.
-        std::slice::from_raw_parts_mut(ptr, layout.size()).zeroize();
+        // `zeroize` writes with volatile stores, so the compiler cannot drop them as dead stores before the free. As
+        // `MaybeUninit`, because part of the block may never have been written, and a `&mut [u8]` to such bytes is
+        // undefined behaviour.
+        std::slice::from_raw_parts_mut(ptr.cast::<MaybeUninit<u8>>(), layout.size()).zeroize();
         self.0.dealloc(ptr, layout)
     }
 }

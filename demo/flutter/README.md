@@ -17,7 +17,7 @@ PIN typed by mistake, destroys the money.
 
 The vault is bound to the phone with a device secret from the platform — Android Keystore (StrongBox when
 available) in `MainActivity.kt`, iOS Secure Enclave (Keychain fallback) in `AppDelegate.swift` — passed over the
-`duress/device` method channel. A copied vault file does not open, or brute-force, anywhere else. On Android a key is
+`duress/device` method channel. A copied vault file does not open, or brute-force, anywhere else. A key is
 generated only while no vault file exists; an error that may pass says "try again" and deletes nothing.
 
 | Setup | Lock | Duress PIN | Real PIN | Panic PIN | Real PIN after panic |
