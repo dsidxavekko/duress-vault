@@ -17,7 +17,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
-use chacha20poly1305::{XChaCha20Poly1305, XNonce};
+use chacha20poly1305::{Key, XChaCha20Poly1305, XNonce};
 use duress_core::*;
 use hkdf::Hkdf;
 use proptest::prelude::*;
@@ -439,9 +439,9 @@ const COUNTED_SECRET: [u8; 32] = [6; 32];
 /// `failed_attempts` as stored in the file, read as `docs/SPEC.md` §3 describes it and not through the library.
 fn stored_attempts(st: &MemoryStorage) -> u32 {
     let file = st.snapshot().unwrap();
-    let mut key = [0u8; 32];
+    let mut key = Key::default();
     Hkdf::<Sha256>::new(Some(b"duress/v1/outer"), &COUNTED_SECRET).expand(b"outer-key", &mut key).unwrap();
-    let inner = XChaCha20Poly1305::new(&key.into())
+    let inner = XChaCha20Poly1305::new(&key)
         .decrypt(XNonce::from_slice(&file[1..25]), Payload { msg: &file[25..], aad: &file[..1] })
         .unwrap();
     u32::from_le_bytes(inner[16..20].try_into().unwrap())
