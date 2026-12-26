@@ -10,6 +10,7 @@ import struct
 from primitives import argon2id, hkdf_sha256, xchacha_open, xchacha_seal
 
 VERSION = 0x01
+NEWER_VERSIONS = range(0x02, 0x10)  # SPEC §5 step 1
 SLOT_COUNT = 4
 SLOT_PLAINTEXT_LEN = 4096
 NONCE_LEN = 24
@@ -29,6 +30,10 @@ class InvalidPin(Exception):
 
 class Corrupt(Exception):
     pass
+
+
+class UnsupportedVersion(Exception):
+    """A newer version wrote the file (SPEC §5 step 1): not damage."""
 
 
 class _Reader:
@@ -116,6 +121,8 @@ class Vault:
 
     def _load(self):
         f = self.file
+        if f and f[0] in NEWER_VERSIONS:  # before the length: a newer format can have any
+            raise UnsupportedVersion(f"version {f[0]}")
         if len(f) != FILE_LEN or f[0] != VERSION:
             raise Corrupt("bad length or version")
         inner = xchacha_open(self.outer_key, bytes([VERSION]), f[1:])

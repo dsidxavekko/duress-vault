@@ -31,7 +31,8 @@
 //! # Ok::<(), duress_core::Error>(())
 //! ```
 
-// The core is safe Rust only. Hand-written `unsafe` code is limited to the zeroing allocator in duress-ffi.
+// The core is safe Rust only. Hand-written `unsafe` code is limited to duress-ffi: the zeroing allocator and the entry
+// point of the Dart isolate router.
 #![forbid(unsafe_code)]
 
 #[cfg(feature = "bip85")]

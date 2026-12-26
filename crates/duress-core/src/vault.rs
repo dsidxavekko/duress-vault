@@ -1163,4 +1163,17 @@ mod tests {
         assert_eq!(vault.unlock(DECOY).unwrap().secret(), b"decoy");
         assert!(matches!(vault.unlock(PRIMARY), Err(Error::InvalidPin)));
     }
+
+    /// A panic slot that no longer authenticates cannot be told from an empty one, so its PIN is a wrong PIN and causes no
+    /// panic wipe (docs/API.md, "Errors").
+    #[test]
+    fn a_panic_slot_that_does_not_authenticate_wipes_nothing() {
+        let (vault, _, _, panic) = populated();
+        let mut file = vault.shared.load().unwrap();
+        file.slots[panic][100] ^= 1;
+        write(&vault, &file);
+        assert!(matches!(vault.unlock(PANIC), Err(Error::InvalidPin)));
+        assert_eq!(vault.unlock(PRIMARY).unwrap().secret(), b"real");
+        assert_eq!(vault.unlock(DECOY).unwrap().secret(), b"decoy");
+    }
 }

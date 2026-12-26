@@ -9,12 +9,13 @@ funds. Please report vulnerabilities privately and give us time to fix them befo
 > The library and its specification (`docs/SPEC.md`, v0.1 draft) have **not been audited**. No release is
 > recommended for protecting real funds yet.
 
-Reports against the current `main` branch are welcome.
+Reports against the current `main` branch and the latest release are welcome.
 
 | Version | Supported |
 | --- | --- |
 | `main` | Yes |
-| anything else | No |
+| The [latest release](https://github.com/dsidxavekko/duress-vault/releases) | Yes. A fix is made on `main` and comes as a new release |
+| Earlier releases | No. Upgrade to the latest one |
 
 ## How to report
 

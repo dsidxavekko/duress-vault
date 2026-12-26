@@ -2,20 +2,29 @@ import Duress
 import Foundation
 import XCTest
 
-/// One instance per vault. Serialize blocking calls away from the main actor.
+/// One instance per vault file. Serialize blocking calls away from the main actor.
 private actor AppVault {
-    private let vault: Vault
+    private let file: URL
+    private let deviceSecret: @Sendable () throws -> Data
+    private let minUnlockMs: UInt64
     private var session: Session?
 
-    init(file: URL, config: VaultConfig) throws {
-        vault = try Vault.withFile(path: file.path, config: config)
+    /// `deviceSecret` fetches the secret from the Keychain or the Secure Enclave each time; the actor does not keep it.
+    init(file: URL, minUnlockMs: UInt64 = 750, deviceSecret: @escaping @Sendable () throws -> Data) {
+        (self.file, self.minUnlockMs, self.deviceSecret) = (file, minUnlockMs, deviceSecret)
     }
 
+    /// Every attempt gets a `Vault` of its own. A `Vault` holds keys derived from the device secret, and with a copy of the
+    /// file they allow offline guessing, so none may stay in memory while the wallet is locked (docs/INTEGRATION.md §2).
     func unlock(pin: Data) throws {
         lock()
+        let vault = try Vault.withFile(path: file.path, config: VaultConfig(deviceSecret: deviceSecret(),
+                                                                            minUnlockMs: minUnlockMs))
+        defer { vault.wipe() }
         session = try vault.unlock(pin: pin)
     }
 
+    /// The session holds the same keys, so wiping it lets go of the last ones.
     func lock() {
         session?.wipe()
         session = nil
@@ -42,11 +51,12 @@ final class IntegrationExample: XCTestCase {
         let file = directory.appendingPathComponent("c7")
 
         // Synthetic test data and fast test parameters only.
-        let config = VaultConfig(deviceSecret: Data(repeating: 42, count: 32), minUnlockMs: 0)
+        let deviceSecret = Data(repeating: 42, count: 32)
         let primary = Data("482915".utf8)
         let other = Data("1379".utf8)
         do {
-            let vault = try Vault.withFile(path: file.path, config: config)
+            let vault = try Vault.withFile(path: file.path, config: VaultConfig(deviceSecret: deviceSecret, minUnlockMs: 0))
+            defer { vault.wipe() }
             let fast = CreateConfig(kdf: KdfConfig(mCostKib: 64, tCost: 1, pCost: 1), maxAttempts: 0)
             let admin = try vault.create(config: fast, primaryPin: primary,
                                          profile: Profile(secret: Data([1]), settings: Data([10])))
@@ -54,7 +64,7 @@ final class IntegrationExample: XCTestCase {
             _ = try admin.addDecoy(pin: other, profile: Profile(secret: Data([2]), settings: Data([20])))
         }
 
-        let app = try AppVault(file: file, config: config)
+        let app = AppVault(file: file, minUnlockMs: 0) { deviceSecret }
         try await app.unlock(pin: other)
         try await app.save(settings: Data([21]))
         try await app.unlock(pin: primary)
@@ -69,7 +79,7 @@ final class IntegrationExample: XCTestCase {
             XCTFail("Old session still accessible")
         } catch AppVault.StateError.locked {}
 
-        let reopened = try AppVault(file: file, config: config)
+        let reopened = AppVault(file: file, minUnlockMs: 0) { deviceSecret }
         try await reopened.unlock(pin: other)
         let saved = try await reopened.settings()
         XCTAssertEqual(saved, Data([21]))

@@ -214,8 +214,9 @@ identifier carries, whose value the scan cannot see (`decoyStorage().name(…)`)
 next to wallet, profile, vault, account, seed or PIN; a hidden balance is not a profile. `context.getString(R.string.…)`
 is a UI string, not a setting.
 
-The backup and screenshot rules only check that the protection exists somewhere in the app, not that it covers the
-right file or screen.
+The backup rules judge the vault's and the SDK files' paths as far as the scan can follow them (see the table). For a path
+it cannot follow at all they only check that the protection exists somewhere in the app. The screenshot rules never show
+that the right screen is covered.
 
 ## False positives
 
