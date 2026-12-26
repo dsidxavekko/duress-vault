@@ -56,6 +56,26 @@ class Interop(unittest.TestCase):
         with self.assertRaises(ref.Corrupt):
             ref.Vault(st.b, os.urandom(32)).unlock(b"2580")
 
+    def test_version_bytes_are_judged_like_rust(self):
+        st = Mem()
+        ds = os.urandom(32)
+        rust = d.Vault.with_storage(st, d.VaultConfig(device_secret=ds, min_unlock_ms=0))
+        rust.create(FAST, b"2580", d.Profile(secret=b"real", settings=b""))
+        good = st.b
+        for version in range(256):
+            for file in (bytes([version]) + good[1:], bytes([version])):
+                if file == good:
+                    continue
+                newer = 3 <= version <= 15  # 2 is known, but not with the length of a v1 file
+                with self.subTest(version=version, length=len(file)):
+                    py = ref.Vault(file, ds)
+                    with self.assertRaises(ref.UnsupportedVersion if newer else ref.Corrupt):
+                        py.unlock(b"2580")
+                    st.b = file
+                    with self.assertRaises(d.DuressError.UnsupportedVersion if newer else d.DuressError.Corrupt):
+                        rust.unlock(b"2580")
+                    self.assertEqual((py.file, st.b), (file, file), "nothing may be written")
+
     def test_counter_saturates_like_rust(self):
         # max_attempts = 0 (no wipe): a counter at u32::MAX stays there on both sides instead of overflowing.
         st = Mem()
