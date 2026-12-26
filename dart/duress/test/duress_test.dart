@@ -188,6 +188,27 @@ void main() {
     expect(heapWipingEnabled(), isTrue);
   });
 
+  test('checkPins finds a panic PIN one typing error away', () {
+    expect(
+      checkPins(
+        walletPins: [b('482915'), b('135791')],
+        panicPins: [b('246802')],
+      ),
+      isEmpty,
+    );
+    final found = checkPins(
+      walletPins: [b('482915'), b('111111')],
+      panicPins: [b('482916')],
+    );
+    expect(
+      [for (final p in found) (p.rule, p.blocking, p.panic, p.index)],
+      [
+        (PinRule.predictable, false, false, 1),
+        (PinRule.panicTooClose, true, true, 0),
+      ],
+    );
+  });
+
   test('decoys need a device secret unless allowed', () {
     final strict = Vault.withStorage(
       storage: MemStorage(),

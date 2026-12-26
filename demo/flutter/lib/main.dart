@@ -19,7 +19,6 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
 
-import 'pin_rules.dart';
 import 'setup_files.dart';
 
 void main() => runApp(const DemoApp());
@@ -653,11 +652,20 @@ class _SetupScreenState extends State<SetupScreen> {
     if (pins.any((p) => p.contains(RegExp(r'\s')))) {
       return setState(() => _error = 'PINs must not contain spaces');
     }
+    if (pins.any((p) => p.contains(RegExp(r'\D')))) {
+      return setState(() => _error = 'PINs must contain digits only');
+    }
+    // The library's rules (docs/INTEGRATION.md §3). It does not apply them itself: `create` takes any PIN.
+    final problems = checkPins(
+      walletPins: [for (final p in pins.take(2)) utf8.encode(p)],
+      panicPins: [utf8.encode(pins[2])],
+    );
+    bool breaks(PinRule rule) => problems.any((p) => p.rule == rule);
     // At least 6 digits: online guessing through the app costs ≥ 750 ms per try (docs/SPEC.md §10.2).
-    if (pins.any((p) => !RegExp(r'^\d{6,}$').hasMatch(p))) {
+    if (breaks(PinRule.tooShort)) {
       return setState(() => _error = 'PINs must have at least 6 digits');
     }
-    if (pins.toSet().length != 3) {
+    if (breaks(PinRule.repeated)) {
       return setState(() => _error = 'The three PINs must differ');
     }
     for (var i = 0; i < pins.length; i++) {
@@ -669,11 +677,11 @@ class _SetupScreenState extends State<SetupScreen> {
       }
     }
     // Mistyping the real or the duress PIN must not wipe the real wallet.
-    if (pins.take(2).any((p) => panicPinTooClose(pins[2], p))) {
+    if (breaks(PinRule.panicTooClose) || breaks(PinRule.panicPrefix)) {
       return setState(
         () => _error =
             'The panic PIN is too close to another PIN: a typing error could wipe the real wallet. '
-            'Change at least $minPanicPinDistance digits',
+            'Change at least 3 digits, and do not begin one PIN with the other',
       );
     }
     setState(() {
