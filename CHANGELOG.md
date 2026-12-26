@@ -70,6 +70,11 @@ change the format ([SPEC §10.3](docs/SPEC.md#103-format-migration)).
 - ASSURANCE.md no longer says that slot keys are never stored: the real profile's encrypted slot holds the keys of the others.
   It and GETTING-STARTED.md call the equal unlock time what it is, a minimum. All examples that add a panic PIN name the
   warning and the check of the recovery phrase.
+- GETTING-STARTED.md says how to encrypt SDK files with `blobKey()` (a key per file, nonces, associated data) and which copies
+  of secrets the Swift and Dart snippets leave. API.md: an empty PIN is refused without the minimum time, `Wiped` also comes
+  from a `Vault`, `withStorage` from two languages in one process, what `checkStorage` does not test, and that
+  `profile()` does not show a save through another handle. README says that the OpenSSF badges are self-assessed and that the
+  first integration is by the author.
 
 ### Project
 
@@ -85,6 +90,9 @@ change the format ([SPEC §10.3](docs/SPEC.md#103-format-migration)).
   report does not prove.
 - Releases: the check of the packages refuses Android, Linux and macOS dynamic libraries with data appended, a tag must be a
   well-formed version, and release notes no longer rewrite links inside code or escaped brackets.
+- `duress-check` reads at most 16 MiB of a manifest, resource or project file and reports a larger one as `not-scanned`. Before,
+  it read the whole file into memory.
+- CI checks that the Flutter SDK it cloned by tag, or took from the cache, is at the expected commit.
 - Releases: the check also refuses every file it does not expect in the Android, iOS and Dart packages, and packaging leaves
   out `.DS_Store`.
 - `check_storage` no longer hangs when a storage's `store` panics on the writing thread, and names a panic in `lock` as one.

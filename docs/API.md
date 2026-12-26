@@ -27,7 +27,7 @@ every call that sets a PIN, and every call that changes the vault writes the fil
 | Method | Returns | Notes |
 | --- | --- | --- |
 | `Vault.withFile(path, config)` | `Vault` | The vault in one file. Locks `<path>.lock` for every operation, so several processes and isolates can share it. Pick a neutral name. `<path>.lock` and `<path>.tmp` are the library's names: every write deletes whatever is at `<path>.tmp`, and the app must never delete `<path>.lock`, not even together with the vault, or two users of the vault can hold the lock at once. |
-| `Vault.withStorage(storage, config)` | `Vault` | The vault in storage you implement (`VaultStorage`). All `withStorage` vaults in the process share one lock, so several `Vault` objects or threads on the same storage are safe; there is no cross-process lock (use `withStorageAndLockFile`). The library reads every write back and fails with `Io` if the storage did not keep it. **Dart:** the vault, its sessions and its admin handles belong to the isolate that created them; an isolate that needs the vault builds its own on the same location, and several may do so at the same time. `load`/`store` must not call back into a vault. |
+| `Vault.withStorage(storage, config)` | `Vault` | The vault in storage you implement (`VaultStorage`). All `withStorage` vaults in the process share one lock, so several `Vault` objects or threads on the same storage are safe; there is no cross-process lock (use `withStorageAndLockFile`). The library reads every write back and fails with `Io` if the storage did not keep it. **Dart:** the vault, its sessions and its admin handles belong to the isolate that created them; an isolate that needs the vault builds its own on the same location, and several may do so at the same time. Do not use `withStorage` from Dart and from Kotlin or Swift in one process: the library has one callback table per process, and once Dart has registered its own, calls for the other language's storage fail with `Io`. `withFile` has no such limit. `load`/`store` must not call back into a vault. |
 | `Vault.withStorageAndLockFile(storage, lockPath, config)` | `Vault` | As `withStorage` (the Dart limit included), for storage more than one process can reach (an app and its extension or widget, a second process). Every operation locks the file at `lockPath`, which holds no data; every process must name the same path, and a symlink there is refused. Pick a neutral name. |
 | `delete()` | — | Deletes the vault, whatever it holds; `create` then works again. Waits for a running operation and keeps the lock file. Needs no PIN: ask for one, and for a confirmed backup, in the app. Only for `withFile`; with app storage it fails with `Io`. |
 | `wipe()` | — | Drops this vault's hold on the keys derived from the device secret; later calls fail with `Wiped`. Open sessions and admin handles keep working and hold the keys until they are wiped too. |
@@ -36,7 +36,8 @@ every call that sets a PIN, and every call that changes the vault writes the fil
 | `unlock(pin)` | `Session` | Opens whichever profile `pin` belongs to. A panic PIN wipes its targets and returns the decoy it opens. Never reveals which kind was opened. A PIN prompt inside an open wallet is no exception: a panic PIN wipes there too (the rule for such prompts is in INTEGRATION.md §3). |
 | `openAdmin(pin)` | `Admin` | Management. Only the real PIN succeeds; any other PIN behaves exactly like `unlock` (a panic PIN wipes) and then fails with `InvalidPin`. |
 
-Both `unlock` and `openAdmin` take at least `minUnlockMs`, whatever the outcome.
+Both `unlock` and `openAdmin` take at least `minUnlockMs`, whatever the outcome. The one exception is an empty PIN: it is
+refused at once with `InvalidArgument`, before anything is read or counted.
 
 **Lifetime.** A `Vault` keeps the keys derived from the device secret, which together with a copy of the file allow
 offline guessing. Release it when the wallet locks (Kotlin `close()`, Dart `dispose()`, Swift: drop the last reference).
@@ -76,7 +77,7 @@ What `unlock` returns. The same type for the real profile and for decoys.
 
 | Method | Returns | Notes |
 | --- | --- | --- |
-| `profile()` | `Profile` | `secret` and `settings` of the open profile. A copy the app owns: wipe it when done (INTEGRATION.md §2). |
+| `profile()` | `Profile` | `secret` and `settings` of the open profile, as this handle last read or wrote them: a save through another handle does not show here. A copy the app owns: wipe it when done (INTEGRATION.md §2). |
 | `save(profile)` | — | Replaces this profile's secret and settings. Writes only this profile's slot. |
 | `saveIfUnchanged(profile)` | `bool` | As `save`, but only if the stored profile still equals `profile()`, i.e. no other session or handle saved this profile since this session last read or wrote it. `false`: nothing was written and `profile()` now returns the stored profile; merge and call again. Contents are compared, not versions. |
 | `setSettings(settings)` | — | Replaces only the settings. Reads the latest stored secret under the write lock and refreshes this session on success. |
@@ -191,7 +192,8 @@ and returns one `StorageCheck` (`name`, `outcome`, `detail`) per check; `outcome
 `skipped`. Call it from an instrumented test or a debug build, on a **new, empty** location of the same kind the app
 uses (same file API, database or keychain class). It writes test data and leaves it behind; storage that already
 holds anything is refused before anything is written. Never call it on the vault itself. **Not tested:** whether the
-bytes are on disk when `store` returns. No check in a running process can see that.
+bytes are on disk when `store` returns (no check in a running process can see that), whether other processes are kept
+out, whether the storage can go back to an older version, and, in Rust, `Storage::delete`.
 
 | Check | Fails when |
 | --- | --- |
@@ -226,7 +228,7 @@ there a `Storage` whose `lock` takes nothing gets a `warning` from `lock_exclude
 | `UnsupportedVersion` | A newer version of the app wrote the file. It is not damaged. | Ask the user to update the app; never offer a reset. |
 | `Kdf` | Argon2id refused its parameters, or its memory (64 MiB, `mCostKib`) could not be allocated; the attempt stays counted. A system that promises more memory than it has can still end the process instead. | Report it. Keep `mCostKib` at the default on phones with little memory. |
 | `Io` | The file could not be read or written, for example on a full phone. At the lock screen no PIN opens anything then, and a panic PIN may have wiped nothing. | At the lock screen show one fixed text, the same for every PIN, without `msg` (INTEGRATION.md §3). Preserve the file. Close existing handles and check persisted state before deciding whether to retry. See below. |
-| `Wiped` | A call on a `Session` or `Admin` after its `wipe()`. | Programming error: unlock again. |
+| `Wiped` | A call on a `Vault`, `Session` or `Admin` after its `wipe()`. | Programming error: build the `Vault` again, or unlock again. |
 
 ### Recovery after an I/O error
 
