@@ -21,6 +21,7 @@
 //! let vault = Vault::new(FileStorage::new(&path), options());
 //! let mut admin = vault.create(CreateOptions::default(), b"482915", Profile::new(b"real seed".to_vec(), b"{}".to_vec()))?;
 //! let decoy = admin.add_decoy(b"135791", Profile::new(b"decoy seed".to_vec(), b"{}".to_vec()))?;
+//! // Only after a warning and a check of some words of the recovery phrase: this PIN destroys the real profile.
 //! admin.add_panic(b"246802", decoy, &[])?;
 //!
 //! // Later, possibly in another process: the same file and the same device secret.

@@ -142,7 +142,7 @@ file, because the library replaces the file on every write) — see [INTEGRATION
 // Kotlin
 import uniffi.duress_ffi.*
 
-val dir = File(context.filesDir, "s").apply { mkdirs() }                   // excluded in data_extraction_rules.xml
+val dir = File(context.noBackupFilesDir, "s").apply { mkdirs() }           // never in a backup or a device transfer
 val file = File(dir, "c7")
 withContext(Dispatchers.IO) {
     val secret = DeviceSecret.get(file)                                    // new key only while there is no file
@@ -222,14 +222,16 @@ vault.close()
 ```
 
 ```swift
+let session: Session?
 do {
-    let session = try await Task.detached { try vault.unlock(pin: pin) }.value
-    showWallet(try session.profile())
-    // Keep `session` while the wallet is open. When it locks or goes to the background:
-    session.wipe()
+    session = try await Task.detached { try vault.unlock(pin: pin) }.value
 } catch DuressError.InvalidPin {
-    showWrongPin()
+    session = nil
 }
+if let session { showWallet(try session.profile()) } else { showWrongPin() }
+
+// Keep `session` while the wallet is open. When it locks or goes to the background:
+session?.wipe()
 ```
 
 ```dart

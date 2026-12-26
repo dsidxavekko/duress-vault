@@ -12,7 +12,7 @@
 use std::cell::Cell;
 use std::mem::ManuallyDrop;
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use uniffi::{LiftReturn, Lower, RustBuffer, RustCallStatus, RustCallStatusCode};
 
@@ -31,11 +31,21 @@ thread_local! {
     static CURRENT: Cell<(u32, Option<&'static Callbacks>)> = const { Cell::new((0, None)) };
 }
 
-/// A new isolate number, never 0. Handles stay below 2^63 because Dart integers are signed.
+/// Handles stay below 2^63 because Dart integers are signed.
+const MAX_ISOLATE: u32 = 0x7FFF_FFFF;
+
+/// A new isolate number, or 0 once all are used. No number is given twice; [`owner`] refuses 0, so an isolate that gets
+/// it cannot use storage of its own, and never reaches another isolate's.
 #[no_mangle]
 pub extern "C" fn duress_ffi_dart_new_isolate() -> u32 {
-    static LAST: AtomicU32 = AtomicU32::new(0);
-    LAST.fetch_add(1, Ordering::Relaxed).wrapping_add(1) & 0x7FFF_FFFF
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    next_isolate(&LAST)
+}
+
+/// `last` has 64 bits, so that it does not wrap when the numbers run out.
+fn next_isolate(last: &AtomicU64) -> u32 {
+    let number = last.fetch_add(1, Ordering::Relaxed) + 1;
+    u32::try_from(number).ok().filter(|n| *n <= MAX_ISOLATE).unwrap_or(0)
 }
 
 /// Says which isolate is calling. `callbacks` is null until the isolate has built its first app-supplied storage.
@@ -168,6 +178,14 @@ mod tests {
         let (a, b) = (duress_ffi_dart_new_isolate(), duress_ffi_dart_new_isolate());
         assert!(a != 0 && b != 0 && a != b);
         assert!(i64::try_from(handle(a)).is_ok(), "Dart integers are signed");
+    }
+
+    #[test]
+    fn isolate_numbers_run_out_without_repeating() {
+        let last = AtomicU64::new(u64::from(MAX_ISOLATE) - 1);
+        assert_eq!(next_isolate(&last), MAX_ISOLATE);
+        assert!(i64::try_from(handle(MAX_ISOLATE)).is_ok(), "Dart integers are signed");
+        assert_eq!([next_isolate(&last), next_isolate(&last)], [0, 0]);
     }
 
     #[test]

@@ -401,7 +401,8 @@ device. Keep them in a directory of their own and exclude **the directory**: the
 rename on every write (`<name>.tmp` → `<name>`, next to `<name>.lock`), so a flag set on the file itself is lost
 after the first unlock. The demo does this with `<Application Support>/s/c7` (`demo/flutter/lib/main.dart`).
 
-- Android: `android:allowBackup="false"` stops cloud and adb backup on every version. Android 12+ still performs
+- Android: put the directory in `context.noBackupFilesDir`, which the system leaves out of backups and transfers. For
+  a vault in `filesDir`, and for the SDK's files, set the rules: `android:allowBackup="false"` stops cloud and adb backup on every version. Android 12+ still performs
   device-to-device transfer, so also add `android:dataExtractionRules` that exclude the directory in both
   `<cloud-backup>` and `<device-transfer>` (`<exclude domain="file" path="s" />` for `files/s`; the demo's
   `res/xml/data_extraction_rules.xml`). If backup must stay on for other data, add `fullBackupContent` rules for

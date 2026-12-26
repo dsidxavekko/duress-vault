@@ -1,6 +1,6 @@
 use std::io;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use duress_core::*;
@@ -166,6 +166,60 @@ fn open_admin_has_the_same_io_pattern_for_every_outcome() {
     assert_eq!(io(DECOY), primary, "decoy");
     assert_eq!(io(PANIC), primary, "panic");
     assert_eq!(io(b"9999"), primary, "wrong PIN");
+}
+
+/// Storage on which another process makes one change as soon as the lock is free again after the first holder.
+struct Contended {
+    inner: Arc<MemoryStorage>,
+    locks: AtomicUsize,
+    other_process: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
+
+impl Storage for Contended {
+    fn load(&self) -> io::Result<Option<Vec<u8>>> {
+        self.inner.load()
+    }
+    fn store(&self, b: &[u8]) -> io::Result<()> {
+        self.inner.store(b)
+    }
+    fn lock(&self) -> io::Result<StorageLock> {
+        if self.locks.fetch_add(1, Ordering::SeqCst) > 0 {
+            if let Some(change) = self.other_process.lock().unwrap().take() {
+                change();
+            }
+        }
+        self.inner.lock()
+    }
+}
+
+/// `open_admin` checks the PIN and the primary's directory under one lock. With two, a decoy that another process
+/// removed in between made the right PIN fail with `Corrupt`.
+#[test]
+fn open_admin_is_one_step_for_other_processes() {
+    for v2 in [false, true] {
+        let st = Arc::new(MemoryStorage::new());
+        let other = Vault::new(st.clone(), opts());
+        let mut admin = other.create(fast(), PRIMARY, p("real")).unwrap();
+        let decoy = admin.add_decoy(DECOY, p("decoy")).unwrap();
+        if v2 {
+            other.unlock(PRIMARY).unwrap().upgrade_to_v2().unwrap();
+            admin = other.open_admin(PRIMARY).unwrap();
+        }
+
+        let contended = Arc::new(Contended {
+            inner: st.clone(),
+            locks: AtomicUsize::new(0),
+            other_process: Mutex::new(Some(Box::new(move || admin.remove(decoy).unwrap()))),
+        });
+        let v = Vault::new(contended.clone(), opts());
+        let opened = v.open_admin(PRIMARY).map(|_| ());
+        assert!(opened.is_ok(), "v2 {v2}: {opened:?}");
+        assert_eq!(contended.locks.load(Ordering::SeqCst), 1, "v2 {v2}: locks taken by one open_admin");
+
+        // The change lands before the next call, which sees the vault without the decoy.
+        assert!(v.open_admin(PRIMARY).unwrap().profiles().unwrap().is_empty(), "v2 {v2}");
+        assert!(contended.other_process.lock().unwrap().is_none(), "v2 {v2}: the other process never ran");
+    }
 }
 
 /// The rare outcomes write as often as the common ones: an auto-wipe as an ordinary wrong PIN, a malformed slot or a

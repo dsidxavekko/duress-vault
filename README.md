@@ -142,13 +142,20 @@ The threat model in full: [SPEC.md, Appendix A](docs/SPEC.md#appendix-a-threat-m
 
 ```kotlin
 // Kotlin: create once, then unlock with whatever PIN the user types. Never on the UI thread: this takes 750 ms or more
+val dir = File(context.noBackupFilesDir, "s").apply { mkdirs() }   // no backup: a restored copy undoes a panic PIN
 val file = File(dir, "c7")
 val vault = withContext(Dispatchers.IO) {
-    Vault.withFile(file.path, VaultConfig(deviceSecret = DeviceSecret.get(file)))
+    val secret = DeviceSecret.get(file)
+    try { Vault.withFile(file.path, VaultConfig(deviceSecret = secret)) } finally { secret.fill(0) }
 }
-val session = withContext(Dispatchers.IO) {
-    if (!vault.isInitialized()) vault.create(CreateConfig(KdfConfig()), realPin, Profile(seed, settingsJson)).wipe()
-    try { vault.unlock(pin) } catch (e: DuressException.InvalidPin) { null }
+val session = try {
+    withContext(Dispatchers.IO) {
+        if (!vault.isInitialized()) vault.create(CreateConfig(KdfConfig()), realPin, Profile(seed, settingsJson)).wipe()
+        try { vault.unlock(pin) } catch (e: DuressException.InvalidPin) { null }
+    }
+} catch (e: Exception) {
+    vault.close()   // any other error: do not leave the vault's keys in memory
+    throw e
 }
 if (session == null) showWrongPin() else showWallet(session.profile())   // real or decoy: shown the same way
 
@@ -161,20 +168,20 @@ vault.close()
 <summary>Swift, Dart and Rust</summary>
 
 ```swift
-// Swift, in an actor or a background task: this takes 750 ms or more
+// Swift, in an actor or a background task: this takes 750 ms or more.
+// `path` is in a directory of its own with isExcludedFromBackup set (docs/GETTING-STARTED.md, 4.2)
 let vault = try Vault.withFile(path: path, config: VaultConfig(deviceSecret: try DeviceSecret.get(vaultFile: path)))
 if try !vault.isInitialized() {
     let admin = try vault.create(config: CreateConfig(kdf: KdfConfig()), primaryPin: realPin,
                                  profile: Profile(secret: seed, settings: settingsJson))
     admin.wipe()
 }
-do {
-    let session = try vault.unlock(pin: pin)
-    defer { session.wipe() }  // an app keeps the session and wipes it when the wallet locks
-    showWallet(try session.profile())
-} catch DuressError.InvalidPin {
-    showWrongPin()
-}
+let session: Session?
+do { session = try vault.unlock(pin: pin) } catch DuressError.InvalidPin { session = nil }
+if let session { showWallet(try session.profile()) } else { showWrongPin() }
+
+// Keep `session` while the wallet is open. When it locks or goes to the background:
+session?.wipe()
 ```
 
 ```dart
@@ -200,6 +207,7 @@ final profile = await Isolate.run(() {
 // Rust
 use duress_core::{CreateOptions, FileStorage, Profile, Vault, VaultOptions};
 
+// The directory holds only the vault and is excluded from backups.
 let vault = Vault::new(FileStorage::new("files/s/c7"), VaultOptions {
     device_secret: Some(secret_from_keystore()),
     ..Default::default()
