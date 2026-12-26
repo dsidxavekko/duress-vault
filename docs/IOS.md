@@ -49,6 +49,8 @@ Its native file-length assertion checks package loading. The session test below 
 2. **Open the same file.** Keep one `AppVault` actor for the app. It serializes blocking calls
    away from the main actor. The UI can await `unlock(pin:)` and then `settings()` through the same
    interface for every profile. A new attempt wipes the previous session before it can fail.
+   The actor keeps no `Vault` and no device secret: every attempt fetches the secret, builds a `Vault` and wipes it,
+   so a locked app holds no keys that allow offline guessing ([INTEGRATION.md §2](INTEGRATION.md#2-what-to-store-and-where)).
 3. **Save only the changed field.** The example calls `setSettings`, switches profiles and checks
    that the other settings are unchanged. Reopening the file verifies that the edit persisted.
 4. **Lock explicitly.** Await `lock()` when leaving the unlocked state, also when the scene phase becomes `background`
