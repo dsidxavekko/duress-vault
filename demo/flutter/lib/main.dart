@@ -174,6 +174,9 @@ Future<void> _setup(String path, Map<String, String> v) => _withSecret(
           );
           try {
             final decoy = admin.addDecoy(pin: decoyPin, profile: fake);
+            // DEMO ONLY: a wallet must not add a panic PIN here. It is off by default and is added only after a
+            // legal warning and a check of some words of the real recovery phrase: this PIN destroys the real
+            // profile, and without a backup the money is gone (docs/INTEGRATION.md §6).
             admin.addPanic(pin: panicPin, opens: decoy, alsoWipe: []);
           } finally {
             admin.wipe(); // wipe the real profile and the directory on the Rust side now, not at finalisation

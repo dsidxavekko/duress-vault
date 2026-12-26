@@ -10,6 +10,11 @@ One PIN screen, three PINs — the flow a wallet would ship:
 
 **Demo only:** a "wallet" is a name and a made-up balance — no keys, no network.
 
+**Do not copy the setup screen.** The demo asks for a panic PIN at once, because there is nothing to lose. A wallet
+keeps the panic PIN off by default and adds one only after a warning about the legal risk and a check of some words of
+the real recovery phrase ([INTEGRATION.md §6](../../docs/INTEGRATION.md)). Without a backup the first panic, or a panic
+PIN typed by mistake, destroys the money.
+
 The vault is bound to the phone with a device secret from the platform — Android Keystore (StrongBox when
 available) in `MainActivity.kt`, iOS Secure Enclave (Keychain fallback) in `AppDelegate.swift` — passed over the
 `duress/device` method channel. A copied vault file does not open, or brute-force, anywhere else. On Android a key is

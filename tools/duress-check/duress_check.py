@@ -74,6 +74,21 @@ RULES = {
         "or the device secret.",
         "§2",
     ),
+    "lock-file": (
+        "warning",
+        "The vault's lock file may be deleted",
+        "Never delete `<vault>.lock`: two processes or isolates could then hold \"the same\" lock and lose each other's "
+        "writes. Vault.delete() removes the vault and keeps the lock file on purpose.",
+        "§2",
+    ),
+    "profile-text": (
+        "warning",
+        "Text on the screen may depend on the profile",
+        "Show the same words in every profile: a text that is there only in the decoy tells whoever looks at the screen "
+        "which profile is open. Texts of the management screens behind openAdmin are fine; mark them with an ignore "
+        "comment.",
+        "§3",
+    ),
     "clipboard-seed": (
         "error",
         "Seed phrase or private key copied to the clipboard, or shown as selectable text",
@@ -1163,6 +1178,7 @@ class Scanner:
                 self._scan_text_inputs(src)
             self._scan_calls(src)
             self._scan_log_lambdas(src)
+            self._scan_text_choices(src)
             self._scan_subscripts(src)
             self._scan_objc_defaults(src)
             self._scan_models(src)
@@ -1418,12 +1434,15 @@ class Scanner:
                 self._judge_kdf(src, m.start(), *(n if name == field else None for field in ("mCostKib", "tCost", "pCost")),
                                 "the KDF settings")
 
-    def _judge_allow(self, src: Source, pos: int, value: str, what: str) -> None:
+    def _judge_allow(self, src: Source, pos: int, value: str, what: str) -> bool:
+        """True if decoys without a device secret are allowed, which it reports."""
         if re.fullmatch(r"(?:\w+\s*\.\s*)*[A-Za-z_]\w*", value) and value not in ("true", "True"):
             name = value.split(".")[-1].strip()
             value = "" if self._varies(src, name) else (self._definition(src, name) or "").strip()
         if value in ("true", "True"):
             self.add_at("device-secret", src, pos, f"{what} allows decoys and panic PINs without a device secret")
+            return True
+        return False
 
     DURATION = re.compile(r"(?:const\s+)?Duration\s*\(([^()]*)\)")
     DURATION_MS = re.compile(r"(?:const\s+)?Duration\s*\(([^()]*)\)\s*\.\s*inMilliseconds\b")
@@ -1681,15 +1700,16 @@ class Scanner:
         secret = self._arg_value(src, a, b, "deviceSecret")
         if ds is None and by_order:
             ds = secret = by_order[0]
-        if ds is None and (not args.strip() or re.search(r"\w+\s*[:=]", args)):
+        allow = self._arg_value(src, a, b, "allowWithoutDeviceSecret") or \
+            self._arg_value(src, a, b, "allow_without_device_secret") or (by_order[2] if len(by_order) > 2 else "")
+        # One finding is enough for a config that has no secret and says that it needs none.
+        allowed = self._judge_allow(src, start, allow, "VaultConfig(…)")
+        if ds is None and not allowed and (not args.strip() or re.search(r"\w+\s*[:=]", args)):
             if src.lang == "dart" or not self._given_later(src, start, b):
                 self.add_at("device-secret", src, start, "VaultConfig(…) without deviceSecret" if args.strip() else
                             "VaultConfig() without a device secret")
         elif ds is not None:
             self._judge_secret(src, start, ds, secret, "VaultConfig(…)")
-        allow = self._arg_value(src, a, b, "allowWithoutDeviceSecret") or \
-            self._arg_value(src, a, b, "allow_without_device_secret") or (by_order[2] if len(by_order) > 2 else "")
-        self._judge_allow(src, start, allow, "VaultConfig(…)")
         self._judge_min_unlock(src, start, a, b, "VaultConfig(…)", by_order[1] if len(by_order) > 1 else "")
 
     def _judge_secret(self, src: Source, pos: int, ds: str, secret: str, what: str,
@@ -1891,6 +1911,12 @@ class Scanner:
             self.add_at("log-leak", src, start, f"{full}(…) logs '{hit[0]}', which holds {hit[1]}", severity=hit[2])
         elif flow := self._flow_hit(src, a, b, "log"):
             self._add_flow(src, start, full, flow)
+
+        elif w := _match(words(args), set(), self.UNLOCK_OUTCOME):
+            self.add_at("log-leak", src, start, f"{full}(…) may log the outcome of an unlock ('{w}')", severity="warning")
+
+    # `logEvent(name: 'unlock_result', …)`: neutral words, but a record of which kind of PIN was typed, or how often.
+    UNLOCK_OUTCOME = [({"unlock", "unlocked", "unlocking"}, {"outcome", "outcomes", "result", "results", "kind"})]
 
     LOG_LAMBDA = re.compile(r"\.\s*([a-z]\w*)\s*(?:\([^()\n]*\)\s*)?\{")
 
@@ -2397,9 +2423,59 @@ class Scanner:
             chain = src.chain(start) if qual or src.line_before(start).rstrip()[-1:] == "." or (
                 start and re.search(r"\.\s*$", src.skel[max(0, start - 80):start])) else ""
             judged = len(self.findings)
+            if name in self.DELETE_CALLS:
+                self._check_lock_delete(src, chain, full, start, args)
             kind = self._scan_call(src, name, qual, chain, full, start, a, b, args)
             if start in src.cut and len(self.findings) == judged and (kind or self.JUDGED_WHOLE.match(name)):
                 self._limit(src, f"The arguments of {name}(…) are too long or nested too deeply", start)
+
+    DELETE_CALLS = {"delete", "deleteSync", "deleteRecursively", "deleteIfExists", "deleteOnExit", "deleteFile",
+                    "deleteAsync", "removeItem", "unlink", "unlinkSync"}
+    LOCK_NAME = re.compile(r"\.lock['\"`]")  # the end of a string literal
+    LOCK_RECEIVER = re.compile(r"\.lock['\"`]\s*\)*\s*[?!]{0,2}\s*\.\s*$")
+    PLAIN_NAME = re.compile(r"\s*(?:(?:this|self)\s*\.\s*)?([A-Za-z_]\w*)\s*[?!]{0,2}\s*(?:\.\s*)?$")
+
+    def _check_lock_delete(self, src: Source, chain: str, full: str, start: int, args: str) -> None:
+        """`File("$path.lock").delete()`, `removeItem(atPath: path + ".lock")`, or a variable that holds such a file."""
+        found = self.LOCK_NAME.search(args) or self.LOCK_RECEIVER.search(src.code[max(0, start - 300):start])
+        for text in () if found else (chain, re.sub(r"^\s*\w+\s*:", "", args)):
+            if (m := self.PLAIN_NAME.match(text)) and self.LOCK_NAME.search(self._definition(src, m.group(1)) or ""):
+                found = m
+        if found:
+            self.add_at("lock-file", src, start, f"{full}(…) deletes a lock file")
+
+    LITERAL = r"(?:'[^'\n]{0,200}'|\"[^\"\n]{0,200}\")"
+    TEXT_CHOICE = re.compile(rf"\?\s*({LITERAL})\s*:\s*({LITERAL})")
+    KT_TEXT_CHOICE = re.compile(rf"\)\s*({LITERAL})\s*else\s*({LITERAL})")
+
+    def _scan_text_choices(self, src: Source) -> None:
+        """`isDecoy ? 'Vault' : 'My wallet'`, in Kotlin `if (isDecoy) "Vault" else "My wallet"`."""
+        kt = src.lang == "kt"
+        if not kt and src.lang not in ("dart", "swift", "js", "java"):
+            return
+        for m in (self.KT_TEXT_CHOICE if kt else self.TEXT_CHOICE).finditer(src.code):
+            # A match that starts inside a string literal is no expression.
+            if m.group(1)[1:-1] == m.group(2)[1:-1] or src.skel[m.start()] != src.code[m.start()]:
+                continue
+            i, low, depth = m.start(), max(0, m.start() - 200), 0
+            while i > low:
+                c = src.skel[i - 1]
+                if c in ")]":
+                    depth += 1
+                elif c in "([":
+                    if depth == 0:
+                        break
+                    depth -= 1
+                elif c in ",;{}" and depth == 0:
+                    break
+                elif c == "=" and depth == 0 and src.skel[i - 2] not in "=!<>" and src.skel[i] not in "=>":
+                    break
+                i -= 1
+            if kt and not re.search(r"\bif\s*$", src.skel[max(0, i - 11):max(0, i - 1)]):
+                continue
+            w = revealing(src.code[i:m.start()])
+            if w and not AMBIGUOUS_WORD.match(w):
+                self.add_at("profile-text", src, m.start(), f"a condition on the profile ('{w}') chooses between two texts")
 
     def _scan_call(self, src: Source, name: str, qual: str, chain: str, full: str, start: int, a: int, b: int,
                    args: str) -> bool:
