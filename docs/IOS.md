@@ -71,7 +71,9 @@ run does not establish physical device behavior.
 [MigrationExample.swift](../ios/Tests/DuressTests/MigrationExample.swift) is for an app that already keeps one wallet
 behind a PIN, for example in a Keychain item. Run it like the first example, with
 `-only-testing:DuressTests/MigrationExample` (six tests). The old wallet and the device key are fakes in memory, so the
-tests can lose the key or make a read fail. The rules are those of [ANDROID.md §9](ANDROID.md#9-existing-users).
+tests can lose the key or make a read fail. Create one `MigratingWallet` when the app starts and keep it until the app ends: it
+remembers in memory that it moved the wallet in this run. A new one for each unlock would delete the old wallet before a
+restart has shown that the device key survives. The rules are those of [ANDROID.md §9](ANDROID.md#9-existing-users).
 
 **What your app supplies**
 
@@ -89,7 +91,8 @@ tests can lose the key or make a read fail. The rules are those of [ANDROID.md �
    wallet stays.
 3. After the next launch, the first unlock through the vault compares both secrets once more and deletes the old wallet.
    If that fails, the user still gets in, and the next unlock tries again.
-4. Until `oldWalletIsGone()` is true, do not offer decoys, panic PINs, auto-wipe or a PIN change. The old wallet would
+4. Until `oldWalletIsGone()` is true, do not offer decoys, panic PINs, auto-wipe or a PIN change, and do not turn on
+   Face ID or bind it again. The old wallet would
    still open with its PIN after a panic.
 
 If the app is killed at any point, either the old wallet is still complete or the vault has already opened after a

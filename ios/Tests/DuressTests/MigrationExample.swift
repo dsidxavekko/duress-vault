@@ -20,7 +20,8 @@ protocol DeviceKey: Sendable {
 
 struct DeviceKeyMissing: Error {}
 
-/// Moves an existing wallet into a vault on the first unlock with its PIN. One instance per vault.
+/// Moves an existing wallet into a vault on the first unlock with its PIN. Keep one instance from the start of the app to its
+/// end: `movedInThisRun` lives in memory, and a new instance would delete the old wallet before the restart it waits for.
 private actor MigratingWallet {
     enum Failure: Error { case wrongPin, notSetUp, copyDiffers, vaultReadable, alreadySetUp }
 

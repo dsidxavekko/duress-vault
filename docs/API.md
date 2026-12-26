@@ -40,7 +40,9 @@ Both `unlock` and `openAdmin` take at least `minUnlockMs`, whatever the outcome.
 refused at once with `InvalidArgument`, before anything is read or counted.
 
 **Lifetime.** A `Vault` keeps the keys derived from the device secret, which together with a copy of the file allow
-offline guessing. Release it when the wallet locks (Kotlin `close()`, Dart `dispose()`, Swift: drop the last reference).
+offline guessing. Call `wipe()` as soon as the operation is done, at the latest when the wallet
+locks; Kotlin `close()` and Dart `dispose()` release it too. In Swift use `wipe()`: when the last reference goes is easy to
+misjudge. An open `Session` keeps working without the `Vault`.
 In Dart, a `Vault`, `Session` or `Admin` must not leave its isolate: Dart refuses to send one through a `SendPort` or to
 return one from `Isolate.run`. Start `Isolate.run` from a function that has no such variable: a closure can capture its
 neighbours, and Dart then refuses to start the isolate.
@@ -132,6 +134,12 @@ In an app, call `upgradeToV2()` only on the admin handle that `create` returned,
 upgrade of an existing v1 vault and show no feature that needs v2 on one: it would work in a wallet without decoys and
 fail in a decoy. Such a vault moves to v2 by a reset and restore.
 
+`create` and `upgradeToV2()` are two writes. If the app is killed between them, a complete v1 vault with only the real
+profile is left, and it opens with its PIN. Finish it instead of deleting it: record that the setup is complete only after
+`upgradeToV2()` has returned, the same way in every install, and offer no decoys, panic PINs or auto-wipe before that. If the
+next start finds a vault but no such record, call `openAdmin(pin)` and `upgradeToV2()` again; on a vault that is v2 already it
+changes nothing.
+
 To test the migration itself, upgrade every reader first and verify recovery backups. With the primary PIN, open an
 admin handle, call `upgradeToV2()`, close existing handles and unlock again. A normal unlock never migrates a file.
 After rotation, discard old handles. A changed envelope can cause `InvalidPin` on a stale handle.
@@ -141,7 +149,8 @@ A v2 file written by an earlier build of this preview (16,925 bytes) is `Corrupt
 ### PIN changes from a session
 
 - The new PIN must be unused. A PIN that is in use, the session's own included, gets `PinInUse`.
-- Unused means that it opens no profile now. Earlier PINs are not remembered: a session may change from A to B and back
+- Unused means that it opens no PIN envelope in the file now. A PIN whose envelope is intact but whose slot is damaged
+  still counts as in use, although it opens no profile. Earlier PINs are not remembered: a session may change from A to B and back
   to A, and each change counts towards the limit below. A primary change draws a new data key both times, so the PIN
   envelope in an older copy of the file opens no later version of the primary's slot.
 - A v1 file gets `InvalidArgument`, a stale handle `InvalidPin`. An empty new PIN is `InvalidArgument` before any

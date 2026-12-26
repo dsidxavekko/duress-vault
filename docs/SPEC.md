@@ -162,7 +162,7 @@ Profile management (add/change/remove a decoy or panic PIN, change a PIN) is onl
 PIN it first behaves exactly like `unlock` (a decoy returns its attempt, panic wipes) and then returns
 `InvalidPin`. A panic slot that decrypts but does not decode does not block management: it is listed without the
 decoy it opens and skipped when wipe lists are cleaned (its wipe list is unusable anyway, step 6), and it can be
-removed. It blocks one change: a decoy's PIN cannot change while it exists (`InUse`, nothing written), because it
+removed. In v1 it blocks one change (not in [v2](#experimental-v2-profile-pin-rotation)): a decoy's PIN cannot change while it exists (`InUse`, nothing written), because it
 might open that decoy and cannot be re-pointed to the new key — its PIN would then wipe and fail with `Corrupt`
 instead of opening the decoy.
 
@@ -324,7 +324,7 @@ There is no lazy migration or mixed-version file.
 | --- | --- |
 | 4 slots × 4096 bytes | 1 real + up to 3 decoys/panic (Coldcard offers 3 decoys); 3948 bytes fit any seed and settings |
 | Argon2id m = 64 MiB, t = 3, p = 1 by default | Measured: 161 ms (Pixel 10 Pro) — 369 ms (Redmi Note 11/12) for the library's whole `unlock` with in-memory storage, no device secret and no padding (file I/O and the device-secret HMAC come on top); 128 MiB takes ≈ 750 ms on budget phones, no headroom. Above the OWASP minimums for Argon2id |
-| Minimum attempt time 750 ms | ≈ 2× the slowest 64 MiB measurement, so success, decoy, panic and failure take the same time |
+| Minimum attempt time 750 ms | ≈ 2× the slowest 64 MiB measurement, so success, decoy, panic and failure all end at this minimum. It is a floor, not constant time: an attempt that takes longer is not padded (§9) |
 | The real PIN resets the counter, a decoy returns only its own attempt | Otherwise a known decoy PIN allows unlimited guessing |
 | Panic opens the same decoy as the duress PIN | The attacker sees the same result |
 | Management only through `open_admin` | The session does not reveal the profile kind (R7) |

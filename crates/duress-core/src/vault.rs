@@ -37,6 +37,9 @@ impl Profile {
 }
 
 /// Runtime options; not stored in the vault file.
+///
+/// They hold the device secret as a plain array: [`Vault::new`] wipes the one it is given, but nothing wipes a clone when it
+/// is dropped. Build the options for each `Vault` instead of keeping a copy.
 #[derive(Clone)]
 pub struct VaultOptions {
     /// 32 bytes from hardware-backed storage (Android Keystore/StrongBox, iOS Secure Enclave).
@@ -110,7 +113,8 @@ pub struct ProfileInfo {
     pub id: ProfileId,
     pub kind: ProfileKind,
     /// For a panic PIN: the decoy it opens. `None` for a decoy, and for a panic PIN whose slot cannot be read
-    /// (damaged; entering that PIN still wipes every other profile, `docs/SPEC.md` §5 step 6).
+    /// (it decrypts but is malformed; entering that PIN still wipes every other profile, `docs/SPEC.md` §5 step 6). A
+    /// slot that does not decrypt is never listed: management then fails with [`Error::Corrupt`], and its PIN wipes nothing.
     pub opens: Option<ProfileId>,
 }
 
@@ -933,8 +937,9 @@ impl Admin {
             let pos = dir.iter().position(|e| e.index == id.0).ok_or(Error::UnknownProfile)?;
             for e in dir.iter().filter(|e| e.kind == SlotKind::Panic && e.index != id.0) {
                 let i = e.index as usize;
-                // A damaged panic slot is skipped: its wipe list is unusable anyway (entering its PIN wipes every
-                // other slot, SPEC §5 step 6), so it must not block managing the other profiles.
+                // A malformed panic slot is skipped (one that does not decrypt was refused before): its wipe list is
+                // unusable anyway (entering its PIN wipes every other slot, SPEC §5 step 6), so it must not block
+                // managing the other profiles.
                 let Ok(SlotContent::Panic { decoy_index, decoy_key, mut wipe }) = file.read_slot(i, &e.key) else {
                     continue;
                 };

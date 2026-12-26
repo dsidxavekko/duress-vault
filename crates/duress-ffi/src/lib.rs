@@ -419,6 +419,9 @@ pub struct Session {
 
 #[uniffi::export]
 impl Session {
+    /// Experimental. Migrates the whole vault to format v2 in one atomic write; there is no way back to v1. Only a primary
+    /// session can do it: a v1 decoy gets `InvalidPin`. A vault that is v2 already is left as it is. Do not offer an upgrade of
+    /// an existing vault in an app: it would work only in a wallet without decoys (docs/API.md, "Experimental v2").
     pub fn upgrade_to_v2(&self) -> Result<()> {
         open(&self.inner, |s| Ok(s.upgrade_to_v2()?))
     }
@@ -486,6 +489,8 @@ pub struct Admin {
 
 #[uniffi::export]
 impl Admin {
+    /// Experimental. Migrates the whole vault to format v2 in one atomic write; there is no way back to v1. In an app, call it
+    /// only on the handle that `create` returned, before anything else is offered (docs/API.md, "Experimental v2").
     pub fn upgrade_to_v2(&self) -> Result<()> {
         open(&self.inner, |a| Ok(a.session_mut().upgrade_to_v2()?))
     }

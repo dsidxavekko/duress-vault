@@ -2281,6 +2281,36 @@ class DeviceSecretInCopies(unittest.TestCase):
         self.assertEqual(self.found("kt", "fun f() {\n    val c = VaultConfig()\n    c.deviceSecret = null\n}"),
                          [("error", 2), ("error", 3)])
 
+    def test_secret_given_too_late_or_not_always(self):
+        make, use, give = "    val c = VaultConfig()\n", '    Vault.withFile("p", c)\n', "    c.deviceSecret = s\n"
+        kt = lambda *lines: ("kt", "fun f(s: ByteArray?) {\n" + "".join(lines) + "}")
+        self.check(["error"], (
+            kt(make, use, give),
+            kt(make, use, "    c.apply { deviceSecret = s }\n"),
+            kt(make, "    if (ready) c.deviceSecret = s\n", use),
+            kt(make, "    if (ready) {\n", give, "    }\n", use),
+            kt(make, "    if (ready) {\n        if (now) {\n", give, "        }\n    }\n", use),
+            kt(make, "    c.copy(deviceSecret = s)\n", use),
+            ("swift", 'func f(_ s: Data?) throws {\n  var c = VaultConfig()\n  if let s {\n    c.deviceSecret = s\n  }\n'
+                      '  _ = try Vault.withFile(path: "p", config: c)\n}'),
+        ))
+        self.check([], (
+            kt(make, give, use),
+            kt(make, "    if (ready) {\n", give, use, "    }\n"),
+            kt(make, "    if (ready) {\n", give, "    } else {\n        return\n    }\n", use),
+            kt(make, "    if (ready) c.deviceSecret = s else return\n", use),
+            kt(make, "    if (ready) c.deviceSecret = s\n    else return\n", use),
+            kt(make, "    if (s == null) return\n", give, use),
+            kt(make, "    val d = c.copy(deviceSecret = s)\n", '    Vault.withFile("p", d)\n'),
+            kt(make, "    log(c.minUnlockMs)\n", give, use),
+        ))
+
+    def test_many_uses_of_one_config_scan_fast(self):
+        code = "fun f() {\n    val c = VaultConfig()\n" + '    Vault.withFile("p", c)\n    c.deviceSecret = s\n' * 3000 + "}\n"
+        start = time.process_time()
+        self.assertEqual(len(self.found("kt", code)), 1)
+        self.assertLess(time.process_time() - start, 5)
+
     def test_many_configs_scan_fast(self):
         code = "fun f() {\n" + "    var c = VaultConfig()\n    c.other = 1\n" * 1500 + "}\n"
         start = time.process_time()
@@ -3850,6 +3880,20 @@ class Misses(unittest.TestCase):
             ("kt", 'fun f(p: String) { Log.i("w", "$p.lock"); File(p).delete() }'),
         ])
 
+    def test_lock_file_and_variables_of_the_same_name(self):
+        lock, other = 'File("$p.lock")', 'File("$p.tmp")'
+        self.table("lock-file", [
+            ("kt", f"fun a(p: String) {{ val f = {other}; f.path }}\nfun b(p: String) {{ val f = {lock}; f.delete() }}"),
+            ("kt", f"fun a(p: String) {{ val f = {other}; if (x) {{ val f = {lock}; f.delete() }} }}"),
+            ("kt", f"class A(p: String) {{\n  fun a() {{ f.delete() }}\n  val f = {lock}\n}}"),
+            ("kt", f"fun f(p: String) = {lock}\nfun b(p: String) {{ f(p).delete(); val g = {lock}; g.delete() }}"),
+        ])
+        self.quiet("lock-file", [
+            ("kt", f"fun a(p: String) {{ val f = {lock}; f.path }}\nfun b(p: String) {{ val f = {other}; f.delete() }}"),
+            ("kt", f"fun a(p: String) {{ val f = {lock}; f.path }}\nfun b(f: File) {{ f.delete() }}"),
+            ("kt", f"class A(p: String) {{\n  val f = {lock}\n  fun a(f: File) {{ f.delete() }}\n}}"),
+        ])
+
     def test_text_that_depends_on_the_profile(self):
         self.table("profile-text", [
             ("dart", "final w = Text(p.kind == ProfileKind.decoy ? 'Vault' : 'My Wallet');"),
@@ -4493,6 +4537,50 @@ class StoredSecretsEncodersAndTextViews(unittest.TestCase):
                   var pinAttempts: Int = 0
                 }
                 """, [2]),
+        ):
+            with self.subTest(rel):
+                found = self.found(rel, text, "storage-key")
+                self.assertEqual([f.line for f in found], lines)
+                self.assertEqual({f.severity for f in found}, {"warning"})
+
+    def test_numeric_pins_private_keys_and_passphrases_of_stored_classes(self):
+        for rel, text, lines in (
+            ("android/app/src/main/kotlin/w/Row.kt", """\
+                @Entity
+                data class Row(
+                    val pin: Int,
+                    val userPin: Long?,
+                    val privateKey: String,
+                    val privateKeyHex: String,
+                    val passphrase: String,
+                    val xprv: String,
+                    val spendKey: ByteArray,
+                    val isPin: Boolean,
+                    val pinLength: Int,
+                    val seed: Long,
+                    val publicKey: String,
+                    val xpub: String,
+                    val encryptedPrivateKey: ByteArray,
+                    val privateKeyPath: String,
+                    val hasPassphrase: Boolean,
+                    val passphraseHint: String,
+                )
+                """, [3, 4, 5, 6, 7, 8, 9]),
+            ("lib/row.dart", """\
+                @HiveType(typeId: 1)
+                class Row {
+                  @HiveField(0) int pin = 0;
+                  @HiveField(1) String privateKey = '';
+                  @HiveField(2) int pinLength = 6;
+                }
+                """, [3, 4]),
+            ("ios/Runner/Row.swift", """\
+                @Model final class Row {
+                  var pin: Int = 0
+                  var passphrase: String = ""
+                  var pinAttempts: Int = 0
+                }
+                """, [2, 3]),
         ):
             with self.subTest(rel):
                 found = self.found(rel, text, "storage-key")

@@ -89,6 +89,10 @@ change the format ([SPEC §10.3](docs/SPEC.md#103-format-migration)).
   as it works. SECURITY.md says that the latest release is supported besides `main`. README, GOVERNANCE.md, VALIDATION.md,
   DEVELOPMENT.md and the README of `duress-check` had outdated statements about alpha.11 and v2, the key that signs
   releases, test counts and the backup rules.
+- API.md says to call `wipe()` on a Swift `Vault`, as INTEGRATION.md does, and the Swift snippets do. IOS.md says to keep one
+  `MigratingWallet` per run of the app and not to bind Face ID during the move. SPEC calls the minimum attempt time a floor.
+- v2: API.md says what to do when the app is killed between `create` and `upgradeToV2()`, and SPEC §5 that a damaged panic slot
+  blocks a decoy's PIN change only in v1.
 
 ### Project
 
@@ -141,6 +145,11 @@ change the format ([SPEC §10.3](docs/SPEC.md#103-format-migration)).
 - CI: the optional iOS checks on Apple Silicon run daily and by hand, no longer on every push: often no runner was free.
 - CI: the iOS checks use the JDK 21 of the runner image and download one only if it is missing. A downloaded JDK with a bad
   signature stops the job; before, it was only a warning.
+- `duress-check` also warns about a numeric PIN, a private key (`privateKey`, `xprv`, …) and a passphrase in a stored class.
+  `device-secret` reports a secret that is assigned after the vault was opened, only under an `if`, or to a copy that is
+  dropped. `lock-file` no longer confuses variables of the same name in different functions.
+- Releases: the check knows the classes of the Android package by name, and refuses static iOS libraries with members that are
+  not object files or with data appended.
 - `duress-check` no longer takes quadratic time on a long run of escaped quotes.
 - `duress-check` has a new warning, `background-lock`, for an app in which no code reacts to the background. A hook that
   exists is not judged. With `--strict` the new warning fails the check.
