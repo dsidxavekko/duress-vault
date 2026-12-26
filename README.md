@@ -273,8 +273,8 @@ and review the [decisions for the wallet team](docs/AGENTS.md#stop-and-ask-the-h
 | **Testing** | Unit, model-based and property tests · continuous fuzzing · statistical timing tests · [v1 compatibility checks](docs/VALIDATION.md#compare-readers-and-writers) |
 | **Devices** | Pixel 10 Pro, Redmi Note 11, Redmi Note 12, Nothing Phone 2a Plus; iOS on the simulator (no physical iPhone yet) |
 | **Audits** | Several AI audits, confirmed findings fixed or documented · no independent professional audit yet; one is planned, subject to funding |
-| **Project health** | OpenSSF Best Practices silver · OpenSSF Baseline level 2 · every change to `main` through a pull request |
-| **In wallets** | First integration into a native Android wallet; wallet partners wanted |
+| **Project health** | OpenSSF Best Practices silver and Baseline level 2 (self-assessed) · every change to `main` through a pull request |
+| **In wallets** | First integration into a native Android wallet, by the author of this library; wallet partners wanted |
 | **Next** | Wallet feedback, a Flutter plugin, the external audit ([roadmap](docs/ROADMAP.md)) |
 
 [![Mobile](https://github.com/dsidxavekko/duress-vault/actions/workflows/mobile.yml/badge.svg)](https://github.com/dsidxavekko/duress-vault/actions/workflows/mobile.yml)

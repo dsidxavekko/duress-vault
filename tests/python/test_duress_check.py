@@ -3624,6 +3624,19 @@ class NotScanned(unittest.TestCase):
         out = self.assert_not_scanned("lib/big.kt", "Larger than 2 MiB")
         self.assertEqual(out["files_scanned"], self.clean_count())
 
+    def test_oversized_project_files_are_not_read_whole(self):
+        """Sparse files, so the test needs no disk space; the checker would need all of it as memory."""
+        for rel in ("android/app/src/main/AndroidManifest.xml", "pubspec.yaml", "ios/Big.xcodeproj/project.pbxproj"):
+            with self.subTest(rel):
+                self.setUp()
+                self.put(rel, b"")
+                with open(os.path.join(self.root, rel), "wb") as f:
+                    f.truncate(dc.MAX_PROJECT_FILE + 1)
+                found = [f for f in self.run_main()[1]["findings"] if f["rule"] == "not-scanned"
+                         and f["path"] == os.path.normpath(rel)]
+                self.assertEqual(len(found), 1)
+                self.assertIn("Larger than 16 MiB", found[0]["message"])
+
     def test_source_at_the_limit_is_scanned(self):
         self.put("lib/big.kt", self.LEAK.encode() + b"/" * (dc.MAX_FILE - len(self.LEAK)))
         self.assertEqual([f["rule"] for f in self.run_main()[1]["findings"]], ["log-leak"])

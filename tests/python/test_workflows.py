@@ -109,6 +109,22 @@ class Workflows(unittest.TestCase):
                 if not use.startswith("./"):
                     self.assertRegex(use, r"@[0-9a-f]{40}$", name)
 
+    def test_flutter_is_checked_against_a_commit(self):
+        """The SDK is cloned by tag and kept in a cache: neither says which commit it is."""
+        pins = set()
+        for name, text in WORKFLOWS.items():
+            clones = text.count("git clone --depth 1 --branch \"$FLUTTER_VERSION\"")
+            for job in jobs(name).values():
+                for step in steps(job):
+                    if "github.com/flutter/flutter.git" in step:
+                        check = 'test "$(git -C "$FLUTTER_DIR" rev-parse HEAD)" = "$FLUTTER_COMMIT"'
+                        self.assertIn(check, step, name)
+                        self.assertLess(step.index(check), step.index('bin/flutter" --version'), name)
+            if clones:
+                pins.add(tuple(re.findall(r"(?m)^  FLUTTER_(?:VERSION|COMMIT): \"?([\w.]+)", text)))
+        self.assertEqual(len(pins), 1)
+        self.assertRegex(next(iter(pins))[1], r"^[0-9a-f]{40}$")
+
     def test_every_job_has_a_time_limit(self):
         """GitHub lets a stuck job run for 6 hours. A job that calls a reusable workflow cannot set a limit."""
         for name in WORKFLOWS:

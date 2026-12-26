@@ -228,6 +228,7 @@ TEST_DIRS = {
 SHIPPED_NAMES = TEST_DIRS | {"build", "target", "ephemeral"}
 SKIP_FILES = ["duress_ffi.*", "*.g.dart", "*.freezed.dart", "*.min.js", "GeneratedPluginRegistrant.*"]
 MAX_FILE = 2 * 1024 * 1024
+MAX_PROJECT_FILE = 16 * 1024 * 1024  # manifests, resources, pubspec.yaml, package.json and Xcode projects
 
 
 def clean(text: object) -> str:
@@ -896,7 +897,7 @@ class Scanner:
             self._unchecked.add(path)
             self.add("not-scanned", path, line, message)
 
-    def _read_bytes(self, path: str, limit: int | None = None) -> bytes | None:
+    def _read_bytes(self, path: str, limit: int = MAX_PROJECT_FILE) -> bytes | None:
         if path in self._contents:
             return self._contents[path]
         data = None
@@ -906,17 +907,17 @@ class Scanner:
                 self._not_scanned(path, "Not a regular file; it was not checked")
             else:
                 with open(path, "rb") as fh:
-                    data = fh.read() if limit is None else fh.read(limit + 1)
+                    data = fh.read(limit + 1)
         except OSError as e:
             why = "symlink without a target" if os.path.islink(path) and not os.path.exists(path) else e.strerror
             self._not_scanned(path, f"Could not read the file ({why}); it was not checked")
-        if data is not None and limit is not None and len(data) > limit:
+        if data is not None and len(data) > limit:
             self._not_scanned(path, f"Larger than {limit // (1024 * 1024)} MiB; the file was not scanned")
             data = None
         self._contents[path] = data
         return data
 
-    def _read_text(self, path: str, limit: int | None = None) -> str | None:
+    def _read_text(self, path: str, limit: int = MAX_PROJECT_FILE) -> str | None:
         data = self._read_bytes(path, limit)
         if data is None:
             return None

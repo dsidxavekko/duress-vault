@@ -27,6 +27,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   FLUTTER_VERSION: "3.50.1" # keep in sync with docs/DEVELOPMENT.md "Development environment"
+  FLUTTER_COMMIT: ae9b586f34a8443573f82ef57c3bf914a908cbf7 # the commit of that tag; a moved tag stops the job
   # Binds the demo's device report lines to this run (duress_check.py --run-id).
   DURESS_CHECK_RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
 
@@ -70,6 +71,7 @@ jobs:
           if [ ! -x "$FLUTTER_DIR/bin/flutter" ]; then
             git clone --depth 1 --branch "$FLUTTER_VERSION" https://github.com/flutter/flutter.git "$FLUTTER_DIR"
           fi
+          test "$(git -C "$FLUTTER_DIR" rev-parse HEAD)" = "$FLUTTER_COMMIT"
           echo "$FLUTTER_DIR/bin" >> "$GITHUB_PATH"
           "$FLUTTER_DIR/bin/flutter" --version
       - run: tools/duress doctor --platform android --platform dart
