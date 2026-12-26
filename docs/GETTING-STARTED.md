@@ -169,6 +169,7 @@ try dir.setResourceValues(noBackup)  // on the directory: the vault file is repl
 let path = dir.appendingPathComponent("c7").path
 let config = VaultConfig(deviceSecret: try DeviceSecret.get(vaultFile: path))
 let vault = try Vault.withFile(path: path, config: config)
+defer { vault.wipe() }
 if try !vault.isInitialized() {
     let admin = try vault.create(config: CreateConfig(kdf: KdfConfig()), primaryPin: realPin,
                                  profile: Profile(secret: seedBytes, settings: settingsJson))

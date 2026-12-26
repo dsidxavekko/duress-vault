@@ -1,6 +1,7 @@
 """Exercise the actual packager with tiny stand-ins for platform build outputs."""
 
 import hashlib
+import importlib.util
 import io
 import json
 from pathlib import Path
@@ -58,11 +59,14 @@ def macho(cpu, platform, names=(API,)):
             struct.pack("<IIIIII", 0x2, 24, at, len(names), at + len(symbols), len(strings)) + symbols + strings)
 
 
-def static(cpu, platform, **options):
-    body = macho(cpu, platform, **options)
+def member(name, body):
     body += b"\n" * (len(body) % 2)
-    name = b"#1/8".ljust(16)
-    return b"!<arch>\n" + name + b"0".ljust(32) + str(len(body) + 8).encode().ljust(10) + b"`\n" + b"lib.o\0\0\0" + body
+    name = name.encode().ljust(16, b"\0")
+    return b"#1/16".ljust(16) + b"0".ljust(32) + str(len(body) + 16).encode().ljust(10) + b"`\n" + name + body
+
+
+def static(cpu, platform, extra=b"", **options):
+    return b"!<arch>\n" + member("__.SYMDEF", b"index") + member("lib.o", macho(cpu, platform, **options)) + extra
 
 
 def fat(*parts):
@@ -188,7 +192,8 @@ class ReleaseAssets(unittest.TestCase):
 
     def test_an_unexpected_member_of_classes_jar_is_refused(self):
         for name in ("uniffi/duress_ffi/libother.so", "io/duress/classes.dex", "io/duress/Other.java",
-                     "com/example/Other.class", "io/other/Other.class", "Other.class", "META-INF/services/other"):
+                     "io/duress/Other.class", "io/duress/check/Other.class", "uniffi/duress_ffi/Other.class",
+                     "uniffi/duress_ffi/VaultOther.class", "uniffi/duress_ffi/sub/Vault.class", "com/example/Other.class", "io/other/Other.class", "Other.class", "META-INF/services/other"):
             with self.subTest(name):
                 self.fresh()
                 path = next(self.dist.glob("*.aar"))
@@ -198,6 +203,26 @@ class ReleaseAssets(unittest.TestCase):
                     jar.writestr(name, b"extra")
                 self.rewrite("*.aar", "classes.jar", inner.getvalue())
                 self.verify(f"unexpected archive member classes.jar: {name}")
+
+    def test_the_classes_of_the_library_are_known(self):
+        """The public types of the FFI crate and the check package must be in the verifier's lists."""
+        spec = importlib.util.spec_from_file_location("verify_release", ROOT / "scripts/verify_release.py")
+        verifier = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(verifier)
+        names = {f"uniffi/duress_ffi/{name}" for name in ("Vault$Companion", "FfiConverterTypeVault", "UniffiLib$1")}
+        # Kotlin's name for an error ends in Exception.
+        names |= {"uniffi/duress_ffi/" + re.sub("Error$", "Exception", name) for source in
+                  (ROOT / "crates/duress-ffi/src").rglob("*.rs") for name in
+                  re.findall(r"uniffi::(?:Object|Record|Enum|Error)\b[^\n]*\n(?:#\[[^\n]*\n|///[^\n]*\n)*pub (?:struct|enum) (\w+)",
+                             source.read_text(encoding="utf-8"))}
+        self.assertIn("uniffi/duress_ffi/Session", names)
+        for source in (ROOT / "android/duress/src/main/kotlin/io/duress/check").glob("*.kt"):
+            text = source.read_text(encoding="utf-8")
+            names |= {"io/duress/check/" + name for name in
+                      re.findall(r"^(?:(?:public|internal|data|enum|sealed|open|fun) )*(?:class|interface|object) (\w+)", text, re.M)}
+            names.add(f"io/duress/check/{source.stem}Kt")
+        self.assertGreater(len(names), 18)
+        self.assertEqual([n for n in sorted(names) if not verifier.JAR_FILES.fullmatch(n + ".class")], [])
 
     def test_outer_digest(self):
         next(self.dist.glob("*.aar")).write_bytes(b"changed")
@@ -278,6 +303,17 @@ class ReleaseAssets(unittest.TestCase):
             ("simulator for iPhone", ios, "ios-arm64/libduress_ffi.a", static("arm64", SIMULATOR), "expected platform 2"),
             ("not our static library", ios, "ios-arm64/libduress_ffi.a", static("arm64", IOS, names=["other"]),
              "is not defined"),
+            ("appended to static library", ios, "ios-arm64/libduress_ffi.a", static("arm64", IOS) + b"x",
+             "1 bytes appended"),
+            ("appended to one CPU", ios, "simulator/libduress_ffi.a",
+             fat(static("arm64", SIMULATOR) + b"xy", static("x86_64", SIMULATOR)), "2 bytes appended"),
+            ("appended to fat file", ios, "simulator/libduress_ffi.a",
+             fat(static("arm64", SIMULATOR), static("x86_64", SIMULATOR)) + b"x", "1 bytes appended"),
+            ("extra member", ios, "ios-arm64/libduress_ffi.a", static("arm64", IOS, extra=member("run.sh", b"#!/bin/sh")),
+             "members that are not object files: ['run.sh']"),
+            ("second symbol table", ios, "ios-arm64/libduress_ffi.a",
+             static("arm64", IOS, extra=member("__.SYMDEF", b"index")), "members that are not object files"),
+            ("cut off member", ios, "ios-arm64/libduress_ffi.a", static("arm64", IOS)[:-4], "cut off"),
         ):
             with self.subTest(name):
                 self.fresh()
