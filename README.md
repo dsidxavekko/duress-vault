@@ -167,6 +167,7 @@ vault.close()
 // Swift, in an actor or a background task: this takes 750 ms or more.
 // `path` is in a directory of its own with isExcludedFromBackup set (docs/GETTING-STARTED.md, 4.2)
 let vault = try Vault.withFile(path: path, config: VaultConfig(deviceSecret: try DeviceSecret.get(vaultFile: path)))
+defer { vault.wipe() }  // an open session keeps working without it
 if try !vault.isInitialized() {
     let admin = try vault.create(config: CreateConfig(kdf: KdfConfig()), primaryPin: realPin,
                                  profile: Profile(secret: seed, settings: settingsJson))

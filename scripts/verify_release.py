@@ -38,8 +38,18 @@ LICENSES = {"LICENSE-MIT", "LICENSE-APACHE"}
 AAR_FILES = {"AndroidManifest.xml", "classes.jar", "proguard.txt", "R.txt",
              "META-INF/com/android/build/gradle/aar-metadata.properties",
              *(f"jni/{abi}/libduress_ffi.so" for abi in ABIS)}
-# Kotlin decides the class names, so classes.jar is held to the library's two packages instead of a list.
-JAR_FILES = re.compile(r"(?:uniffi/duress_ffi|io/duress)/(?:\w+/)*[\w$-]+\.class|META-INF/[\w.-]+\.kotlin_module")
+# classes.jar: the classes of android/duress/src/main, with whatever Kotlin nests in them after a `$`. The generator names
+# its helpers by a prefix; everything else is listed, so a new public type must be added here.
+GENERATED_CLASSES = (
+    "Admin", "CheckOutcome", "CreateConfig", "Disposable", "DuressException", "Duress_ffiKt", "ForeignBytes",
+    "IntegrityCheckingUniffiLib", "InternalException", "KdfConfig", "NoHandle", "Profile", "ProfileInfo", "ProfileKind", "RustBuffer", "Session",
+    "StorageCheck", "StorageException", "Vault", "VaultConfig", "VaultStorage", "VaultStorageImpl", "AdminInterface", "SessionInterface",
+    "VaultInterface")
+CHECK_CLASSES = ("CheckReportKt", "PinScenarioKt", "ScenarioReport", "ScenarioScreen", "ScenarioStep", "TimingCheckKt",
+                 "TimingPair", "TimingReport")
+JAR_FILES = re.compile(
+    rf"uniffi/duress_ffi/(?:{'|'.join(GENERATED_CLASSES)}|(?:FfiConverter|Uniffi|uniffi)\w*)(?:\$[\w$-]*)?\.class|"
+    rf"io/duress/check/(?:{'|'.join(CHECK_CLASSES)})(?:\$[\w$-]*)?\.class|META-INF/[\w.-]+\.kotlin_module")
 FRAMEWORK = "DuressFFI.xcframework"
 SLICES = ("ios-arm64", "ios-arm64_x86_64-simulator")
 IOS_FILES = LICENSES | {
@@ -148,23 +158,34 @@ def archive_members(data):
     at = 8
     while at + 60 <= len(data):
         name, size = data[at:at + 16].decode("ascii").strip(), int(data[at + 48:at + 58])
+        if size < 0 or at + 60 + size > len(data):
+            raise ValueError("a member of the static library is cut off")
         body = data[at + 60:at + 60 + size]
         if name.startswith("#1/"):  # BSD: the name precedes the contents
             length = int(name[3:])
             name, body = body[:length].rstrip(b"\0").decode("utf-8"), body[length:]
         yield name, body
         at += 60 + size + size % 2
+    check_end(data, at)
 
 
 def check_static(data, platform, cpus):
+    """Every member but the symbol table must be an object file for the right platform, and nothing may follow."""
     slices = [data]
     if data[:4] == b"\xca\xfe\xba\xbe":  # a fat file: one library per CPU
         count = struct.unpack_from(">I", data, 4)[0]
-        slices = [data[offset:offset + size] for offset, size in
-                  (struct.unpack_from(">II", data, 16 + 20 * i) for i in range(count))]
+        places = [struct.unpack_from(">II", data, 16 + 20 * i) for i in range(count)]
+        slices = [data[offset:offset + size] for offset, size in places]
+        check_end(data, max((offset + size for offset, size in places), default=8))
     found = set()
     for part in slices:
-        objects = [macho(body) for name, body in archive_members(part) if body[:4] == b"\xcf\xfa\xed\xfe"]
+        members = list(archive_members(part))
+        if members and members[0][0].startswith("__.SYMDEF"):
+            del members[0]
+        other = [name for name, body in members if body[:4] != b"\xcf\xfa\xed\xfe"]
+        if other:
+            raise ValueError(f"members that are not object files: {other[:5]}")
+        objects = [macho(body) for _, body in members]
         cpu = {o[0] for o in objects}
         if len(cpu) != 1 or {o[1] for o in objects} - {platform, None}:
             raise ValueError(f"objects for {sorted(cpu)}, platforms {sorted({o[1] for o in objects}, key=str)}, "

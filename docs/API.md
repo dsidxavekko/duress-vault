@@ -40,7 +40,9 @@ Both `unlock` and `openAdmin` take at least `minUnlockMs`, whatever the outcome.
 refused at once with `InvalidArgument`, before anything is read or counted.
 
 **Lifetime.** A `Vault` keeps the keys derived from the device secret, which together with a copy of the file allow
-offline guessing. Release it when the wallet locks (Kotlin `close()`, Dart `dispose()`, Swift: drop the last reference).
+offline guessing. Call `wipe()` as soon as the operation is done, at the latest when the wallet
+locks; Kotlin `close()` and Dart `dispose()` release it too. In Swift use `wipe()`: when the last reference goes is easy to
+misjudge. An open `Session` keeps working without the `Vault`.
 In Dart, a `Vault`, `Session` or `Admin` must not leave its isolate: Dart refuses to send one through a `SendPort` or to
 return one from `Isolate.run`. Start `Isolate.run` from a function that has no such variable: a closure can capture its
 neighbours, and Dart then refuses to start the isolate.

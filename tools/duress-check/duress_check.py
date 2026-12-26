@@ -1822,7 +1822,7 @@ class Scanner:
         for pos in places[first:first + self.SECRET_USES]:
             if pos >= hi:
                 break
-            after = pos + len(name)
+            after, m = pos + len(name), None
             if re.search(r"(?<![\w.])with\s*\(\s*$", src.skel[max(0, pos - 40):pos]):
                 block = re.match(r"\s*\)\s*(?=\{)", src.skel[after:after + 80])
                 found = bool(block) and self._link_gives(src, "apply", after + block.end())[0]
@@ -1841,8 +1841,72 @@ class Scanner:
             if other and (not fn or other["body"] != fn["body"]) and (
                     name in [p[1] for p in other["params"]] or local.search(src.skel, other["body"][0], pos)):
                 continue
+            if self._comes_too_late(src, name, start, pos, places) or m and m.group(1) == "copy" and \
+                    self._dropped(src, pos, m.end()):
+                continue
             return True
         return False
+
+    OPENS_VAULT = re.compile(r"\b(?:Vault\s*\.\s*)?with(?:File|Storage\w*)\s*$")
+
+    def _comes_too_late(self, src: Source, name: str, start: int, pos: int, places: list[int]) -> bool:
+        """True if a vault is opened with the variable `name`, made at `start`, without what happens to it at `pos`:
+        before it, or after an `if` without `else` that holds it. Only inside one function: elsewhere the order of the
+        calls is not known."""
+        fn = self._func_at(src, start)
+        if not fn or fn != self._func_at(src, pos):
+            return False
+        skipped = self._if_end(src, start, pos)
+        first = bisect.bisect_right(places, start)
+        for use in places[first:first + self.SECRET_USES]:
+            if use >= fn["body"][1]:
+                break
+            if (use < pos or skipped is not None and use >= skipped) and self._opens_vault(src, use, len(name)):
+                return True
+        return False
+
+    def _opens_vault(self, src: Source, use: int, length: int) -> bool:
+        """Whether the name at `use` is, as it is, an argument of `withFile`, `withStorage` or a relative."""
+        if not re.match(r"\s*[,)]", src.skel[use + length:use + length + 80]):
+            return False
+        depth = 0
+        for i in range(use - 1, max(0, use - 600), -1):
+            c = src.skel[i]
+            if c in ")]}":
+                depth += 1
+            elif c in "([{":
+                if depth == 0:
+                    return c == "(" and self.OPENS_VAULT.search(src.skel, max(0, i - 80), i) is not None
+                depth -= 1
+        return False
+
+    def _if_end(self, src: Source, start: int, pos: int) -> int | None:
+        """Where the outermost `if` without `else` ends that holds `pos` and not `start`, or None."""
+        found, at = None, pos
+        for _ in range(8):
+            head = src.statement_start(at)
+            if head <= start:
+                break
+            block = src._innermost(head)[1]
+            if re.match(r"if\b", src.skel[head:at]):
+                if at == pos:  # `if (ready) config.deviceSecret = s`
+                    end = re.compile(r"[;\n}]|\belse\b|$").search(src.skel, pos).start()
+                else:
+                    end = src.group_end(at)
+                if not re.match(r"[\s;}]*else\b", src.skel[end:end + 200]):
+                    found = end
+            if not block or block <= start and src.group_end(block - 1) > start:
+                break
+            at = block - 1
+        return found
+
+    def _dropped(self, src: Source, pos: int, args: int) -> bool:
+        """True if nothing uses the value of the call that starts at `pos` and whose arguments open at `args`: it is a
+        statement, and not the last one of its block, which may be the block's value."""
+        if src.skel[args:args + 1] != "(" or not src.in_block(pos) or src.statement_start(pos) != pos:
+            return False
+        rest = re.compile(r"\s*(\S?)").match(src.skel, src.group_end(args))
+        return rest.group(1) not in ("", "}", ".", "?", "!")
 
     def _check_kdf_config(self, src: Source, start: int, a: int, b: int, full: str) -> None:
         m = self._int_arg(src, a, b, "mCostKib", "m_cost_kib")
@@ -2046,7 +2110,10 @@ class Scanner:
         if stored:
             for pos, m in fields:
                 rest = self.FIELD_REST.match(src.skel, a + m.end()).group(0)
-                if (what := self._row_secret(m.group(1))) and not self.FIELD_PLAIN_TYPE.search(m.group(0) + rest):
+                what = self._row_secret(m.group(1))
+                # A number can hold a PIN, but no seed or key.
+                plain = self.FIELD_FLAG_TYPE if what == "the PIN" else self.FIELD_PLAIN_TYPE
+                if what and not plain.search(m.group(0) + rest):
                     self.add_at("storage-key", src, pos, f"{owner} has a field '{m.group(1)}', which by its name holds "
                                 f"{what}, and is stored on the device: a copy outside the vault defeats it; delete it "
                                 "once the wallet is migrated", severity="warning")
@@ -2062,16 +2129,29 @@ class Scanner:
 
     FIELD_REST = re.compile(r"[^,;\n)]{0,80}")
     FIELD_PLAIN_TYPE = re.compile(r"(?i)\b(?:bool|boolean|int|integer|int32|int64|long|double|float|date|datetime)\b")
+    FIELD_FLAG_TYPE = re.compile(r"(?i)\b(?:bool|boolean|double|float|date|datetime)\b")
+    ROW_KEYS = {"xprv", "tprv", "zprv", "yprv", "wif", "privkey"}
+    ROW_ENCODINGS = {"hex", "bytes", "wif", "base58", "base64", "string", "data"}
 
     def _row_secret(self, name: str) -> str | None:
-        """What a database field holds by its name: the PIN or the seed itself, not a hash or an encrypted copy, a
-        label (`seedLabel`) or a marker on a map (`pinColor`)."""
+        """What a database field holds by its name: the PIN, the seed, a private key or a passphrase itself, not a hash or
+        an encrypted copy, a label (`seedLabel`) or a marker on a map (`pinColor`)."""
         ws = words(name)
         if self.BARE_PROTECTED.search(name):
             return None
         if ws and (ws[-1] in ("pin", "passcode") or ws[-2:] == ["pin", "code"]) and not set(ws) & self.FLOW_NOT_PIN:
             return "the PIN"
-        return "the seed" if _seed_chain([name]) else None
+        if _seed_chain([name]):
+            return "the seed"
+        if set(ws) & SEED_STATE:
+            return None
+        while len(ws) > 1 and ws[-1] in self.ROW_ENCODINGS:  # `privateKeyHex`
+            ws.pop()
+        if ws and ws[-1] == "passphrase":
+            return "a passphrase"
+        if ws and ws[-1] in self.ROW_KEYS or ws[-2:] in (["private", "key"], ["spend", "key"], ["secret", "key"]):
+            return "a private key"
+        return None
 
     # ---- Swift `encode(to:)` and the raw values of its keys
     ENCODE_TO = re.compile(r"\bfunc\s+encode\s*\(\s*to\s+\w+\s*:[^(){}]{0,80}\)\s*(?:throws\s*)?\{")
@@ -2495,7 +2575,8 @@ class Scanner:
         """`File("$path.lock").delete()`, `removeItem(atPath: path + ".lock")`, or a variable that holds such a file."""
         found = self.LOCK_NAME.search(args) or self.LOCK_RECEIVER.search(src.code[max(0, start - 300):start])
         for text in () if found else (chain, re.sub(r"^\s*\w+\s*:", "", args)):
-            if (m := self.PLAIN_NAME.match(text)) and self.LOCK_NAME.search(self._definition(src, m.group(1)) or ""):
+            if (m := self.PLAIN_NAME.match(text)) and self.LOCK_NAME.search(
+                    self._definition_at(src, m.group(1), start) or ""):
                 found = m
         if found:
             self.add_at("lock-file", src, start, f"{full}(…) deletes a lock file")
@@ -4390,6 +4471,24 @@ class Scanner:
         if (name, members) not in cache:
             cache[name, members] = self._find_definition(src, name, members)
         return cache[name, members]
+
+    def _definition_at(self, src: Source, name: str, pos: int) -> str | None:
+        """Like `_definition`, but of several variables with this name the one that is visible at `pos`: the innermost,
+        and there the last one before it."""
+        best, seen = None, False
+        for m in self._around(src, name, self.VAR_DEF + re.escape(name) + r"\s*(?::\s*[\w?<>.]+\s*)?=(?![=>])\s*"):
+            seen = True
+            block = src.in_block(m.start())
+            lo = src._innermost(m.start())[1] if block else 0
+            hi = src.group_end(lo - 1) if lo else len(src.skel)
+            if lo <= pos < hi and (m.start() < pos or src.type_scope(m.start())):
+                best = max(best or (-1, -1, -1), (lo, m.start(), m.end()))
+        if not seen:
+            return self._definition(src, name)
+        fn = self._func_at(src, pos)
+        if best is None or fn and best[1] < fn["body"][0] and name in [p[1] for p in fn["params"]]:
+            return None  # a variable of another function, or hidden by a parameter
+        return src.code[best[2]:self._expr_end(src, best[2])]
 
     def _find_definition(self, src: Source, name: str, members: bool) -> str | None:
         def declared(m: re.Match) -> bool:
