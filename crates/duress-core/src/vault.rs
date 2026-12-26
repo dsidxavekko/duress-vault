@@ -204,7 +204,12 @@ impl Shared {
         // A bad argument is not an attempt: reject it before the file is touched, so it neither counts toward
         // `max_attempts` nor writes.
         check_pin(pin)?;
-        let g = self.guard()?;
+        self.attempt_locked(&self.guard()?, pin)
+    }
+
+    /// [`Shared::attempt`] under a lock the caller already holds, for a caller that goes on reading the same file.
+    /// The caller has checked the PIN with [`check_pin`].
+    fn attempt_locked(&self, g: &Guard<'_>, pin: &[u8]) -> Result<Opened> {
         let mut file = self.load()?;
 
         // Step 2: count the attempt durably before doing any PIN work. The counter saturates at 2^32 - 1; a decoy
@@ -212,13 +217,13 @@ impl Shared {
         // attempt added nothing) is never lowered.
         let before = file.header.failed_attempts;
         file.header.failed_attempts = before.saturating_add(1);
-        self.store(&g, &file)?;
+        self.store(g, &file)?;
 
         // Steps 3–6 change `file` in memory only. Step 7 then writes it exactly once whatever the outcome — a wrong
         // PIN, an auto-wipe, a malformed slot or a broken panic decoy included — so the number of writes never tells
         // an observer which outcome it was.
         let outcome = self.decide(pin, &mut file, before);
-        self.store(&g, &file)?;
+        self.store(g, &file)?;
         outcome
     }
 
@@ -414,10 +419,13 @@ impl Vault {
         // As in `unlock`, a bad argument is not an attempt: no storage access, not even the second read below.
         check_pin(pin)?;
         let opened = self.padded(|| {
-            let attempt = self.shared.attempt(pin);
+            // One lock for the attempt and the directory check, released before the padding sleep. With two, another
+            // process could change the file in between and the right PIN would fail with `Corrupt`.
+            let guard = self.shared.guard()?;
+            let attempt = self.shared.attempt_locked(&guard, pin);
             // Re-read the file for every outcome, not only for the primary, so the number of reads says nothing
             // about which PIN was entered; only the primary's directory is then checked against it.
-            let reread = self.shared.guard().and_then(|_g| self.shared.load());
+            let reread = self.shared.load();
             let o = attempt?;
             if let Some(dir) = &o.dir {
                 check_dir(&reread?, o.index, dir)?;

@@ -16,6 +16,11 @@ PIN is used ([SPEC §10.3](docs/SPEC.md#103-format-migration-full-only-in-a-mana
 
 ## Unreleased
 
+### Fixed
+
+- `open_admin` checks the PIN and the real profile's directory under one storage lock. Before, a change by another
+  process between the two could make the right PIN fail with `Corrupt`; access was never granted by mistake.
+
 ### Documentation
 
 - SPEC §3.1 says that a writer must name the real profile's slot in the `wipe` list of every panic PIN. The library always
@@ -59,6 +64,12 @@ PIN is used ([SPEC §10.3](docs/SPEC.md#103-format-migration-full-only-in-a-mana
   report does not prove.
 - Releases: the check of the packages refuses Android, Linux and macOS dynamic libraries with data appended, a tag must be a
   well-formed version, and release notes no longer rewrite links inside code or escaped brackets.
+- `duress-check` has two new warnings: `lock-file` for code that deletes the vault's lock file, and `profile-text` for a
+  condition on the profile that chooses between two texts. `log-leak` warns about logging the result of an unlock. A
+  `VaultConfig` with only `allowWithoutDeviceSecret: true` is one finding, not two.
+- The README examples close the vault after an unexpected error (Kotlin), keep the session until the wallet locks
+  (Swift) and keep the vault out of backups. The demo says why its panic PIN setup must not be copied.
+- Dart: isolate numbers never repeat, even after 2^31 of them.
 - `duress-check` reads at most 16 MiB of a manifest, resource or project file and reports a larger one as `not-scanned`. Before,
   it read the whole file into memory.
 - CI checks that the Flutter SDK it cloned by tag, or took from the cache, is at the expected commit.

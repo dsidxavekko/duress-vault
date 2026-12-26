@@ -3820,6 +3820,55 @@ class Misses(unittest.TestCase):
             with self.subTest(lang=lang, code=code[:90]):
                 self.assertIn(rule, self.leaks(lang, code))
 
+    def quiet(self, rule, rows):
+        for lang, code in rows:
+            with self.subTest(lang=lang, code=code[:90]):
+                self.assertNotIn(rule, self.leaks(lang, code))
+
+    def test_unlock_outcome_in_logs(self):
+        self.table("log-leak", [
+            ("dart", "void f() => analytics.logEvent(name: 'unlock_result', parameters: {'outcome': outcome});"),
+            ("kt", 'fun f(r: String) { Log.i("w", "unlock result: $r") }'),
+            ("swift", 'func f() { logger.info("unlockOutcome \\(o)") }'),
+        ])
+        self.quiet("log-leak", [
+            ("dart", "void f() => analytics.logEvent(name: 'send_result', parameters: {'outcome': outcome});"),
+            ("kt", 'fun f() { Log.i("w", "unlock screen shown") }'),
+        ])
+
+    def test_lock_file_deleted(self):
+        self.table("lock-file", [
+            ("dart", "Future<void> f(String p) => File('$p.lock').delete();"),
+            ("dart", "void f(String p) { final lock = File('$p.lock'); lock.deleteSync(); }"),
+            ("kt", 'fun f(p: String) { File("$p.lock").delete() }'),
+            ("kt", 'fun f(p: String) { val l = File(p + ".lock"); l.delete() }'),
+            ("swift", 'func f(_ p: String) throws { try FileManager.default.removeItem(atPath: p + ".lock") }'),
+        ])
+        self.quiet("lock-file", [
+            ("dart", "Future<void> f(String p) => File('$p.png').delete();"),
+            ("dart", "void f(String p) { final lock = File('$p.lock'); lock.lockSync(); File(p).deleteSync(); }"),
+            ("kt", 'fun f(p: String) { Log.i("w", "$p.lock"); File(p).delete() }'),
+        ])
+
+    def test_text_that_depends_on_the_profile(self):
+        self.table("profile-text", [
+            ("dart", "final w = Text(p.kind == ProfileKind.decoy ? 'Vault' : 'My Wallet');"),
+            ("swift", 'func f() -> String { return session.isDecoy ? "Vault" : "Mine" }'),
+            ("kt", 'fun f() = if (isDecoy) "Vault" else "My wallet"'),
+            ("js", "export const f = (s) => s.isDecoy ? 'Vault' : 'Mine';"),
+        ])
+        self.quiet("profile-text", [
+            ("dart", "final w = Text(p.isDecoy ? 'Wallet' : 'Wallet');"),
+            ("dart", "final w = showDecoy(dark ? 'a' : 'b');"),
+            ("dart", "final w = Text(\"isDecoy ? 'a' : 'b'\");"),
+            ("kt", 'fun f(ok: Boolean) = if (ok) "Yes" else "No"'),
+            ("kt", 'fun f(ok: Boolean) = showDecoy(if (ok) "a" else "b")'),
+        ])
+
+    def test_a_config_without_a_secret_that_allows_it_is_one_finding(self):
+        found = scan(good_app() | {"lib/x.dart": "final c = VaultConfig(allowWithoutDeviceSecret: true);\n"})
+        self.assertEqual([f.rule for f in found], ["device-secret"])
+
     def test_logs(self):
         self.table("log-leak", [
             ("dart", "void f() => FirebaseCrashlytics.instance.log('decoy opened');"),
