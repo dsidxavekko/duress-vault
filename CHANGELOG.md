@@ -22,7 +22,17 @@ PIN is used ([SPEC §10.3](docs/SPEC.md#103-format-migration-full-only-in-a-mana
 - `open_admin` checks the PIN and the real profile's directory under one storage lock. Before, a change by another
   process between the two could make the right PIN fail with `Corrupt`; access was never granted by mistake.
 
+### Added
+
+- `checkPins` (Rust `check_pins`) checks new PINs before they are used: too short, repeated, a panic PIN within two
+  typing errors of the real or a decoy PIN or sharing its beginning, and, as a warning, runs, repeated blocks and
+  dates. The vault still accepts any non-empty PIN. The demo uses it instead of its own copy of the rule. No format
+  change.
+
 ### Documentation
+
+- INTEGRATION.md §1 shows how to tell that the device key is kept in software only. §3 explains how to prepare for a
+  border by changing the real PIN, and warns against funding a decoy from the real wallet.
 
 - SPEC §3.1 says that a writer must name the real profile's slot in the `wipe` list of every panic PIN. The library always
   did, but the text did not require it, so another implementation could write a panic PIN that wipes nothing.

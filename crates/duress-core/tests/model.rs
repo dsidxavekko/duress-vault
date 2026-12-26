@@ -4,12 +4,21 @@
 //! - the real profile disappears only after a panic PIN, never because of any other operation;
 //! - a panic PIN always wipes exactly its targets and opens its decoy;
 //! - every PIN opens exactly the profile the model says, or is rejected.
+//!
+//! A second model covers the attempt counter with auto-wipe armed: real, decoy, panic and wrong PINs through `unlock`
+//! and `open_admin`. It compares the counter stored in the file after every step. These tests look for counterexamples;
+//! they prove nothing.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
+use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use duress_core::*;
+use hkdf::Hkdf;
 use proptest::prelude::*;
+use sha2::Sha256;
 
 const PINS: [&str; 6] = ["p0", "p1", "p2", "p3", "p4", "p5"];
 
@@ -266,11 +275,155 @@ fn run(ops: Vec<Op>) -> std::result::Result<(), TestCaseError> {
     Ok(())
 }
 
+/// The three PINs of the auto-wipe model and what each of them opens at the moment.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Opens {
+    Real,
+    Decoy,
+    Panic,
+    Nothing,
+}
+
+/// Reference model of the attempt counter, the auto-wipe and the panic PIN.
+#[derive(Debug)]
+struct Attempts {
+    primary: String,
+    decoy: String,
+    panic: String,
+    /// The real profile exists: no panic and no auto-wipe so far.
+    real_alive: bool,
+    /// Auto-wipe has destroyed every slot.
+    wiped: bool,
+    failed: u32,
+    max_attempts: u32,
+}
+
+impl Attempts {
+    fn opens(&self, pin: &str) -> Opens {
+        match pin {
+            _ if self.wiped => Opens::Nothing,
+            p if self.real_alive && p == self.primary => Opens::Real,
+            p if p == self.decoy => Opens::Decoy,
+            p if p == self.panic => Opens::Panic,
+            _ => Opens::Nothing,
+        }
+    }
+
+    /// One attempt, through `unlock` or `open_admin`: both do the same to the file.
+    fn attempt(&mut self, pin: &str) -> Opens {
+        let opens = self.opens(pin);
+        match opens {
+            Opens::Real => self.failed = 0,
+            Opens::Decoy => {}
+            Opens::Panic => self.real_alive = false,
+            Opens::Nothing => {
+                self.failed += 1;
+                if self.max_attempts > 0 && self.failed >= self.max_attempts {
+                    (self.wiped, self.real_alive) = (true, false);
+                }
+            }
+        }
+        opens
+    }
+}
+
+const COUNTED_SECRET: [u8; 32] = [6; 32];
+
+/// `failed_attempts` as stored in the file, read as `docs/SPEC.md` §3 describes it and not through the library.
+fn stored_attempts(st: &MemoryStorage) -> u32 {
+    let file = st.snapshot().unwrap();
+    let mut key = [0u8; 32];
+    Hkdf::<Sha256>::new(Some(b"duress/v1/outer"), &COUNTED_SECRET).expand(b"outer-key", &mut key).unwrap();
+    let inner = XChaCha20Poly1305::new(&key.into())
+        .decrypt(XNonce::from_slice(&file[1..25]), Payload { msg: &file[25..], aad: &file[..1] })
+        .unwrap();
+    u32::from_le_bytes(inner[16..20].try_into().unwrap())
+}
+
+/// A vault with a decoy, a panic PIN and auto-wipe armed. After every step the stored counter must equal the model's:
+/// a wrong PIN counts, only the real PIN resets the count, a decoy or panic PIN leaves it alone, and reaching the limit
+/// wipes everything. After a panic the real PIN is a wrong PIN and the decoy keeps opening. So whoever holds a decoy PIN
+/// gets at most `max_attempts` wrong PINs, in any order.
+fn run_auto_wipe(steps: Vec<u8>, max_attempts: u32) -> std::result::Result<(), TestCaseError> {
+    let st = Arc::new(MemoryStorage::new());
+    let v = Vault::new(
+        st.clone(),
+        VaultOptions {
+            device_secret: Some(COUNTED_SECRET),
+            min_unlock_duration: Duration::ZERO,
+            allow_without_device_secret: false,
+        },
+    );
+    let fast = CreateOptions { kdf: KdfParams { m_cost_kib: 8, t_cost: 1, p_cost: 1 }, max_attempts };
+    let mut admin = v.create(fast, b"primary", Profile::new(b"REAL".to_vec(), vec![])).unwrap();
+    let decoy = admin.add_decoy(b"decoy", Profile::new(b"DECOY".to_vec(), vec![])).unwrap();
+    admin.add_panic(b"panic", decoy, &[]).unwrap();
+    drop(admin);
+
+    let mut m = Attempts {
+        primary: "primary".into(),
+        decoy: "decoy".into(),
+        panic: "panic".into(),
+        real_alive: true,
+        wiped: false,
+        failed: 0,
+        max_attempts,
+    };
+    for (n, kind) in steps.into_iter().enumerate() {
+        // Which PIN is typed: 0 real, 1 decoy, 2 panic, otherwise a wrong one. The panic PIN is rarer, since little
+        // changes after it.
+        let pin = match kind % 8 {
+            0 | 1 => m.primary.clone(),
+            2 | 3 => m.decoy.clone(),
+            4 => m.panic.clone(),
+            _ => format!("wrong{n}"),
+        };
+        match kind / 8 {
+            0 | 1 => {
+                let got = v.unlock(pin.as_bytes()).map(|s| s.secret().to_vec());
+                match m.attempt(&pin) {
+                    Opens::Real => prop_assert_eq!(got.ok(), Some(b"REAL".to_vec())),
+                    Opens::Decoy | Opens::Panic => prop_assert_eq!(got.ok(), Some(b"DECOY".to_vec())),
+                    Opens::Nothing => prop_assert!(matches!(got, Err(Error::InvalidPin))),
+                }
+            }
+            _ => {
+                let got = v.open_admin(pin.as_bytes());
+                if m.attempt(&pin) == Opens::Real {
+                    prop_assert!(got.is_ok());
+                } else {
+                    prop_assert!(matches!(got.err(), Some(Error::InvalidPin)));
+                }
+            }
+        }
+        prop_assert_eq!(stored_attempts(&st), m.failed, "step {}: {:?}", n, m);
+    }
+    // Final sweep, the panic PIN last: whatever happened, the decoy opens unless auto-wipe destroyed it.
+    for pin in [m.decoy.clone(), m.primary.clone(), m.panic.clone(), m.decoy.clone(), m.primary.clone()] {
+        let got = v.unlock(pin.as_bytes()).map(|s| s.secret().to_vec());
+        match m.attempt(&pin) {
+            Opens::Real => prop_assert_eq!(got.ok(), Some(b"REAL".to_vec())),
+            Opens::Decoy | Opens::Panic => prop_assert_eq!(got.ok(), Some(b"DECOY".to_vec())),
+            Opens::Nothing => prop_assert!(matches!(got, Err(Error::InvalidPin))),
+        }
+        prop_assert_eq!(stored_attempts(&st), m.failed, "final: {:?}", m);
+    }
+    Ok(())
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(256))]
 
     #[test]
     fn vault_matches_model(ops in proptest::collection::vec(op(), 1..40)) {
         run(ops)?;
+    }
+
+    #[test]
+    fn auto_wipe_and_panic_match_model(
+        steps in proptest::collection::vec(0u8..24, 1..32),
+        max_attempts in 0u32..8,
+    ) {
+        run_auto_wipe(steps, max_attempts)?;
     }
 }

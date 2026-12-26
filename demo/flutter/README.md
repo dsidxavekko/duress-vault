@@ -65,7 +65,7 @@ instrumentation — see `android/app/src/androidTest/.../MainActivityTest.java`.
 - The wallet locks when the app leaves the screen and after two minutes without a touch. The rule is the same for
   every profile. An unlock that is still running is dropped, and a PIN typed halfway is gone, also for "undo".
 - PINs must have at least 6 digits (`docs/SPEC.md` §10.2). Every new PIN is typed twice, and the panic PIN must be at
-  least three typing errors away from the real and the duress PIN (`lib/pin_rules.dart`).
+  least three typing errors away from the real and the duress PIN and share no beginning with them (`checkPins` of the library).
 - Both encoded profiles must fit before creation. The demo builds all three PINs in a temporary vault in the
   same directory and renames it into place only after setup succeeds. If setup stops early, the demo asks
   before discarding the unfinished file. This assumes a single setup writer and does not repair earlier vaults.

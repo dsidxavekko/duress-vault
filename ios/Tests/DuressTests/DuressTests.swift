@@ -66,6 +66,9 @@ final class DuressTests: XCTestCase {
         XCTAssertThrowsError(try admin.profiles())
         XCTAssertEqual(try secretOf("1379"), "decoy")
         let seed = Data(repeating: 0x42, count: 64)
+        XCTAssertEqual(checkPins(walletPins: [Data("482915".utf8)], panicPins: [Data("246802".utf8)]), [])
+        XCTAssertEqual(checkPins(walletPins: [Data("482915".utf8)], panicPins: [Data("482916".utf8)]),
+                       [PinProblem(rule: .panicTooClose, blocking: true, panic: true, index: 0)])
         XCTAssertEqual(try bip85MnemonicBytesFromSeed(seed: seed, words: 12, index: 1),
                        Data(try bip85MnemonicFromSeed(seed: seed, words: 12, index: 1).utf8))
         XCTAssertTrue(heapWipingEnabled())

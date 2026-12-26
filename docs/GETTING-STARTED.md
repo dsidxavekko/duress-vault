@@ -364,7 +364,8 @@ PINs in total.
 
 Make the decoy believable: its own accounts and settings, some history, a balance the user could plausibly own.
 An empty wallet invites "where is the rest?". So does one that has not been opened or synced since the day it was made:
-advise the owner to use it from time to time.
+advise the owner to use it from time to time, and never to fund it from the real wallet, which links the two on the
+blockchain (INTEGRATION.md §3).
 
 After a panic the vault has no real profile any more: `create` and `openAdmin` fail for good. How the owner sets the
 wallet up again, and why that action must exist in every profile, is in
@@ -411,7 +412,7 @@ animation or database migration that depends on the profile *before* the wallet 
 **After a panic PIN** show the decoy at once and clean nothing up (§4.5).
 
 **Panic PINs and typing errors.** One mistyped digit of the real PIN must not give the panic PIN. Refuse a panic PIN
-that is too close to the real or a decoy PIN; the rule is in INTEGRATION.md §3.
+that is too close to the real or a decoy PIN: [`checkPins`](API.md#checking-new-pins) finds it (INTEGRATION.md §3).
 
 **Existing users.** When an existing wallet adopts the vault, move its current seed and settings into a new vault
 as the real profile. Before deleting the old copies (old Keystore/Keychain entries, preference files), prove that the
