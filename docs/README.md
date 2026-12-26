@@ -12,7 +12,7 @@ Read the first two in order. The rest depends on your platform.
 | [Getting started](GETTING-STARTED.md) | A working integration in Kotlin, Swift or Dart, from install to the checks before you ship |
 | [Integration checklist](INTEGRATION.md) | Everything outside the library that the app must get right: device secret, storage, UI, backups |
 | [Existing Android wallet](ANDROID.md) | The order of work for a native Kotlin wallet that already has a PIN and a seed store |
-| [Swift example](IOS.md) | A runnable test that follows one session on iOS |
+| [Swift example](IOS.md) | Runnable tests that follow one session on iOS and move an existing wallet into a vault |
 | [Flutter demo](../demo/flutter/README.md) | A small app with one lock screen and three PINs |
 | [API reference](API.md) | Every type, method and error, in all languages |
 

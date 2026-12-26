@@ -44,7 +44,8 @@ FRAMEWORK = "DuressFFI.xcframework"
 SLICES = ("ios-arm64", "ios-arm64_x86_64-simulator")
 IOS_FILES = LICENSES | {
     "Package.swift", "Sources/Duress/duress_ffi.swift", "Sources/Duress/PrivacyInfo.xcprivacy",
-    "Tests/DuressTests/DuressTests.swift", "Tests/DuressTests/IntegrationExample.swift", f"{FRAMEWORK}/Info.plist",
+    "Tests/DuressTests/DuressTests.swift", "Tests/DuressTests/IntegrationExample.swift",
+    "Tests/DuressTests/MigrationExample.swift", f"{FRAMEWORK}/Info.plist",
     *(f"{FRAMEWORK}/{arch}/{part}" for arch in SLICES
       for part in ("libduress_ffi.a", "Headers/module.modulemap", "Headers/duress_ffiFFI.h"))}
 DART_REQUIRED = LICENSES | {
