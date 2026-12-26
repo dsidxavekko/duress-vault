@@ -98,9 +98,10 @@ In priority order. 1 and 2 remove most of the risk; 3 and 4 make agent-driven in
      with a copyable prompt, platform choices and handoff checklist.
    - [x] First version: [AGENTS.md](AGENTS.md), with the native Android walk-through [ANDROID.md](ANDROID.md),
      both written from the first integration into a real native Android wallet (Gallium).
-   - [x] [Swift session example](IOS.md) with a file-backed test on the iOS simulator.
-   - [ ] Revise after the first integration by a wallet team's own agent. Expand the Swift example into
-         an end-to-end migration guide for an existing wallet, including device-secret provisioning and recovery.
+   - [x] [Swift session example](IOS.md) with a file-backed test on the iOS simulator, and a
+         [migration example](IOS.md#move-an-existing-wallet) for an existing wallet with recovery from a lost device key.
+   - [ ] Revise after the first integration by a wallet team's own agent. Try the
+         Swift migration in a real app on an iPhone.
 
 ## Later
 

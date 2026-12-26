@@ -91,7 +91,8 @@ def stage(directory):
             aar.writestr(f"jni/{abi}/libduress_ffi.so", elf(abi))
             put(f"dart/native/android/{abi}/libduress_ffi.so", elf(abi))
     for name in ("Package.swift", "Sources/Duress/duress_ffi.swift", "Sources/Duress/PrivacyInfo.xcprivacy",
-                 "Tests/DuressTests/DuressTests.swift", "Tests/DuressTests/IntegrationExample.swift", "DuressFFI.xcframework/Info.plist"):
+                 "Tests/DuressTests/DuressTests.swift", "Tests/DuressTests/IntegrationExample.swift",
+                 "Tests/DuressTests/MigrationExample.swift", "DuressFFI.xcframework/Info.plist"):
         put("ios/" + name)
     for arch, library in (("ios-arm64", static("arm64", IOS)),
                           ("ios-arm64_x86_64-simulator", fat(static("arm64", SIMULATOR), static("x86_64", SIMULATOR)))):
