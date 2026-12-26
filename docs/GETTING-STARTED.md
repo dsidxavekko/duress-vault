@@ -195,6 +195,11 @@ await Isolate.run(() {
 });
 ```
 
+The Swift and Dart snippets leave copies of the device secret and the seed in memory. Wipe the ones you own when the
+wallet locks: `fillRange` on a Dart `Uint8List` (`Isolate.run` copies what it captures, so wipe on both sides), `resetBytes`
+on a Swift `Data` that nothing else holds. `Data` is copy-on-write: while `config` still has the secret, `resetBytes`
+clears a new copy and leaves the old bytes.
+
 `secret` holds whatever the wallet needs to restore itself: BIP-39 entropy or words, a Monero seed, Zcash keys.
 `settings` holds everything else that is per profile (accounts, currency, language, network, labels) — usually
 JSON. Together they may be up to 3,948 bytes (`maxProfileDataLen()`); larger data goes into SDK files (§4.5).
@@ -281,6 +286,15 @@ that depend on the open profile:
 val name = session.blobName("bdk.sqlite")   // 32 hex characters, unique per profile, says nothing
 val key = session.blobKey()                 // 32 bytes; encrypt the file's contents with it
 ```
+
+`blobKey()` is one key for all files of the profile, so derive a key for each file from it: HMAC-SHA256 with the blob key
+as the key and the logical name as the message. Then:
+
+- **A file you replace as a whole:** AES-256-GCM or XChaCha20-Poly1305 with a new random nonce for every write, stored
+  in front of the ciphertext, and the logical name as associated data. If authentication fails, treat the file as damaged.
+- **A database that changes in place:** the database's own encryption, such as SQLCipher with the derived key as a raw key.
+
+Neither notices an older copy of the file that somebody puts back.
 
 Every profile should have the same set of files of similar size, written in random order (INTEGRATION.md §2). After
 a panic the real profile's files are unreadable, because their key disappeared with the slot. Leave them: the app cannot
