@@ -186,6 +186,12 @@ class Bindings(unittest.TestCase):
             v.unlock(b"2")
         self.assertGreaterEqual(time.monotonic() - t, 0.1)
 
+    def test_check_pins(self):
+        self.assertEqual(d.check_pins([b"482915", b"135791"], [b"246802"]), [])
+        found = d.check_pins([b"482915", b"111111"], [b"482916"])
+        self.assertEqual([(p.rule, p.blocking, p.panic, p.index) for p in found],
+                         [(d.PinRule.PREDICTABLE, False, False, 1), (d.PinRule.PANIC_TOO_CLOSE, True, True, 0)])
+
     def test_bip85(self):
         self.assertEqual(d.coldcard_decoy_index(24, 1), 1001)
         words = d.bip85_mnemonic_from_seed(bytes(64), 12, 0).split()

@@ -269,6 +269,23 @@ fn mnemonic_bytes_match_the_string_and_heap_wiping_is_reported() {
 }
 
 #[test]
+fn pin_rules_reach_the_bindings() {
+    let pins = |p: &[&str]| p.iter().map(|x| x.as_bytes().to_vec()).collect::<Vec<_>>();
+    assert_eq!(check_pins(pins(&["482915", "135791"]), pins(&["246802"])), []);
+    let problem = |rule, blocking, panic, index| PinProblem { rule, blocking, panic, index };
+    assert_eq!(
+        check_pins(pins(&["4829157306", "123456"]), pins(&["246802", "482915", "123457", "2468", "246802"])),
+        [
+            problem(PinRule::Predictable, false, false, 1),
+            problem(PinRule::PanicPrefix, true, true, 1),
+            problem(PinRule::PanicTooClose, true, true, 2),
+            problem(PinRule::TooShort, true, true, 3),
+            problem(PinRule::Repeated, true, true, 4),
+        ]
+    );
+}
+
+#[test]
 fn bip85_helpers() {
     let seed = vec![0x42; 64];
     let m = bip85_mnemonic_from_seed(seed.clone(), 12, 0).unwrap();

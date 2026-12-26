@@ -41,6 +41,7 @@ pub mod conformance;
 mod crypto;
 mod error;
 mod format;
+mod pin_policy;
 mod storage;
 mod vault;
 
@@ -124,6 +125,7 @@ pub mod fuzzing {
 
 pub use error::{Error, Result};
 pub use format::{KdfParams, FILE_LEN, MAX_PROFILE_DATA_LEN, MAX_SESSION_ROTATIONS, SLOT_COUNT, V2_FILE_LEN};
+pub use pin_policy::{check_pins, PinProblem, PinRule, MIN_PANIC_PIN_DISTANCE, MIN_PIN_LEN};
 pub use storage::{FileStorage, InProcessLock, LockFile, MemoryStorage, Storage, StorageLock};
 pub use vault::{
     Admin, CreateOptions, PinTarget, Profile, ProfileId, ProfileInfo, ProfileKind, Session, Vault, VaultOptions,

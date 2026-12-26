@@ -1,7 +1,10 @@
 package io.duress
 
+import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyInfo
 import android.security.keystore.KeyProperties
+import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
@@ -13,6 +16,8 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import javax.crypto.KeyGenerator
 import javax.crypto.Mac
+import javax.crypto.SecretKey
+import javax.crypto.SecretKeyFactory
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -23,12 +28,15 @@ import uniffi.duress_ffi.CheckOutcome
 import uniffi.duress_ffi.CreateConfig
 import uniffi.duress_ffi.DuressException
 import uniffi.duress_ffi.KdfConfig
+import uniffi.duress_ffi.PinProblem
+import uniffi.duress_ffi.PinRule
 import uniffi.duress_ffi.Profile
 import uniffi.duress_ffi.ProfileKind
 import uniffi.duress_ffi.Vault
 import uniffi.duress_ffi.VaultConfig
 import uniffi.duress_ffi.VaultStorage
 import uniffi.duress_ffi.bip85MnemonicBytesFromSeed
+import uniffi.duress_ffi.checkPins
 import uniffi.duress_ffi.checkStorage
 import uniffi.duress_ffi.bip85MnemonicFromSeed
 import uniffi.duress_ffi.coldcardDecoyIndex
@@ -200,6 +208,15 @@ class DuressInstrumentedTest {
                 .doFinal("duress/v1/device-secret".toByteArray())
         }
 
+        @Synchronized
+        fun isSoftwareOnly(): Boolean {
+            val key = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.getKey(ALIAS, null) as SecretKey
+            val info = SecretKeyFactory.getInstance(key.algorithm, "AndroidKeyStore")
+                .getKeySpec(key, KeyInfo::class.java) as KeyInfo
+            return if (Build.VERSION.SDK_INT >= 31) info.securityLevel == KeyProperties.SECURITY_LEVEL_SOFTWARE
+            else @Suppress("DEPRECATION") !info.isInsideSecureHardware
+        }
+
         fun delete() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(ALIAS)
     }
 
@@ -213,6 +230,8 @@ class DuressInstrumentedTest {
         val secret = TestDeviceSecret.get(file)
         assertEquals(32, secret.size)
         assertTrue("device secret must be stable", secret.contentEquals(TestDeviceSecret.get(file)))
+        // Only that the level can be read: an emulator may keep the key in software.
+        Log.i("Duress", "device key in software only: ${TestDeviceSecret.isSoftwareOnly()}")
 
         Vault.withFile(file.path, VaultConfig(secret, 0uL)).create(fast, b("2580"), prof("real"))
         assertEquals(vaultFileLen().toLong(), file.length())
@@ -392,6 +411,15 @@ class DuressInstrumentedTest {
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun checkPinsFindsAPanicPinOneTypingErrorAway() {
+        assertEquals(emptyList<PinProblem>(), checkPins(listOf(b("482915"), b("135791")), listOf(b("246802"))))
+        assertEquals(
+            listOf(PinProblem(PinRule.PANIC_TOO_CLOSE, blocking = true, panic = true, index = 0u)),
+            checkPins(listOf(b("482915")), listOf(b("482916"))),
+        )
     }
 
     @Test

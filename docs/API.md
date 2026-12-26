@@ -68,7 +68,8 @@ The KDF parameters are stored in the file and fixed at creation.
 
 **What the library leaves to the app.** It accepts any non-empty PIN, any KDF inside the bounds above and any
 `minUnlockMs`, because tests and measurements need low values. The wallet chooses and enforces them: PINs of at least
-6 digits for every profile (`INTEGRATION.md` §3), the KDF defaults unless measured on the slowest supported phone,
+6 digits for every profile (`checkPins` reports shorter ones; `INTEGRATION.md` §3), the KDF defaults unless measured
+on the slowest supported phone,
 and `minUnlockMs` above the slowest unlock. `duress-check` reports `minUnlockMs: 0` as an error and lower literals,
 a `KdfConfig` below the defaults and `Vault.withStorage` as warnings (`tools/duress-check/README.md`); a PIN length
 rule in UI code it cannot see.
@@ -176,11 +177,32 @@ For the screen your app shows, see [INTEGRATION.md §3](INTEGRATION.md#3-ui-beha
 | --- | --- | --- |
 | `bip85MnemonicFromSeed(seed, words, index)` | `String` | BIP-85 BIP-39 child (12, 18 or 24 words) of a 64-byte BIP-39 seed; `InvalidArgument` for any other length. A `String` cannot be wiped: prefer the next one. |
 | `bip85MnemonicBytesFromSeed(seed, words, index)` | bytes | The same phrase as UTF-8 bytes (words separated by single spaces), which the app can wipe after use. |
+| `checkPins(walletPins, panicPins)` | list of `PinProblem` | Checks new PINs before they are used ([below](#checking-new-pins)). |
 | `heapWipingEnabled()` | `bool` | Whether this build zeroes the Rust heap before freeing it (the default). `false` in a build made with `--no-default-features`, e.g. an iOS app that links another Rust static library (INTEGRATION.md §2). |
 | `coldcardDecoyIndex(words, n)` | index | Coldcard-compatible decoy index, `n` = 1…3 (1001–1003 for 24 words, 2001–2003 for 12). |
 | `vaultFileLen()` | `16637` | Default v1 size, even when called from a v2-capable build. |
 | `maxProfileDataLen()` | `3948` | Limit for `secret` + `settings`. |
 | `checkStorage(storage, reopen, lockPath, threads)` | list of `StorageCheck` | Checks a `VaultStorage` implementation on a new, empty location ([below](#checking-an-implementation)). |
+
+### Checking new PINs
+
+`checkPins(walletPins, panicPins)` compares PINs the user has just typed. `walletPins` are those that wipe nothing (the
+real PIN and the decoy PINs), `panicPins` the panic PINs. It returns one `PinProblem` (`rule`, `blocking`, `panic`,
+`index`) per rule and PIN; an empty list means no problem. `index` counts in `panicPins` if `panic` is true, otherwise
+in
+`walletPins`.
+
+| `rule` | `blocking` | Meaning |
+| --- | --- | --- |
+| `TooShort` | yes | Fewer than 6 characters. |
+| `Repeated` | yes | The same as an earlier PIN in the call. |
+| `PanicTooClose` | yes | A panic PIN fewer than three typing errors away from a PIN in `walletPins`. |
+| `PanicPrefix` | yes | A panic PIN that begins with a PIN in `walletPins`, or the other way round: confirming too early gives the other one. |
+| `Predictable` | no | One digit repeated, a run (345678), a short block repeated (121212) or a calendar date. About one 6-digit PIN in ten is a date in some notation, so warn and let the user decide. |
+
+The function reads no vault and stores nothing. `create`, `addDecoy`, `addPanic` and the PIN changes do not call it.
+Compare PINs only on management screens: for `Session.changePin` pass the new PIN alone, because an answer that depends
+on other profiles would show that they exist.
 
 ## VaultStorage (implemented by the app)
 

@@ -661,6 +661,62 @@ pub fn max_profile_data_len() -> u64 {
     core::MAX_PROFILE_DATA_LEN as u64
 }
 
+// ---------------------------------------------------------------- PIN rules
+
+/// What is wrong with a PIN. `Predictable` is a warning the user may ignore; the app should refuse the others.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum PinRule {
+    /// Fewer than 6 characters.
+    TooShort,
+    /// The same as an earlier PIN in the call.
+    Repeated,
+    /// A panic PIN fewer than three typing errors away from a PIN that wipes nothing.
+    PanicTooClose,
+    /// A panic PIN that begins with a PIN that wipes nothing, or the other way round.
+    PanicPrefix,
+    /// One digit repeated, a run such as 345678, a short block repeated, or a calendar date.
+    Predictable,
+}
+
+/// One finding of `check_pins`. `index` counts in `panic_pins` if `panic` is true, otherwise in `wallet_pins`.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct PinProblem {
+    pub rule: PinRule,
+    /// Whether the app should refuse the PIN rather than warn.
+    pub blocking: bool,
+    pub panic: bool,
+    pub index: u32,
+}
+
+/// Checks PINs the user has just typed, before they are used. `wallet_pins` are those that wipe nothing (the real PIN and
+/// every decoy PIN), `panic_pins` the panic PINs. An empty list means no problem. It reads no vault and stores nothing,
+/// so it knows only the PINs in the call.
+///
+/// Compare PINs only on management screens, opened with the real PIN. For a PIN change from a session pass the new PIN
+/// alone: an answer that depends on other profiles would show that they exist.
+#[uniffi::export]
+pub fn check_pins(wallet_pins: Vec<Vec<u8>>, panic_pins: Vec<Vec<u8>>) -> Vec<PinProblem> {
+    let (wallet, panic) = (Zeroizing::new(wallet_pins), Zeroizing::new(panic_pins));
+    core::check_pins(
+        &wallet.iter().map(Vec::as_slice).collect::<Vec<_>>(),
+        &panic.iter().map(Vec::as_slice).collect::<Vec<_>>(),
+    )
+    .into_iter()
+    .map(|p| PinProblem {
+        rule: match p.rule {
+            core::PinRule::TooShort => PinRule::TooShort,
+            core::PinRule::Repeated => PinRule::Repeated,
+            core::PinRule::PanicTooClose => PinRule::PanicTooClose,
+            core::PinRule::PanicPrefix => PinRule::PanicPrefix,
+            core::PinRule::Predictable => PinRule::Predictable,
+        },
+        blocking: p.rule.is_blocking(),
+        panic: p.panic,
+        index: p.index as u32,
+    })
+    .collect()
+}
+
 // ---------------------------------------------------------------- storage conformance
 
 /// How one storage check ended.

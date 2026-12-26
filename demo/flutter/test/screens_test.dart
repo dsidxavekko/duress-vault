@@ -337,6 +337,7 @@ void main() {
         '842951',
         '135792',
         '135719',
+        '4829157306', // begins with the real PIN
       ]) {
         final submitted = await _submitSetup(tester, {
           'panicPin': pin,

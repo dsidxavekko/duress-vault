@@ -42,8 +42,8 @@ AAR_FILES = {"AndroidManifest.xml", "classes.jar", "proguard.txt", "R.txt",
 # its helpers by a prefix; everything else is listed, so a new public type must be added here.
 GENERATED_CLASSES = (
     "Admin", "CheckOutcome", "CreateConfig", "Disposable", "DuressException", "Duress_ffiKt", "ForeignBytes",
-    "IntegrityCheckingUniffiLib", "InternalException", "KdfConfig", "NoHandle", "Profile", "ProfileInfo", "ProfileKind", "RustBuffer", "Session",
-    "StorageCheck", "StorageException", "Vault", "VaultConfig", "VaultStorage", "VaultStorageImpl", "AdminInterface", "SessionInterface",
+    "IntegrityCheckingUniffiLib", "InternalException", "KdfConfig", "NoHandle", "PinProblem", "PinRule", "Profile",
+    "ProfileInfo", "ProfileKind", "RustBuffer", "Session", "StorageCheck", "StorageException", "Vault", "VaultConfig", "VaultStorage", "VaultStorageImpl", "AdminInterface", "SessionInterface",
     "VaultInterface")
 CHECK_CLASSES = ("CheckReportKt", "PinScenarioKt", "ScenarioReport", "ScenarioScreen", "ScenarioStep", "TimingCheckKt",
                  "TimingPair", "TimingReport")

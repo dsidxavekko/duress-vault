@@ -71,8 +71,26 @@ object DeviceSecret {
             gen.init(spec(strongBox = false)); gen.generateKey()
         }
     }
+
+    // True if the phone keeps the key in software only, as the system reports it. Call it after get().
+    @Synchronized
+    fun isSoftwareOnly(): Boolean {
+        val key = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.getKey(ALIAS, null) as SecretKey
+        val info = SecretKeyFactory.getInstance(key.algorithm, "AndroidKeyStore")
+            .getKeySpec(key, KeyInfo::class.java) as KeyInfo
+        return if (Build.VERSION.SDK_INT >= 31) info.securityLevel == KeyProperties.SECURITY_LEVEL_SOFTWARE
+        else @Suppress("DEPRECATION") !info.isInsideSecureHardware
+    }
 }
 ```
+
+**Check where the key lives.** Call `isSoftwareOnly()` when the vault is created. If it is true, warn the user, before
+decoys are offered, that someone who copies the phone's storage may be able to guess the PINs elsewhere. Do not
+require StrongBox: many phones have only a TEE (three of the four this project measured), and a TEE key does not
+leave with a copy of the storage either. The answer is what the system reports, so it proves nothing on a modified system. It is the same
+for every profile; show the warning in all of them or only during setup, and do not log it. The key stays in hardware,
+but the secret made with it does not: the app holds those 32 bytes in memory while it uses the vault. The library sees
+only the bytes and cannot check where they came from.
 
 `@Synchronized` covers every thread of the process. If the app runs code in several processes (`android:process`),
 fetch the device secret in one of them only.
@@ -143,6 +161,9 @@ printf '3039301306072a8648ce3d020106082a8648ce3d03010703220002%s' "$x" | xxd -r 
 >   and the old Keychain item only after the user has confirmed having the backup and the new vault works.
 > - A copy of the old file and item taken earlier can still be attacked. If that may have happened, the funds belong
 >   in a wallet with a new seed.
+
+`SecureEnclave.isAvailable` tells which recipe a device can use. If it is false, only the option below is left: give the
+same warning as for a software key on Android.
 
 A simpler and weaker option is 32 random bytes in the Keychain with `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`
 (not included in backups and not moved to another device). Whoever extracts that item from the phone has the secret.
@@ -307,8 +328,10 @@ profile is open (A5, out of scope).
     Apple does not document whether the system keyboard learns from such fields.
 - **PINs of at least 6 digits** for every profile (real, decoy, panic). The default 750 ms minimum includes
   Argon2id and storage work. Slower operations take their full elapsed time (SPEC §10.2).
-  The library does not enforce this (it accepts any non-empty PIN): check the length in the app before `create`,
-  `addDecoy`, `addPanic` and every PIN change. Likewise keep `KdfConfig` and `minUnlockMs` at their defaults unless
+  The vault does not enforce this (it accepts any non-empty PIN): check the length in the app before `create`,
+  `addDecoy`, `addPanic` and every PIN change, for example with [`checkPins`](API.md#checking-new-pins). It also
+  reports PINs that are easy to guess (123456, 121212, dates) as a warning. Likewise keep `KdfConfig` and
+  `minUnlockMs` at their defaults unless
   you measured (`docs/API.md`, "What the library leaves to the app").
 - **"Change PIN" in every profile (v2 preview).** If any profile offers it through `Session.changePin`, every profile
   must offer it, with the same screens. Offer it only in vaults that were migrated right after creation; a v1 vault,
@@ -318,12 +341,13 @@ profile is open (A5, out of scope).
   unlocks, shared by all profiles, so do not call it on your own (for example to test a PIN). See
   [API.md](API.md#pin-changes-from-a-session).
 - **A panic PIN must not be a typing error away from another PIN.** Nothing asks for confirmation, by design, so a
-  mistyped real PIN that happens to be the panic PIN wipes the wallet. The library does not check this. Before
-  `addPanic`, while the app still holds the real PIN that was just typed, refuse a panic PIN that does not differ from
-  the real PIN and from every decoy PIN in at least three positions, or that is one of them with two neighbouring digits
-  swapped or a digit left out or doubled. For a decoy PIN set up earlier, ask for it again or remind the owner. Ask
-  for every new PIN twice. When the real or a decoy PIN changes later, the app cannot compare it with the panic PIN, so
-  show the rule again.
+  mistyped real PIN that happens to be the panic PIN wipes the wallet. Before `create`, `addDecoy`, `addPanic` and
+  every admin PIN change, pass the PINs that were just typed to [`checkPins`](API.md#checking-new-pins) and refuse
+  them if any problem is `blocking`. A panic PIN must be at least three typing errors (a wrong, missing, extra or
+  swapped digit) away from the real PIN and every decoy PIN, and neither may begin with the other. The function knows
+  only the PINs it gets: `addPanic` itself checks nothing but equality. For a decoy PIN set up earlier, ask for it
+  again or remind the owner. Ask for every new PIN twice. When the real or a decoy PIN changes later, the app cannot
+  compare it with the panic PIN, so show the rule again.
 - **Manual PIN confirmation** (an "OK" button), no automatic check on the N-th digit — otherwise PIN length reveals
   the profile.
 - **The same unlock time.** The library already equalises timing (`min_unlock_duration`); do not add profile-dependent
@@ -379,6 +403,36 @@ profile is open (A5, out of scope).
   "decoy".
 - **A decoy nobody uses looks like one.** When creating it, copy language, currency, theme and node settings from the
   real profile, advise the owner to open it from time to time, and show no "last opened" or "last synced" date.
+- **A decoy needs real money and real history.** Tell the owner to put a small amount in it well before it is needed
+  and to use it now and then. **Never fund it from the real wallet**, and never send change or a refund between the
+  two: the payment links both on the blockchain for good. Money bought or received separately does not. Do not draw
+  invented transactions: anyone can compare the addresses with the blockchain. The app can remind the owner of this
+  when the decoy is made, but must store no "decoy funded" flag.
+
+### Before a border or a checkpoint
+
+The library has no travel mode, and an app should not store one: a "travel mode is on" flag proves that there is
+something to hide. Changing the real PIN gives the same effect without a trace that depends on it:
+
+1. Before the trip the owner changes the real PIN (`changePrimaryPin`) to a long random number, 16 digits or more, and
+   keeps it somewhere that does not cross the border, or with someone they trust. The short PIN from then on is a
+   wrong PIN like any other. Only the decoy PIN is carried.
+2. After the trip they change it back.
+
+A long PIN also makes guessing far slower if the phone is copied together with the use of its device key. Digits only,
+so that it fits the same PIN field as every other PIN. Say this on the screen that offers it:
+
+- Losing the long PIN loses the real profile on this phone. Check the recovery phrase first.
+- With auto-wipe on, the old PIN typed out of habit counts as a wrong PIN, and the decoy PIN does not reset the count.
+  Turn auto-wipe off for the trip.
+- Compare the new PIN with the panic PIN again (`checkPins`), on the way out and on the way back.
+- It does not help an owner who knows the long PIN and is forced to say it. Old copies of the file still open with the
+  old PIN.
+- The strongest and cheapest step stays: turn the phone off before the checkpoint (§7).
+
+The screen belongs with the management functions, which need the real PIN and so are refused in a decoy
+([GETTING-STARTED.md §5](GETTING-STARTED.md#5-things-that-are-easy-to-get-wrong)). In a v2 vault `Session.changePin`
+works in every profile and does not have this problem.
 
 ### Testing the experimental v2 migration
 
