@@ -61,6 +61,9 @@ change the format ([SPEC §10.3](docs/SPEC.md#103-format-migration)).
 - `duress-check` also finds a PIN, seed or key kept in a Java entity, a WatermelonDB column or an SQL `CREATE TABLE` or
   `ALTER TABLE` statement, profile words in fields of Java entities, and a seed in a `UITextView` that the class
   declares in another file or inherits.
+- `duress-check` follows an SQL statement joined from several strings and constants, and reads Java records, SQLDelight
+  `.sq` and `.sqm` files, text views of another object (`cell.phraseView`) and the PIN and seed fields of storyboards
+  and `.xib` files. A text view whose selection is turned off in the storyboard is no longer reported.
 - The PIN scenario (Dart and Kotlin) can compare the currency, language and network of the decoy with those of the real
   wallet: pass them as `ScenarioScreen.settings`. Without them the report has a note.
 
