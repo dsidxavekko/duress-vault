@@ -202,13 +202,15 @@ final profile = await Isolate.run(() {
 
 ```rust
 // Rust
-use duress_core::{CreateOptions, FileStorage, Profile, Vault, VaultOptions};
+use duress_core::{check_pins, CreateOptions, FileStorage, Profile, Vault, VaultOptions};
 
 // The directory holds only the vault and is excluded from backups.
 let vault = Vault::new(FileStorage::new("files/s/c7"), VaultOptions {
     device_secret: Some(secret_from_keystore()),
     ..Default::default()
 });
+// The vault itself refuses only equal PINs. In an app, show what is wrong and ask for another PIN.
+assert!(!check_pins(&[b"482915", b"135791"], &[b"246802"]).iter().any(|p| p.rule.is_blocking()));
 let mut admin = vault.create(CreateOptions::default(), b"482915", Profile::new(real_seed, settings))?;
 let decoy = admin.add_decoy(b"135791", Profile::new(decoy_seed, decoy_settings))?;
 // Only after a warning and a check of some words of the recovery phrase: this PIN destroys the real profile.
@@ -222,6 +224,8 @@ let session = vault.unlock(pin)?; // does not reveal which profile is open
 Add decoys and panic PINs from a management session opened with the real PIN:
 
 ```kotlin
+// The vault itself refuses only equal PINs. Show what is wrong and ask for another PIN.
+if (checkPins(listOf(realPin, decoyPin), listOf(panicPin)).any { it.blocking }) return
 val admin = vault.openAdmin(realPin)
 try {
     val decoyId = admin.addDecoy(decoyPin, Profile(decoySeed, decoySettingsJson))

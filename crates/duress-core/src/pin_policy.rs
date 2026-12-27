@@ -96,23 +96,39 @@ fn chars(pin: &[u8]) -> Zeroizing<Vec<char>> {
 }
 
 /// The number of typing errors that turn `a` into `b`: a wrong, a missing or an extra character, or two neighbours
-/// swapped, count one each (optimal string alignment).
+/// swapped, count one each, also when a character is typed between the swapped ones (Damerau-Levenshtein distance; the
+/// simpler optimal string alignment counts that case as three).
 fn distance(a: &[char], b: &[char]) -> usize {
-    let mut before: Vec<usize> = Vec::new();
-    let mut last: Vec<usize> = (0..=b.len()).collect();
+    // rows[i][j] is the distance between the first i characters of `a` and the first j of `b`.
+    let mut rows: Vec<Vec<usize>> = vec![(0..=b.len()).collect()];
+    // For each character of `b`, the last earlier row (from 1) whose character of `a` equals it; 0 if there is none.
+    let mut last_row = vec![0; b.len()];
     for i in 1..=a.len() {
         let mut row = vec![i];
+        // The last earlier column (from 1) whose character of `b` equals a[i - 1]; 0 if there is none.
+        let mut last_col = 0;
         for j in 1..=b.len() {
-            let wrong = last[j - 1] + usize::from(a[i - 1] != b[j - 1]);
-            let mut d = wrong.min(last[j] + 1).min(row[j - 1] + 1);
-            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
-                d = d.min(before[j - 2] + 1);
+            let same = a[i - 1] == b[j - 1];
+            let wrong = rows[i - 1][j - 1] + usize::from(!same);
+            let mut d = wrong.min(rows[i - 1][j] + 1).min(row[j - 1] + 1);
+            let (k, l) = (last_row[j - 1], last_col);
+            if k > 0 && l > 0 {
+                // a[k - 1] and a[i - 1] swapped, what stood between them removed, what stands there in `b` typed.
+                d = d.min(rows[k - 1][l - 1] + (i - k - 1) + 1 + (j - l - 1));
             }
             row.push(d);
+            if same {
+                last_col = j;
+            }
         }
-        before = std::mem::replace(&mut last, row);
+        for (seen, c) in last_row.iter_mut().zip(b) {
+            if *c == a[i - 1] {
+                *seen = i;
+            }
+        }
+        rows.push(row);
     }
-    last[b.len()]
+    rows[a.len()][b.len()]
 }
 
 /// Only PINs of ASCII digits are judged: this is no password meter.
@@ -182,6 +198,51 @@ mod tests {
             assert_eq!(close, (1..3).contains(&errors), "{typed}");
         }
         assert_eq!(distance(&chars(b""), &chars(b"123")), 3);
+    }
+
+    /// Every PIN that one typing error makes of `pin`, and `pin` itself.
+    fn slips(pin: &str) -> std::collections::BTreeSet<String> {
+        let pin: Vec<char> = pin.chars().collect();
+        let mut out = std::collections::BTreeSet::new();
+        let mut add = |edit: &dyn Fn(&mut Vec<char>)| {
+            let mut typed = pin.clone();
+            edit(&mut typed);
+            out.insert(typed.into_iter().collect());
+        };
+        for i in 0..=pin.len() {
+            for digit in '0'..='9' {
+                add(&|p| p.insert(i, digit));
+                if i < pin.len() {
+                    add(&|p| p[i] = digit);
+                }
+            }
+            if i < pin.len() {
+                add(&|p| {
+                    p.remove(i);
+                });
+            }
+            if i + 1 < pin.len() {
+                add(&|p| p.swap(i, i + 1));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn every_panic_pin_within_two_typing_errors_is_refused() {
+        // 48 swapped, then a digit typed between the two or one between them left out.
+        assert_eq!(rules(&["482915"], &["8042915"]), [(PinRule::PanicTooClose, true, 0)]);
+        assert_eq!(rules(&["8042915"], &["482915"]), [(PinRule::PanicTooClose, true, 0)]);
+        // Different digits, a repeated digit, a repeated block.
+        for real in ["482915", "448291", "121314"] {
+            let one = slips(real);
+            for typed in one.iter().flat_map(|p| slips(p)).filter(|p| p != real) {
+                let errors = if one.contains(&typed) { 1 } else { 2 };
+                assert_eq!(distance(&chars(real.as_bytes()), &chars(typed.as_bytes())), errors, "{real} {typed}");
+                let found = check_pins(&[real.as_bytes()], &[typed.as_bytes()]);
+                assert!(found.iter().any(|x| x.rule == PinRule::PanicTooClose), "{real} {typed}");
+            }
+        }
     }
 
     #[test]
