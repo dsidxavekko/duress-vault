@@ -56,7 +56,14 @@ class FakeApp {
     this.secondPanicBreaksDecoy = false,
     this.panicOnlyInMemory = false,
     this.leftoverAfterRejection = false,
+    this.realSettings = const {},
+    this.decoySettings = const {},
+    this.panicSettings,
   });
+
+  /// What the wallet screen says about the owner's choices; [panicSettings] when the panic PIN opened the decoy.
+  final Map<String, String> realSettings, decoySettings;
+  final Map<String, String>? panicSettings;
 
   /// Bug (a) when false: panic opens the decoy but leaves the real profile.
   final bool panicWipes;
@@ -149,6 +156,9 @@ class FakeApp {
       wallet: wallet,
       layout: '$walletLayout$extra$late',
       message: pin == panicPin ? panicMessage : null,
+      settings: profile == 'real'
+          ? realSettings
+          : (pin == panicPin ? panicSettings : null) ?? decoySettings,
     );
   }
 
@@ -480,6 +490,56 @@ void main() {
     });
   });
 
+  group('settings of the decoy', () {
+    const name = 'decoy has the settings of the real wallet';
+    const owner = {'currency': 'EUR', 'language': 'uk', 'network': 'mainnet'};
+    const other = {'currency': 'USD', 'language': 'uk', 'network': 'mainnet'};
+
+    test('the same as in the real wallet: one more check', () async {
+      final report = await FakeApp(
+        realSettings: owner,
+        decoySettings: owner,
+      ).run();
+      expect(report.passed, isTrue, reason: report.format());
+      expect(report.steps.map((s) => s.name), contains(name));
+      expect(report.steps, hasLength(16));
+      expect(report.notes, isNot(contains(startsWith('no settings'))));
+    });
+
+    for (final (what, app, detail) in [
+      (
+        'another currency',
+        FakeApp(realSettings: owner, decoySettings: other),
+        'real wallet → decoy: currency: "EUR" → "USD"',
+      ),
+      (
+        'another currency after the panic',
+        FakeApp(
+          realSettings: owner,
+          decoySettings: owner,
+          panicSettings: other,
+        ),
+        'real wallet → decoy after panic: currency: "EUR" → "USD"',
+      ),
+      (
+        'a value only in the real wallet',
+        FakeApp(realSettings: const {'network': 'mainnet'}),
+        'real wallet → decoy: network: "mainnet" → (absent)',
+      ),
+      (
+        'a value only in the decoy',
+        FakeApp(decoySettings: const {'network': 'mainnet'}),
+        'real wallet → decoy: network: (absent) → "mainnet"',
+      ),
+    ]) {
+      test('$what fails exactly this check', () async {
+        final report = await app.run();
+        expect(failedNames(report), {name});
+        expect(report.steps.firstWhere((s) => s.name == name).detail, detail);
+      });
+    }
+  });
+
   test('notes name what the run could not see', () async {
     final report = await FakeApp(
       writesUnlockTime: true,
@@ -488,6 +548,7 @@ void main() {
       'ignoreStateKeys "*_at" hid 1 state keys: pref:unlocked_at',
       'no restart: a panic that is lost when the app restarts is not seen',
       'no baseline: the wallet was not compared with an install without a decoy',
+      'no settings: the currency, language and network of the decoy were not compared with the real wallet',
       'no baselineState: the app state was not compared with an install without a decoy',
     ]);
     expect(report.format(), contains('\nNOTE  no restart: '));

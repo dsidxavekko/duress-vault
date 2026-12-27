@@ -4680,5 +4680,142 @@ class StoredSecretsEncodersAndTextViews(unittest.TestCase):
                 self.assertLess(time.monotonic() - start, 10)
 
 
+class PinCheckAndMoreStores(unittest.TestCase):
+    """`addPanic` without `checkPins`, and secrets or flags in Java entities, SQL and WatermelonDB."""
+    JAVA = "android/app/src/main/java/w/Row.java"
+    KT = "android/app/src/main/kotlin/w/W.kt"
+
+    def found(self, files, rule="storage-key"):
+        app = good_app()
+        app.update({rel: textwrap.dedent(text) for rel, text in files.items()})
+        return [(f.line, f.severity) for f in scan(app) if f.rule == rule and f.path in files]
+
+    def test_add_panic_without_check_pins(self):
+        dart = "import 'package:duress/duress.dart';\nvoid f(Admin a) {\n  a.addPanic(pin: p, opens: d, alsoWipe: []);\n}\n"
+        kt = "import io.duress.*\nfun f(a: Admin) {\n    a.addPanic(p, d, emptyList())\n}\n"
+        swift = "import Duress\nfunc f(a: Admin) throws {\n  try a.addPanic(pin: p, opens: d, alsoWipe: [])\n}\n"
+        chained = "import io.duress.*\nfun f(v: Vault) {\n    v.openAdmin(p)\n        .addPanic(q, d, emptyList())\n}\n"
+        for rel, text, line in (("lib/a.dart", dart, 3), (self.KT, kt, 3), ("ios/Runner/A.swift", swift, 3),
+                                (self.KT, chained, 4)):
+            with self.subTest(text):
+                self.assertEqual(self.found({rel: text}, "pin-check"), [(line, "warning")])
+                # A comment, an import and a declaration of the app's own are no check.
+                for idle in ("// checkPins(a, b)\n", "import io.duress.checkPins\n", "fun checkPins(a: Int) = 1\n"):
+                    self.assertEqual(self.found({rel: text, "android/app/src/main/kotlin/w/I.kt": idle}, "pin-check"),
+                                     [(line, "warning")], idle)
+                self.assertEqual(self.found({rel: text, "lib/pins.dart": "bool ok() => checkPins(walletPins: w, "
+                                             "panicPins: p).isEmpty;\n"}, "pin-check"), [])
+        # Not the library's method.
+        self.assertEqual(self.found({"lib/main.dart": "void f(Alarm a) { a.addPanic(p); }\n"}, "pin-check"), [])
+        self.assertEqual(self.found({self.KT: "import io.duress.*\nfun addPanic(p: Int) {}\n"}, "pin-check"), [])
+
+    def test_java_entities(self):
+        self.assertEqual(self.found({self.JAVA: """\
+            @Entity(tableName = "w", indices = {@Index("address")})
+            public class Row {
+                public static final String PIN = "c7";
+                @PrimaryKey public int id;
+                @NonNull private String mnemonic;
+                public String pin;
+                public boolean hasPin;
+                public boolean isDecoy;
+                @Ignore public String seed;
+                private transient String passphrase;
+                public List<String> labels = new ArrayList<>();
+                public String getPin() {
+                    String pin = this.pin;
+                    return pin;
+                }
+            }
+            class Form { String pin; String mnemonic; boolean isDecoy; }
+            """}), [(8, "error"), (5, "warning"), (6, "warning")])
+        self.assertEqual(self.found({self.JAVA: "public class Row extends RealmObject {\n  private byte[] privateKey;\n}\n"}),
+                         [(2, "warning")])
+
+    def test_sql_columns(self):
+        for rel, text, lines in (
+            ("lib/a.dart", "final a = 'CREATE TABLE w (id INTEGER PRIMARY KEY, pin TEXT, seed TEXT)';\n", [1]),
+            ("lib/a.dart", "final a = 'ALTER TABLE w ADD COLUMN mnemonic TEXT';\n", [1]),
+            ("lib/a.dart", "final a = 'create table if not exists ${t.name} (address TEXT, xprv BLOB)';\n", [1]),
+            (self.JAVA, 'class A { String s = "CREATE TABLE w (\\"pin\\" TEXT)"; }\n', [1]),
+            ("ios/Runner/A.swift", 'let s = """\n  CREATE TABLE w (\n    id INTEGER, -- the (row\n    `seed_phrase` TEXT,\n'
+                                   '    amount DECIMAL(10, 2),\n    pin INTEGER\n  )\n  """\n', [4, 6]),
+            ("lib/a.dart", "final a = 'CREATE TABLE w (pin_hash TEXT, has_pin INTEGER, seed_backed_up INTEGER, pin BOOLEAN, "
+                           "address TEXT, PRIMARY KEY (address))';\n", []),
+            ("lib/a.dart", "final a = 'SELECT pin FROM boards';\nfinal b = 'Create table for the seed (soon)';\n", []),
+        ):
+            with self.subTest(text):
+                self.assertEqual(self.found({rel: text}), [(n, "warning") for n in lines])
+
+    def test_watermelon_secrets(self):
+        self.assertEqual(self.found({"src/db.ts": """\
+            import { Model, tableSchema } from '@nozbe/watermelondb';
+            import { field, text } from '@nozbe/watermelondb/decorators';
+            export const t = tableSchema({
+              name: 'seed',
+              columns: [
+                { name: 'mnemonic', type: 'string' },
+                { type: 'string', name: 'pin' },
+                { name: 'passphrase', type: 'boolean' },
+                { name: 'pin_hash', type: 'string' },
+                { name: 'address', type: 'string' },
+              ],
+            });
+            class W extends Model {
+              @text('private_key') key!: string;
+              @field('pin') locked!: boolean;
+              @field('address') address!: string;
+            }
+            """}), [(6, "warning"), (7, "warning"), (14, "warning")])
+
+    def test_text_view_of_another_file(self):
+        base = """\
+            class Base: UIViewController {
+              let phraseView = UITextView()
+              let closedView = UITextView()
+              private let hiddenView = UITextView()
+              func setUp() { closedView.isSelectable = false }
+            }
+            """
+        use = """\
+            class Backup: Base {
+              func show() {
+                phraseView.text = mnemonic
+                self.phraseView.text = mnemonic
+                phraseView.text = address
+                closedView.text = mnemonic
+                hiddenView.text = mnemonic
+                cell.phraseView.text = mnemonic
+              }
+            }
+            """
+        files = {"ios/Runner/Base.swift": base, "ios/Runner/Backup.swift": use}
+        self.assertEqual(self.found(files, "clipboard-seed"), [(3, "warning"), (4, "warning")])
+        files["ios/Runner/Backup.swift"] = use.replace("class Backup: Base", "extension Base")
+        self.assertEqual(self.found(files, "clipboard-seed"), [(3, "warning"), (4, "warning")])
+        for other in (use.replace("Backup: Base", "Backup: UIViewController"),
+                      use.replace("func show() {", "let phraseView = UILabel(); func show() {"),
+                      use.replace("func show()", "func show(phraseView: UILabel)")):
+            files["ios/Runner/Backup.swift"] = other
+            self.assertEqual(self.found(files, "clipboard-seed"), [], other)
+
+    def test_large_inputs_stay_fast(self):
+        for rel, text in (
+            ("lib/a.dart", "final a = 'CREATE TABLE w (" + "a (b, " * 3000 + ")';\n" * 1
+                           + "final b = 'ALTER TABLE w ADD " + " " * 15000 + "';\n"),
+            ("lib/b.dart", "final a = 'CREATE TABLE w (id TEXT, c TEXT)';\n" * 8000),
+            (self.JAVA, "@Entity\nclass A {\n" + "private String a;\n" * 20000 + "@a " * 20000 + "}\n"),
+            (self.KT, "@A(b) @A(b) class W\n" * 8000),
+            ("ios/Runner/A.swift", "class A: B {\n" + "box.text = mnemonic\n" * 8000 + "}\n"),
+        ):
+            with self.subTest(rel):
+                app = good_app()
+                app[rel] = text
+                app["ios/Runner/B.swift"] = "class B {\n  let box = UITextView()\n}\n"
+                start = time.monotonic()
+                scan(app)
+                self.assertLess(time.monotonic() - start, 10)
+
+
 if __name__ == "__main__":
     unittest.main()
