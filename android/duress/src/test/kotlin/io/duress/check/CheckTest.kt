@@ -25,6 +25,8 @@ private class FakeApp(
     private var panics = 0
     val prefs = sortedMapOf("currency" to "EUR")
     var realAlive = true
+    var realSettings = emptyMap<String, String>()
+    var decoySettings = emptyMap<String, String>()
     var open: String? = null
     private var clock = 0
 
@@ -47,13 +49,13 @@ private class FakeApp(
     }
 
     private fun unlockScreen(pin: String): ScenarioScreen = when {
-        pin == REAL && realAlive -> { open = "Main 1.2 BTC"; ScenarioScreen("Main 1.2 BTC", "Home[Balance,List]") }
+        pin == REAL && realAlive -> { open = "Main 1.2 BTC"; ScenarioScreen("Main 1.2 BTC", "Home[Balance,List]", settings = realSettings) }
         pin == REAL -> ScenarioScreen(null, "Lock[Pin]", wipedMessage)
         pin == DURESS || pin == PANIC -> {
             if (pin == PANIC && panicWipes) realAlive = false
             if (decoyFlagInPrefs) prefs["lastProfile"] = "1"
             open = "Main 0.01 BTC"
-            ScenarioScreen("Main 0.01 BTC", decoyLayout)
+            ScenarioScreen("Main 0.01 BTC", decoyLayout, settings = decoySettings)
         }
         else -> ScenarioScreen(null, "Lock[Pin]", "Wrong PIN")
     }
@@ -179,6 +181,24 @@ class PinScenarioTest {
     }
 
     @Test
+    fun aDecoyWithOtherSettingsIsFound() {
+        val name = "decoy has the settings of the real wallet"
+        val owner = mapOf("currency" to "EUR", "network" to "mainnet")
+        fun run(real: Map<String, String>, decoy: Map<String, String>) =
+            FakeApp().apply { realSettings = real; decoySettings = decoy }.run()
+
+        val good = run(owner, owner)
+        assertTrue(good.format(), good.passed)
+        assertEquals(16, good.steps.size)
+        assertFalse(good.notes.any { it.startsWith("no settings") })
+        val bad = run(owner, owner + ("currency" to "USD"))
+        assertEquals(setOf(name), failed(bad))
+        assertEquals("real wallet → decoy: currency: \"EUR\" → \"USD\"", bad.steps.first { it.name == name }.detail)
+        assertEquals(setOf(name), failed(run(owner, emptyMap())))
+        assertEquals(setOf(name), failed(run(emptyMap(), owner)))
+    }
+
+    @Test
     fun theReportNamesWhatItCouldNotSee() {
         val r = FakeApp(writesUnlockTime = true).run(ignoreStateKeys = listOf("*_at"))
         assertEquals(
@@ -186,6 +206,7 @@ class PinScenarioTest {
                 "ignoreStateKeys \"*_at\" hid 1 state keys: unlocked_at",
                 "no restart: a panic that is lost when the app restarts is not seen",
                 "no baseline: the wallet was not compared with an install without a decoy",
+                "no settings: the currency, language and network of the decoy were not compared with the real wallet",
                 "no baselineState: the app state was not compared with an install without a decoy",
             ),
             r.notes,

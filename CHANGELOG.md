@@ -28,6 +28,13 @@ PIN is used ([SPEC §10.3](docs/SPEC.md#103-format-migration-full-only-in-a-mana
   typing errors of the real or a decoy PIN or sharing its beginning, and, as a warning, runs, repeated blocks and
   dates. The vault still accepts any non-empty PIN. The demo uses it instead of its own copy of the rule. No format
   change.
+- `duress-check` has a new warning, `pin-check`: the app calls `addPanic` but never `checkPins`. With `--strict` it
+  fails the check.
+- `duress-check` also finds a PIN, seed or key kept in a Java entity, a WatermelonDB column or an SQL `CREATE TABLE` or
+  `ALTER TABLE` statement, profile words in fields of Java entities, and a seed in a `UITextView` that the class
+  declares in another file or inherits.
+- The PIN scenario (Dart and Kotlin) can compare the currency, language and network of the decoy with those of the real
+  wallet: pass them as `ScenarioScreen.settings`. Without them the report has a note.
 
 ### Documentation
 

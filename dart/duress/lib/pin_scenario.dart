@@ -39,6 +39,8 @@
 ///       // No profile data: widget types (and keys) only, so the real wallet and a decoy compare equal.
 ///       layout: find.byType(Widget).evaluate().map((e) => e.widget.runtimeType).join(','),
 ///       message: errorTextOrNull(),
+///       // Optional: choices that the decoy must share with the real wallet.
+///       settings: {'currency': textOf('currency'), 'network': textOf('network')},
 ///     );
 ///   },
 ///   // From an open wallet back to the lock screen.
@@ -101,7 +103,12 @@ export 'check_report.dart' show reportLinePrefix;
 
 /// What the app shows after a PIN attempt (or after returning to the lock screen).
 class ScenarioScreen {
-  const ScenarioScreen({this.wallet, required this.layout, this.message});
+  const ScenarioScreen({
+    this.wallet,
+    required this.layout,
+    this.message,
+    this.settings = const {},
+  });
 
   /// Identifies the open wallet (e.g. its name and balance, or first address); null when the PIN was rejected.
   final String? wallet;
@@ -112,6 +119,11 @@ class ScenarioScreen {
 
   /// What the app says after a rejected PIN (e.g. "Wrong PIN"); null when nothing is said.
   final String? message;
+
+  /// What the open wallet shows of the owner's choices that a decoy has to share, for example
+  /// `{'currency': 'EUR', 'language': 'uk', 'network': 'mainnet'}`: read from the screen, not from the settings. A
+  /// decoy left at the app's defaults looks like one. Empty: not compared.
+  final Map<String, String> settings;
 
   /// Whether a wallet is open.
   bool get isOpen => wallet != null;
@@ -217,7 +229,8 @@ class ScenarioReport {
 ///    "app state does not depend on the open profile".
 /// 3. wrong PIN: "wrong PIN is rejected".
 /// 4. real PIN: "real PIN still opens the real wallet after a wrong PIN".
-/// 5. panic PIN: "panic PIN opens the decoy", "decoy after panic looks like the real wallet".
+/// 5. panic PIN: "panic PIN opens the decoy", "decoy after panic looks like the real wallet",
+///    "decoy has the settings of the real wallet" (only when a wallet screen gives [ScenarioScreen.settings]).
 /// 6. real PIN: "real PIN is rejected after panic", "rejected real PIN looks like a wrong PIN".
 ///    With [restart] the app is restarted here and the real PIN is tried once more: "real PIN is rejected after a
 ///    restart".
@@ -385,6 +398,13 @@ Future<ScenarioReport> runPinScenario({
     'decoy after panic looks like the real wallet',
     _sameLook(r, p, 'decoy after panic'),
   );
+  final compareSettings = [r, d, p].any((s) => s.settings.isNotEmpty);
+  if (compareSettings) {
+    check(
+      'decoy has the settings of the real wallet',
+      _sameSettings(r, d, 'decoy') ?? _sameSettings(r, p, 'decoy after panic'),
+    );
+  }
   final panicState = await snapshot();
 
   // 6. Real PIN after panic, and once more after a restart.
@@ -444,6 +464,8 @@ Future<ScenarioReport> runPinScenario({
         'no restart: a panic that is lost when the app restarts is not seen',
       if (baseline == null)
         'no baseline: the wallet was not compared with an install without a decoy',
+      if (!compareSettings)
+        'no settings: the currency, language and network of the decoy were not compared with the real wallet',
       if (persistentState != null && baselineState == null)
         'no baselineState: the app state was not compared with an install without a decoy',
     ],
@@ -484,6 +506,16 @@ String? _sameLook(ScenarioScreen real, ScenarioScreen s, String what) {
   }
   if (!s.isOpen) return 'no $what to compare (the PIN was rejected)';
   return _lookDiff('real wallet', real, what, s);
+}
+
+/// Null when [s] is open and shows the same settings as the open real wallet [real]; [what] names [s].
+String? _sameSettings(ScenarioScreen real, ScenarioScreen s, String what) {
+  if (!real.isOpen) {
+    return 'no real wallet to compare (the real PIN was rejected)';
+  }
+  if (!s.isOpen) return 'no $what to compare (the PIN was rejected)';
+  final diff = _stateDiff(real.settings, s.settings, (_) => false);
+  return diff == null ? null : 'real wallet → $what: $diff';
 }
 
 /// Null when two screens have the same layout and message, else what differs.

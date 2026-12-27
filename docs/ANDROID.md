@@ -298,7 +298,7 @@ from an instrumented test and print the report lines:
 val runId = InstrumentationRegistry.getArguments().getString("duressCheckRunId")
 val scenario = runPinScenario(
     realPin = REAL, duressPin = DURESS, panicPin = PANIC,
-    unlock = { pin -> enterPin(pin); confirmAndWaitForResult(); describeScreen() },  // ScenarioScreen(wallet, layout without profile data, message)
+    unlock = { pin -> enterPin(pin); confirmAndWaitForResult(); describeScreen() },  // ScenarioScreen(wallet, layout without profile data, message, settings such as the currency)
     lock = { lockWallet() },
     persistentState = { prefsAndFileHashes() },          // names, sizes, hashes; required by duress_check.py --all
     restart = { restartApp() },

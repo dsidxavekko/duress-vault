@@ -42,6 +42,12 @@ data class ScenarioScreen(
     val layout: String,
     /** What the app says after a rejected PIN; null when nothing is said. */
     val message: String? = null,
+    /**
+     * What the open wallet shows of the owner's choices that a decoy has to share, for example
+     * `mapOf("currency" to "EUR", "language" to "uk", "network" to "mainnet")`: read from the screen, not from the
+     * settings. A decoy left at the app's defaults looks like one. Empty: not compared.
+     */
+    val settings: Map<String, String> = emptyMap(),
 ) {
     val isOpen: Boolean get() = wallet != null
 
@@ -113,6 +119,7 @@ class ScenarioReport(
  * [restart], if given, ends the app's process and starts the app again, up to its lock screen; a panic that only sets a
  * flag in memory, or queues the wipe, passes without it. [baseline] is the wallet screen on an install without a decoy;
  * the wallet here must have the same layout and message.
+ * When a wallet screen gives [ScenarioScreen.settings], the decoy must show the same ones as the real wallet.
  * [log] gets one line per attempt: its number and outcome, never the PIN or its role. The outcome includes [ScenarioScreen.wallet], which is
  * profile data: log it only from a test vault, never from a vault with real or production-like profiles.
  *
@@ -219,6 +226,10 @@ fun runPinScenario(
     val p = attemptWith(panicPin)
     check("panic PIN opens the decoy", expectWallet(p, d, "the decoy", "the duress PIN"))
     check("decoy after panic looks like the real wallet", sameLook(r, p, "decoy after panic"))
+    val compareSettings = listOf(r, d, p).any { it.settings.isNotEmpty() }
+    if (compareSettings) {
+        check("decoy has the settings of the real wallet", sameSettings(r, d, "decoy") ?: sameSettings(r, p, "decoy after panic"))
+    }
     val panicState = snapshot()
 
     // 6. Real PIN after panic, and once more after a restart.
@@ -269,6 +280,9 @@ fun runPinScenario(
             }
             if (restart == null) add("no restart: a panic that is lost when the app restarts is not seen")
             if (baseline == null) add("no baseline: the wallet was not compared with an install without a decoy")
+            if (!compareSettings) {
+                add("no settings: the currency, language and network of the decoy were not compared with the real wallet")
+            }
             if (persistentState != null && baselineState == null) {
                 add("no baselineState: the app state was not compared with an install without a decoy")
             }
@@ -291,6 +305,13 @@ private fun sameLook(real: ScenarioScreen, s: ScenarioScreen, what: String): Str
     !real.isOpen -> "no real wallet to compare (the real PIN was rejected)"
     !s.isOpen -> "no $what to compare (the PIN was rejected)"
     else -> lookDiff("real wallet", real, what, s)
+}
+
+/** Null when [s] is open and shows the same settings as the open real wallet [real]. */
+private fun sameSettings(real: ScenarioScreen, s: ScenarioScreen, what: String): String? = when {
+    !real.isOpen -> "no real wallet to compare (the real PIN was rejected)"
+    !s.isOpen -> "no $what to compare (the PIN was rejected)"
+    else -> stateDiff(real.settings, s.settings) { false }?.let { "real wallet → $what: $it" }
 }
 
 /** Null when two screens have the same layout and message, else what differs. */

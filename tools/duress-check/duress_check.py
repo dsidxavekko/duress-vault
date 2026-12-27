@@ -118,6 +118,14 @@ RULES = {
         "phone; lower values make every PIN cheaper to guess. Low values are for tests only.",
         "§3",
     ),
+    "pin-check": (
+        "warning",
+        "Panic PIN set up without checking the PINs",
+        "Pass the PINs the user has just typed to checkPins before create, addDecoy, addPanic and every admin PIN "
+        "change, and refuse them if a problem is blocking. The library compares PINs only for equality: a panic PIN one "
+        "typing error away from the real PIN wipes the wallet by accident.",
+        "§3",
+    ),
     "app-storage": (
         "warning",
         "Vault in storage the app implements",
@@ -1191,6 +1199,23 @@ class Scanner:
             self._scan_keychain(src)
             self._scan_selectable(src)
             self._scan_misc(src)
+        self._scan_pin_check()
+
+    # Comments are blanked in `code`; the Dart import is a string, so `code` is searched and not `skel`.
+    USES_LIBRARY = re.compile(r"package:duress/|(?<![\w.])(?:io|uniffi)\.duress\b|\bimport\s+Duress(?:FFI)?\b")
+    CHECKS_PINS = re.compile(r"(?<!\w)(?<!fun )(?<!func )(?:checkPins|check_pins)\s*\(|::\s*checkPins\b")
+
+    def _scan_pin_check(self) -> None:
+        """`admin.addPanic(…)` in an app that calls `checkPins` nowhere. Whether every PIN passes through the check is
+        not visible to the scan, so one call anywhere is enough."""
+        if any(self.CHECKS_PINS.search(s.skel) for s in self.sources) or \
+                not any(self.USES_LIBRARY.search(s.code) for s in self.sources):
+            return
+        for src in self.sources:
+            for name, _, start, _, _ in src.calls():
+                if name in ("addPanic", "add_panic") and src.skel[max(0, start - 80):start].rstrip().endswith("."):
+                    self.add_at("pin-check", src, start, f"{name}(…) sets up a panic PIN, but the app never calls "
+                                "checkPins")
 
     def _named(self, args: str, name: str) -> str | None:
         m = re.search(r"(?<![\w.])" + name + r"\s*[:=]\s*([^,\n)]+)", args)
@@ -2052,6 +2077,7 @@ class Scanner:
     # False: only serialized, so it may also be a network message.
     MODELS = {
         "kt": (r"@Entity\b", r"\bRealmObject\b", r"@(?:kotlinx\.serialization\.)?Serializable\b|@JsonClass\b", None),
+        "java": (r"@(?:Entity|RealmClass)\b", r"\bextends\s+RealmObject\b", None, None),
         "dart": (r"@HiveType\b|@[cC]ollection\b|@Entity\b", r"\bextends\s+(?:Table|HiveObject|RealmObject)\b",
                  r"@JsonSerializable\b", None),
         "swift": (r"@Model\b", r"\bNSManagedObject\b", None, r"\b(?:Codable|Encodable)\b"),
@@ -2062,7 +2088,13 @@ class Scanner:
         "dart": re.compile(r"(?m)^[ \t]*(?:@[\w.]{1,40}(?:\([^()\n]{0,80}\))?[ \t]+){0,3}"
                            r"(?:(?:late|final|external)[ \t]+){0,3}[A-Za-z_][\w<>?,. ]{0,80}?[ \t](?:get[ \t]+)?([A-Za-z_]\w{0,80})\s*(?:=|;)"),
         "swift": re.compile(r"\b(?:var|let)\s+([A-Za-z_]\w*)\s*[:=][^\n{]*(?=\n|;|$)"),
+        # Constants and fields that are not stored are left out.
+        "java": re.compile(r"(?m)^(?![^;=\n]{0,200}(?:\b(?:static|transient)\b|@(?:Ignore|Transient)\b))"
+                           r"[ \t]*(?:@[\w.]{1,40}(?:\([^()\n]{0,80}\))?[ \t]+){0,3}"
+                           r"[A-Za-z_][\w<>?,.\[\] ]{0,80}?[ \t]([A-Za-z_]\w{0,80})\s*(?:=|;)"),
     }
+    ANNOTATION = re.compile(r"@[\w.]{1,60}\s{0,4}\(")
+    ANNOTATIONS_LIMIT = 1000  # characters before a class that are searched for its annotations
     MODEL_KEY = re.compile(r"@(?:SerialName|Json|SerializedName)\s*\(\s*(?:name\s*=\s*)?\"([^\"\n]*)\"")
 
     def _scan_models(self, src: Source) -> None:
@@ -2072,8 +2104,13 @@ class Scanner:
         store_before, store_after, serial_before, serial_after = self.MODELS[src.lang]
         last = 0  # the end of the class before: its annotations are not this one's
         for m in self.MODEL_HEAD.finditer(src.skel):
-            begin = max(last, *(src.skel.rfind(c, max(0, m.start() - 400), m.start()) + 1 for c in ";{}"))
-            before = src.skel[max(begin, m.start() - 400):m.start()]
+            low = max(last, m.start() - self.ANNOTATIONS_LIMIT)
+            before = src.skel[low:m.start()]
+            i = 0  # `@Entity(indices = {@Index("a")})`: these braces end nothing
+            while note := self.ANNOTATION.search(before, i):
+                i = min(src.group_end(low + note.end() - 1) - low, len(before))
+                before = before[:note.end()] + " " * (i - note.end()) + before[i:]
+            before = before[max(before.rfind(c) for c in ";{}") + 1:]
             opened = re.compile(r"[({;]").search(src.skel, m.end(), m.end() + 400)
             if not opened or opened.group(0) == ";":
                 continue
@@ -2329,13 +2366,32 @@ class Scanner:
                 if name == "persistReducer" and len(args := self._parts(src, a, b)) > 1:
                     self._scan_redux(src, args[0], args[1])
 
+    WATERMELON_TYPE = re.compile(r"(?<![\w$.])type\s*:\s*(['\"])(\w+)\1")
+
+    def _judge_column(self, src: Source, pos: int, name: str, kind: str, what: str) -> None:
+        """A database column that by its name and type holds the PIN, the seed or a key."""
+        secret = self._row_secret(name)
+        plain = self.FIELD_FLAG_TYPE if secret == "the PIN" else self.FIELD_PLAIN_TYPE
+        if secret and not plain.search(kind) and not self._already(src, pos, "storage-key"):
+            self.add_at("storage-key", src, pos, f"{what} '{name}' by its name holds {secret} and is stored on the device: "
+                        "a copy outside the vault defeats it; delete it once the wallet is migrated", severity="warning")
+
     def _scan_watermelon(self, src: Source) -> None:
         for m in self.WATERMELON_COLUMN.finditer(src.code):
             self._judge_persisted(src, m.start(), m.group(2), "The WatermelonDB column")
+            # The type of the property: `@field('pin') pin!: boolean`.
+            self._judge_column(src, m.start(), m.group(2), re.split(r"[;=@]", src.skel[m.end():m.end() + 120])[0],
+                               "The WatermelonDB column")
         for name, _, _, a, b in src.calls():
             if name in ("tableSchema", "createTable", "addColumns"):
                 for m in self.WATERMELON_NAME.finditer(src.code, a, b):
                     self._judge_persisted(src, m.start(), m.group(2), "The WatermelonDB schema")
+                    # A column has a type next to its name, a table has not.
+                    low = max(a, m.start() - 200)
+                    entry = src.code[max(low, src.skel.rfind("{", low, m.start())):m.start()] + \
+                        re.split(r"[{}]", src.code[m.end():min(b, m.end() + 200)])[0]
+                    if kind := self.WATERMELON_TYPE.search(entry):
+                        self._judge_column(src, m.start(), m.group(2), kind.group(2), "The WatermelonDB column")
 
     def _returned_object(self, src: Source, a: int, b: int) -> int | None:
         """The `{` of the object that the first arrow function between a and b returns."""
@@ -2861,23 +2917,66 @@ class Scanner:
     TEXT_VIEW_OFF = re.compile(r"(?:(?<!\w)(\w+)\s*[?!]?\s*\.\s*)?(?:isSelectable|isUserInteractionEnabled)\s*=\s*false\b")
     TEXT_VIEW_SET = re.compile(r"(?<!\w)(\w+)\s*[?!]?\s*\.\s*(?:text|attributedText)\s*=(?!=)\s*")
 
+    def _text_views(self, src: Source) -> tuple[dict[str, list[int]], set[str], set[str]]:
+        """The UITextViews declared in a file (name -> positions), those of them that are not reported, and every name
+        whose selection the file turns off."""
+        if not hasattr(src, "_text_view_names"):
+            views: dict[str, list[int]] = {}
+            off = {m.group(1) for m in self.TEXT_VIEW_OFF.finditer(src.skel)}
+            at = sorted(m.start() for m in self.TEXT_VIEW_OFF.finditer(src.skel))
+            quiet = set(off)
+            for m in self.TEXT_VIEW.finditer(src.skel) if "UITextView" in src.skel else ():
+                views.setdefault(m.group(2), []).append(m.start(2))
+                if m.group(3):  # `let box: UITextView = { … }()` configures the view under another name
+                    k = bisect.bisect_left(at, m.end())
+                    if k < len(at) and at[k] < src.group_end(m.end() - 1):
+                        quiet.add(m.group(2))
+                elif not m.group(1) and at:
+                    quiet.add(m.group(2))  # a parameter: the view was made, and may have been configured, elsewhere
+            src._text_view_names = views, quiet, off
+        return src._text_view_names
+
+    def _shared_text_views(self) -> dict[str, list[tuple[str, bool]]]:
+        """name -> (type, reported) of the UITextView properties that code in other files can use."""
+        if not hasattr(self, "_shared_views"):
+            self._shared_views: dict[str, list[tuple[str, bool]]] = {}
+            for src in self.sources:
+                if src.lang != "swift":
+                    continue
+                views, quiet, _ = self._text_views(src)
+                for name, places in views.items():
+                    for pos in places:
+                        if (body := self._member_body(src, pos)) and src.type_scope(pos) and \
+                                not self.HIDDEN_DECL.search(src.line_before(pos)):
+                            self._shared_views.setdefault(name, []).append((body[2], name not in quiet))
+        return self._shared_views
+
+    def _view_elsewhere(self, src: Source, pos: int, name: str) -> bool:
+        """Whether `name` at pos is a property that this type has from another file (an extension or a superclass) and
+        that is a UITextView whose selection stays on."""
+        if not (known := self._shared_text_views().get(name)):
+            return False
+        before = src.skel[max(0, pos - 40):pos].rstrip()
+        if before.endswith(".") and not re.search(r"(?<![\w.])self\s*[?!]?\s*\.$", before):
+            return False  # a member of something else
+        own = src.__dict__.setdefault("_own_names", {})  # whether this file has something of its own under the name
+        if name not in own:
+            own[name] = re.search(r"(?<![\w.])" + name + r"\s*:(?!:)|\b(?:let|var)\s+" + name + r"\b", src.skel)
+        if own[name]:
+            return False
+        if not (body := self._member_body(src, pos)) or not (types := self._hierarchy("swift", body[2])):
+            return False
+        fits = [reported for owner, reported in known if owner in types]
+        return bool(fits) and all(fits)
+
     def _scan_text_views(self, src: Source) -> None:
         """`textView.text = mnemonic`: a UITextView can be selected and copied from unless the app turns that off."""
-        if "UITextView" not in src.skel:
-            return
-        off = {m.group(1) for m in self.TEXT_VIEW_OFF.finditer(src.skel)}
-        at = sorted(m.start() for m in self.TEXT_VIEW_OFF.finditer(src.skel))
-        views, quiet = set(), off
-        for m in self.TEXT_VIEW.finditer(src.skel):
-            views.add(m.group(2))
-            if m.group(3):  # `let box: UITextView = { … }()` configures the view under another name
-                k = bisect.bisect_left(at, m.end())
-                if k < len(at) and at[k] < src.group_end(m.end() - 1):
-                    quiet.add(m.group(2))
-            elif not m.group(1) and at:
-                quiet.add(m.group(2))  # a parameter: the view was made, and may have been configured, elsewhere
+        views, quiet, _ = self._text_views(src)
         for m in self.TEXT_VIEW_SET.finditer(src.skel):
-            if m.group(1) in views and m.group(1) not in quiet and (hit := self._shown(src, m.end(), self._expr_end(src, m.end()))):
+            name = m.group(1)
+            if name in quiet or not (hit := self._shown(src, m.end(), self._expr_end(src, m.end()))):
+                continue
+            if name in views or self._view_elsewhere(src, m.start(1), name):
                 self._add_selectable(src, m.start(), "UITextView", hit)
 
     def _scan_selected_texts(self, src: Source, ranges: list, off: list) -> None:
@@ -4275,6 +4374,8 @@ class Scanner:
                 self.add_at("file-name", src, a, f"File name '{m.group(1).strip()}' names a profile ('{w}')")
             elif self.SQL.match(text) and (w := revealing(text)) and not self._already(src, a, "storage-key"):
                 self.add_at("storage-key", src, a, f"SQL statement names a profile ('{w}')")
+            if not m:
+                self._scan_sql_columns(src, a, text)
         if src.lang == "kt":
             for m in re.finditer(r"/\s*\"([^\"\n$]+)\"", src.code):  # okio: `dir / "name"`
                 if src.skel[m.start()] == "/" and (w := revealing(m.group(1))) and not self._already(
@@ -4297,6 +4398,37 @@ class Scanner:
                     continue
                 self.add_at("pin-auto-submit", src, m.start(),
                             "onCompleted fires when the N-th digit is typed; make sure it does not check the PIN")
+
+    SQL_TABLE = re.compile(r"(?i)\s*create\s+(?:temp\s+|temporary\s+)?table\s+(?:if\s+not\s+exists\s+)?"
+                           r"(?:\$\{[^{}]{0,80}\}|[^\s(]{1,120})\s*\(")
+    SQL_ADD = re.compile(r"(?i)\s*alter\s+table\s+(?:\$\{[^{}]{0,80}\}|\S{1,120})\s+add\s+(?:column\s+)?")
+    SQL_COLUMN = re.compile(r"(?:--[^\n]*\n|\s)*[\\\"'`\[]{0,2}([A-Za-z_]\w*)")
+    SQL_EDGE = re.compile(r"--[^\n]*|[(),]")
+
+    def _scan_sql_columns(self, src: Source, start: int, text: str) -> None:
+        """`CREATE TABLE w (pin TEXT, …)` and `ALTER TABLE w ADD COLUMN seed TEXT` in the string at `start`."""
+        if m := self.SQL_ADD.match(text):
+            spans = [(m.end(), len(text))]
+        elif m := self.SQL_TABLE.match(text):
+            spans, at, depth = [], m.end(), 0
+            for edge in self.SQL_EDGE.finditer(text, m.end()):
+                c = edge.group(0)
+                if c == "(":
+                    depth += 1
+                elif c == ")" and depth:
+                    depth -= 1
+                elif c in ",)" and not depth:
+                    spans.append((at, edge.start()))
+                    at = edge.end()
+                    if c == ")":
+                        break
+            else:  # the statement goes on in another string
+                spans.append((at, len(text)))
+        else:
+            return
+        for a, b in spans:
+            if column := self.SQL_COLUMN.match(text, a, b):
+                self._judge_column(src, start + column.start(1), column.group(1), text[column.end():b], "The SQL column")
 
     @staticmethod
     def _open_paren(before: str) -> int | None:

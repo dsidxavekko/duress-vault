@@ -18,6 +18,8 @@ check() {
 
 disposed='Failed to load "/demo/flutter/integration_test/unlock_timing_test.dart": registerService: (-32000) Service connection disposed'
 check retry 1 "$disposed"
+check retry 1 "${disposed/registerService/getVersion}"
+check fail 1 "getVersion: (-32000) Service connection disposed"
 check retry 1 "device offline"
 check retry 124 ""
 check retry 137 ""

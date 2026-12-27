@@ -294,7 +294,9 @@ profile is open (A5, out of scope).
   the vault file counts by size alone. The scenario does not see the Keychain or Keystore, shared storage, servers, or
   what was written while the vault was set up. Pass `restart` to find a panic that lives only in memory, and
   `baseline` and `baselineState` from an install without a decoy to find features that a decoy switches off. State that
-  the first unlock of any profile writes fails the check unless `baselineState` has it too. The report
+  the first unlock of any profile writes fails the check unless `baselineState` has it too. Give the currency, language
+  and network that the open wallet shows as `ScenarioScreen.settings`: a decoy left at the app's defaults then fails.
+  The report
   lines of the PIN scenario and the timing check contain no PIN values, but they name the PIN roles (real, duress,
   panic) and carry per-role timing: run them only on test vaults and keep the logs as test artifacts.
 - **The keyboard must not learn PINs or the seed phrase.** Turn off suggestions, autocorrect and personalised
