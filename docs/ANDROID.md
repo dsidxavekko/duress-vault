@@ -205,8 +205,12 @@ static scan (step 10).
 - **Bind it to the profile that is open when it is switched on.** Keep that profile's PIN, padded to a fixed length and
   encrypted with a Keystore key that needs the fingerprint, under one neutral name, and pass it to `vault.unlock`. The
   biometric unlock then takes the same path and the same time as a typed PIN.
-- **When the owner creates a decoy** and the fingerprint opens the real wallet, replace the stored PIN with the decoy's
-  and tell the owner. An older biometric slot that wraps the real wallet's key directly must be deleted in that step.
+- **When the owner creates a decoy** and the fingerprint opens the real wallet, make it open the decoy and tell the owner.
+  Keep this order: delete the stored PIN, and an older biometric slot that wraps the real wallet's key directly (its
+  Keystore key and the wrapped data); check that they are gone; call `addDecoy`; store the decoy's PIN. If a deletion
+  fails, add no decoy and say why: the owner is in the management screen, so nobody else sees it. In the other order a
+  failed deletion leaves a decoy next to a fingerprint that still opens the real wallet. If a later step fails, biometrics
+  are only off.
 - **Only the real wallet may refuse the switch, and only while a decoy exists** (it knows from its own `settings`,
   step 3). Nobody but the owner sees that refusal. In a decoy the switch works.
 - Switching it on needs the PIN: use the in-app prompt rule of step 4. Replace or delete the stored PIN when that
