@@ -1595,12 +1595,38 @@ class Scanner:
     LITERAL_SECRET = re.compile(r"""(?:(?:utf8\s*\.\s*encode|Data|base64Decode|hexDecode)\s*\(\s*)?(['"])[^'"$\\]*\1"""
                                 r"(?:\s*\.\s*(?:toByteArray|encodeToByteArray|getBytes|utf8)\s*(?:\([^()]*\))?)?\s*\)?")
 
+    IN_THE_CODE = "a constant in the code: anyone with the app has it"
+    # Words that only build or convert bytes. An expression of literals and these has the same value in every copy of
+    # the app; any other name may read or make a real secret, so the value is left alone.
+    FIXED_WORDS = {
+        "const", "new", "byte", "int", "Int", "List", "Uint8List", "ByteArray", "UByteArray", "Array", "UInt8", "Data",
+        "String", "filled", "generate", "fromList", "of", "from", "unmodifiable", "byteArrayOf", "ubyteArrayOf",
+        "toByte", "toUByte", "toByteArray", "encodeToByteArray", "getBytes", "Charsets", "StandardCharsets", "UTF_8",
+        "utf8", "ascii", "latin1", "encode", "encoder", "convert", "codeUnits", "bytes", "toList", "also", "apply",
+        "fill", "it", "this", "base64", "base64Url", "base64Decode", "base64Encoded", "Base64", "Default", "DEFAULT",
+        "NO_WRAP", "getDecoder", "decode", "hex", "hexDecode", "sha256", "sha512", "SHA256", "SHA512", "hash",
+        "MessageDigest", "getInstance", "digest", "repeating", "count", "growable", "true", "false",
+    }
+    ANY_STRING = re.compile(r"""(['"])((?:(?!\1)[^\\\n]|\\.)*)\1""")
+
+    def _fixed_bytes(self, value: str) -> bool:
+        """True for an expression made of literals only: `Uint8List.fromList(List.filled(32, 7))`,
+        `sha256.convert(utf8.encode('x')).bytes`, `ByteArray(32).also { it.fill(7) }`."""
+        if len(value) > 2000 or any(re.search(r"\$|\\\(", m.group(2)) for m in self.ANY_STRING.finditer(value)):
+            return False  # text put into a string can be anything
+        bare = self.ANY_STRING.sub(" 0 ", value)
+        own = set(re.findall(r"([A-Za-z_]\w*)\s*(?:->|\)\s*=>)", bare))  # the index of `List.generate(32, (i) => i)`
+        words = re.findall(r"(?<!\w)[A-Za-z_]\w*(?!\w|\s*:(?!:))", bare)
+        return re.search(r"(?<!\w)\d", bare) is not None and set(words) <= self.FIXED_WORDS | own
+
     def _constant_secret(self, value: str) -> str | None:
         value = re.sub(r"^const\s+", "", value.strip().rstrip(";,"))
         if self.ZERO_SECRET.fullmatch(value):
             return "all zeros: the same for every install"
         if self.LITERAL_SECRET.fullmatch(value):
-            return "a constant in the code: anyone with the app has it"
+            return self.IN_THE_CODE
+        if self._fixed_bytes(value):
+            return self.IN_THE_CODE
         if self.DEVICE_ID.search(value):
             return "made from a device identifier, which is not a secret"
         if self.FRESH_RANDOM.search(value) and not self.KEPT.search(value):
@@ -1662,15 +1688,15 @@ class Scanner:
         fn = self._func_at(src, call)
         lo, hi = fn["body"] if fn else (0, len(src.skel))
         here = [m for m in decls if lo <= m.start() < hi] if fn else []
+        shared = False
         if not here:
             # A field or a top-level value: other files must not be able to reach it.
             if len(decls) != 1 or not src.type_scope(decls[0].start()) or (fn and name in [p[1] for p in fn["params"]]):
                 return None
             hidden = self.HIDDEN_DECL.search(src.line_before(decls[0].start())) \
                 or (src.lang == "dart" and name[0] == "_")
-            if not hidden and any(s is not src and s.positions(name) for s in self.sources
-                                  if self.FAMILIES.get(s.lang) == self.FAMILIES[src.lang]):
-                return None
+            shared = not hidden and any(s is not src and s.positions(name) for s in self.sources
+                                        if self.FAMILIES.get(s.lang) == self.FAMILIES[src.lang])
             here, lo, hi = decls, 0, len(src.skel)
         if len(here) != 1:
             return None
@@ -1681,6 +1707,17 @@ class Scanner:
         again = re.compile(rf"(?<!\w){n}\s*(?:\[[^\]\n]{{0,40}}\]\s*)?(?:[-+^|&]|\?\?)?=(?![=>])")
         if any(not decl.start() <= m.start() < decl.end() and src.in_block(m.start())  # a named argument is not one
                for m in again.finditer(src.skel, lo, hi)):
+            return None
+        fixed = re.sub(r"^const\s+", "", value)
+        # A buffer of zeros is left alone: it is there to be filled, and the library refuses an all-zero secret.
+        if not re.fullmatch(self.ZERO_BUFFER, fixed) and (
+                self.LITERAL_SECRET.fullmatch(fixed) or self._fixed_bytes(fixed)):
+            # Other files can write to a shared `var`, and any other code can fill a buffer; text stays what it is.
+            text = self.ANY_STRING.search(fixed) is not None
+            if text and (not shared or re.match(r"(?:val|let|final|const)\b", decl.group(0))) or \
+                    not shared and not self._used_elsewhere(src, name, lo, hi, [(decl.start(), decl.end())]):
+                return f"`{name}`, {self.IN_THE_CODE}"
+        if shared:
             return None
         if self.DEVICE_ID.search(value):
             bare = self.STRING_LIT.sub(" ", value)
@@ -1713,8 +1750,11 @@ class Scanner:
             read = re.compile(r"\.\s*device(?:Secret|_secret)\b(?!\s*=(?!=))")
             self._secret_read[family] = any(read.search(s.skel) for s in self.sources
                                             if self.FAMILIES.get(s.lang) == family)
-        if self._secret_read[family]:
-            return True
+        return self._secret_read[family] or self._used_elsewhere(src, name, lo, hi, known)
+
+    def _used_elsewhere(self, src: Source, name: str, lo: int, hi: int, known: list[tuple[int, int]]) -> bool:
+        """True if src[lo:hi] uses `name` outside the spans in `known`, other than to measure or wipe it or to hand it
+        to VaultConfig."""
         if not hasattr(src, "_secret_args"):  # the deviceSecret arguments of the file, by the name they pass on
             src._secret_args = {}
             for called, _q, _start, a, b in src.calls():
@@ -2613,7 +2653,7 @@ class Scanner:
             receiver is not None and receiver.group(1) in self._clip_names(src))
 
     def _judge_clipboard(self, src: Source, start: int, a: int, b: int, full: str) -> None:
-        w = self._clipboard_secret(src, src.code[a:b])
+        w = self._clipboard_secret(src, src.code[a:b], start)
         if w:
             self.add_at("clipboard-seed", src, start, f"{full} copies a {w} to the clipboard")
         elif hit := self._secret_hit(src, a, b, clipboard=True):
@@ -2652,7 +2692,7 @@ class Scanner:
                 self._limit(src, f"The arguments of {name}(…) are too long or nested too deeply", start)
 
     DELETE_CALLS = {"delete", "deleteSync", "deleteRecursively", "deleteIfExists", "deleteOnExit", "deleteFile",
-                    "deleteAsync", "removeItem", "unlink", "unlinkSync"}
+                    "deleteAsync", "removeItem", "unlink", "unlinkSync", "deleteDirectory"}
     LOCK_NAME = re.compile(r"\.lock['\"`]")  # the end of a string literal
     LOCK_RECEIVER = re.compile(r"\.lock['\"`]\s*\)*\s*[?!]{0,2}\s*\.\s*$")
     PLAIN_NAME = re.compile(r"\s*(?:(?:this|self)\s*\.\s*)?([A-Za-z_]\w*)\s*[?!]{0,2}\s*(?:\.\s*)?$")
@@ -2666,6 +2706,81 @@ class Scanner:
                 found = m
         if found:
             self.add_at("lock-file", src, start, f"{full}(…) deletes a lock file")
+        elif self._deletes_vault_folder(src, chain, full.rpartition(".")[2], start, args):
+            self.add_at("lock-file", src, start, f"{full}(…) deletes the folder that holds the vault, and the lock file "
+                        "with it")
+
+    # The directories of ANDROID_DIRS and IOS_DIRS that are never backed up; here they need a place of their own.
+    UNSAVED_DIRS = {
+        "android": {"noBackupFilesDir": ("no_backup",), "codeCacheDir": ("code_cache",), None: ("cache",)},
+        "ios": {"temporaryDirectory": ("tmp",), "NSTemporaryDirectory": ("tmp",), None: ("Library", "Caches")},
+    }
+
+    def _vault_folders(self) -> list[tuple[tuple[str, ...], dict, set[tuple[str, ...]]]]:
+        """Per platform: the languages, the known directories and the paths of the vaults the app opens."""
+        if not hasattr(self, "_folders"):
+            self._folders = []
+            for platform, langs, known in (("android", ("kt", "java", "dart"), self.ANDROID_DIRS),
+                                           ("ios", ("swift", "dart"), self.IOS_DIRS)):
+                unsaved = self.UNSAVED_DIRS[platform]
+                dirs = {}
+                for name, path in known.items():
+                    plain = name[3:4].lower() + name[4:] if name.startswith("get") else name
+                    dirs[name] = path if path is not None else unsaved.get(plain, unsaved[None])
+                paths = self.vault_paths(langs, dirs, bare=True)
+                self._folders.append((langs, dirs, {path for _s, _p, path, sure in paths if sure}))
+        return self._folders
+
+    def _deletes_vault_folder(self, src: Source, chain: str, name: str, start: int, args: str) -> bool:
+        """`Directory(support.path).deleteSync(recursive: true)`, `dir.deleteRecursively()`, `removeItem(at: dir)` on a
+        folder above the path of a vault. Silent if the scan cannot tell which folder it is."""
+        if name in ("removeItem", "deleteDirectory"):
+            target = self._first_arg(src, a := src.skel.index("(", start) + 1, a + len(args))
+        elif name == "deleteRecursively" or name in ("delete", "deleteSync") and src.lang == "dart" and \
+                re.search(r"\brecursive\s*:\s*true\b", args):
+            target = src.code[start - len(chain):start]
+        else:
+            return False
+        if src.lang not in self.FAMILIES or not target.strip() or len(target) > 1000:
+            return False
+        fn = self._func_at(src, start)
+        params = frozenset(p[1] for p in fn["params"]) if fn else frozenset()
+        for langs, dirs, vaults in self._vault_folders():
+            if src.lang not in langs or not vaults:
+                continue
+            unsure: list[str] = []
+            before, self._params = self._params, params
+            try:
+                base, names = self._resolve(src, self._visible(src, target, start, dirs), dirs, unsure)
+            finally:
+                self._params = before
+            folder = None if base is False or unsure else base + tuple(names)
+            if folder is not None and any(len(folder) < len(v) and v[:len(folder)] == folder for v in vaults):
+                return True
+        return False
+
+    def _visible(self, src: Source, expr: str, pos: int, dirs: dict) -> str:
+        """`expr` with the variables visible at `pos` replaced by their values, so that a variable of the same name in
+        another function is not taken for one of them."""
+        word = re.compile(self.ANY_STRING.pattern + r"|(?<![\w.])([A-Za-z_]\w*)(?!\w|\s*\()")
+
+        def value(m: re.Match) -> str:
+            if not (name := m.group(3)) or name in dirs or name in self.PATH_NOISE:
+                return m.group(0)
+            found = self._definition_at(src, name, pos)
+            return f"({found})" if found and len(found) < 1000 else name
+
+        for _ in range(3):
+            if (after := word.sub(value, expr)) == expr or len(after) > 4000:
+                break
+            expr = after
+        return self._bare_dirs(expr, dirs)
+
+    @staticmethod
+    def _bare_dirs(expr: str, dirs: dict) -> str:
+        """`context.filesDir` without `context`: it is the same directory whatever variable `context` is."""
+        known = "|".join(map(re.escape, dirs))
+        return re.sub(rf"(?<![\w.])[A-Za-z_]\w*\s*[?!]{{0,2}}\.\s*(?=(?:{known})\b)", "", expr)
 
     LITERAL = r"(?:'[^'\n]{0,200}'|\"[^\"\n]{0,200}\")"
     TEXT_CHOICE = re.compile(rf"\?\s*({LITERAL})\s*:\s*({LITERAL})")
@@ -4218,7 +4333,23 @@ class Scanner:
         # `final secret = address.hashCode` is a measure, `final secret = seal(…)` is protected.
         return not d[6] and not (d[3] and self.BARE_PROTECTED.search(src.skel[d[3][0]:min(d[3][1], d[3][0] + 300)]))
 
-    def _clipboard_secret(self, src: Source, args: str) -> str | None:
+    # A value that is one name, at most turned into text: `words.join(' ')`, `wallet.words.joinToString(" ")`.
+    CLIP_SAME = re.compile(r"(?:await\s+)?(?:[A-Za-z_]\w*\s*(?:[?!]{1,2}\s*)?\.\s*){0,4}?([A-Za-z_]\w*)"
+                           r"(?:\s*(?:[?!]{1,2}\s*)?\.\s*(?:join|joinToString|joined|toString|trim|trimmed|toList|toUpperCase|"
+                           r"toLowerCase|uppercase|lowercase)\b\s*(?:\([^()]*\))?){0,6}[\s;?!]*")
+
+    def _clipboard_source(self, src: Source, name: str, pos: int, depth: int = 0) -> str | None:
+        """The secret word in the name that the variable `name`, as it is at `pos`, got its text from."""
+        value = self._definition_at(src, name, pos)
+        m = self.CLIP_SAME.fullmatch(value.strip()) if value and len(value) < 400 else None
+        if not m or m.group(1) == name:
+            return None
+        if set(words(re.sub(self.ANY_STRING, " ", value))) & CLIP_PUBLIC_WORDS:
+            return None
+        hit = sorted(set(words(m.group(1))) & CLIP_SECRET_WORDS)
+        return hit[0] if hit else self._clipboard_source(src, m.group(1), pos, depth + 1) if depth < 2 else None
+
+    def _clipboard_secret(self, src: Source, args: str, pos: int) -> str | None:
         args = re.sub(r"\b(newPlainText\s*\()[^,()]*,", r"\1", args)  # its first argument is a label
         w = seed_like(args)
         if w:
@@ -4232,7 +4363,13 @@ class Scanner:
         if ws & CLIP_PUBLIC_WORDS:
             return None
         hit = sorted(ws & CLIP_SECRET_WORDS)
-        return f"secret ('{hit[0]}')" if hit else None
+        if hit:
+            return f"secret ('{hit[0]}')"
+        # A variable, not a member, a call or the name of an argument.
+        for name in re.findall(r"(?<![\w.])([A-Za-z_]\w*)(?!\w|\s*(?:\(|:(?!:)|=(?!=)))", evaluated):
+            if w := self._clipboard_source(src, name, pos):
+                return f"secret ('{w}', via '{name}')"
+        return None
 
     def _check_dart_field(self, src: Source, name: str, start: int, args: str) -> None:
         obscure = self._named(args, "obscureText")
@@ -5009,9 +5146,11 @@ class Scanner:
             cut = _skip_group(src.skel, cut, "(", ")") if src.skel[cut] == "(" else cut + 1
         return re.sub(r"^\s*(?:_|[A-Za-z_]\w*)\s*:(?!:)\s*|^\s*path\s*=\s*", "", src.code[a:cut])
 
-    def vault_paths(self, langs: tuple[str, ...], dirs: dict) -> list[tuple[Source, int, tuple[str, ...] | None, bool]]:
+    def vault_paths(self, langs: tuple[str, ...], dirs: dict,
+                    bare: bool = False) -> list[tuple[Source, int, tuple[str, ...] | None, bool]]:
         """(file, position, path under the platform's app directory or None if the platform never backs it up, sure)
-        for every `Vault.withFile` path that starts in a directory of `dirs`."""
+        for every `Vault.withFile` path that starts in a directory of `dirs`. With `bare` a parameter in front of such
+        a directory (`context.filesDir`) does not make the path unsure."""
         out = []
         for src in self.sources:
             if src.lang not in langs:
@@ -5020,7 +5159,8 @@ class Scanner:
                 if name not in ("withFile", "with_file") or (qual and not qual.endswith("Vault.")):
                     continue
                 unsure: list[str] = []
-                base, names = self._resolve(src, self._first_arg(src, a, b), dirs, unsure)
+                expr = self._first_arg(src, a, b)
+                base, names = self._resolve(src, self._bare_dirs(expr, dirs) if bare else expr, dirs, unsure)
                 if base is False:
                     continue
                 out.append((src, start, None if base is None else base + tuple(names), not unsure and bool(names)))

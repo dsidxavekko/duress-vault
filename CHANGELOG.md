@@ -58,6 +58,9 @@ change the format ([SPEC §10.3](docs/SPEC.md#103-format-migration)).
   change.
 - `duress-check` has a new warning, `pin-check`: the app calls `addPanic` but never `checkPins`. With `--strict` it
   fails the check.
+- `duress-check` finds a constant device secret also when it is built by a call (`List.filled(32, 7)`, the hash of a
+  literal) or held in a variable, and `lock-file` warns when the app deletes the folder the vault is in. `clipboard-seed`
+  follows text made from the words (`final text = words.join(' ')`).
 - `duress-check` also finds a PIN, seed or key kept in a Java entity, a WatermelonDB column or an SQL `CREATE TABLE` or
   `ALTER TABLE` statement, profile words in fields of Java entities, and a seed in a `UITextView` that the class
   declares in another file or inherits.

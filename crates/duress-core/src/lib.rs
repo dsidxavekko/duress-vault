@@ -11,7 +11,7 @@
 //! the encrypted slots says which profiles exist. See `docs/SPEC.md` for the format.
 //!
 //! ```
-//! use duress_core::{CreateOptions, FileStorage, Profile, Vault, VaultOptions};
+//! use duress_core::{check_pins, CreateOptions, FileStorage, Profile, Vault, VaultOptions};
 //! # let dir = tempfile::tempdir().unwrap();
 //! # let path = dir.path().join("c7"); // in an app: a neutral name in a directory excluded from backups
 //! # fn secret_from_keystore() -> [u8; 32] { [7; 32] } // in an app: from the platform's hardware-backed key store
@@ -19,6 +19,8 @@
 //! // Decoys and panic PINs need the device secret: without it a copied file can be guessed offline.
 //! let options = || VaultOptions { device_secret: Some(secret_from_keystore()), ..Default::default() };
 //! let vault = Vault::new(FileStorage::new(&path), options());
+//! // The vault itself refuses only equal PINs. In an app, show what is wrong and ask for another PIN.
+//! assert!(!check_pins(&[b"482915", b"135791"], &[b"246802"]).iter().any(|p| p.rule.is_blocking()));
 //! let mut admin = vault.create(CreateOptions::default(), b"482915", Profile::new(b"real seed".to_vec(), b"{}".to_vec()))?;
 //! let decoy = admin.add_decoy(b"135791", Profile::new(b"decoy seed".to_vec(), b"{}".to_vec()))?;
 //! // Only after a warning and a check of some words of the recovery phrase: this PIN destroys the real profile.

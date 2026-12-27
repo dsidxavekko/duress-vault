@@ -316,6 +316,11 @@ A decoy should be a complete, believable wallet. The easiest way is a BIP-85 chi
 Coldcard: the user can restore it from the same backup, and it needs no separate one.
 
 ```kotlin
+// A panic PIN a typing error away from the real or a decoy PIN destroys the wallet by accident, and the vault itself
+// refuses only equal PINs. Show what is wrong and ask for another PIN. Include the PINs of decoys added earlier: the
+// user has to type them again (INTEGRATION.md §3).
+if (checkPins(listOf(realPin, decoyPin), listOf(panicPin)).any { it.blocking }) return
+
 val admin = vault.openAdmin(realPin)                                         // InvalidPin for any other PIN
 try {
     val words = 12u
@@ -323,9 +328,8 @@ try {
     val decoyId = admin.addDecoy(decoyPin, Profile(decoyWords, decoySettingsJson))
     decoyWords.fill(0)
 
-    // Before this: a mandatory warning that the panic PIN destroys the real wallet on this phone, a check of some words
-    // of the recovery phrase and of the backup of everything else in the wallet (INTEGRATION.md §6), and a check that
-    // the panic PIN is not a typing error away from the real or a decoy PIN (INTEGRATION.md §3).
+    // Before this: a mandatory warning that the panic PIN destroys the real wallet on this phone, and a check of some
+    // words of the recovery phrase and of the backup of everything else in the wallet (INTEGRATION.md §6).
     admin.addPanic(panicPin, decoyId, alsoWipe = emptyList())
 } finally {
     admin.wipe()
@@ -333,22 +337,28 @@ try {
 ```
 
 ```swift
+// Show what is wrong and ask for another PIN (see the Kotlin example).
+if checkPins(walletPins: [realPin, decoyPin], panicPins: [panicPin]).contains(where: { $0.blocking }) { return }
+
 let admin = try vault.openAdmin(pin: realPin)
 defer { admin.wipe() }
 var decoyWords = try bip85MnemonicBytesFromSeed(seed: bip39Seed64, words: 12, index: try coldcardDecoyIndex(words: 12, n: 1))
 defer { decoyWords.resetBytes(in: 0..<decoyWords.count) }
 let decoyId = try admin.addDecoy(pin: decoyPin, profile: Profile(secret: decoyWords, settings: decoySettings))
-// Only after the warning, the check of the recovery phrase and the check for similar PINs (see the Kotlin example).
+// Only after the warning and the check of the recovery phrase (see the Kotlin example).
 _ = try admin.addPanic(pin: panicPin, opens: decoyId, alsoWipe: [])
 ```
 
 ```dart
+// Show what is wrong and ask for another PIN (see the Kotlin example).
+if (checkPins(walletPins: [realPin, decoyPin], panicPins: [panicPin]).any((p) => p.blocking)) return;
+
 final admin = vault.openAdmin(pin: realPin);
 try {
   final words = bip85MnemonicBytesFromSeed(seed: bip39Seed64, words: 12, index: coldcardDecoyIndex(words: 12, n: 1));
   final decoyId = admin.addDecoy(pin: decoyPin, profile: Profile(secret: words, settings: decoySettings));
   words.fillRange(0, words.length, 0);
-  // Only after the warning, the check of the recovery phrase and the check for similar PINs (see the Kotlin example).
+  // Only after the warning and the check of the recovery phrase (see the Kotlin example).
   admin.addPanic(pin: panicPin, opens: decoyId, alsoWipe: []);
 } finally {
   admin.wipe();

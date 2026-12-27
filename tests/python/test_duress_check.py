@@ -2484,6 +2484,50 @@ class FollowedValues(unittest.TestCase):
         parameter = "fun c(secret: ByteArray) {\n  VaultConfig(deviceSecret = secret)\n}\nval secret = Random.nextBytes(1)\n"
         self.assertEqual(self.secret(self.KT + "V.kt", parameter), [])
 
+    DART_CONFIG = "void f() {\n  %sfinal c = VaultConfig(deviceSecret: %s);\n}\n"
+
+    def test_constant_built_by_a_call(self):
+        for value in ("Uint8List.fromList(List.filled(32, 7))", "Uint8List.fromList([1, 2, 3])", "List.filled(32, 0)",
+                      "sha256.convert(utf8.encode('x')).bytes", "'fixed'.codeUnits", "base64.decode('AAAAAA==')",
+                      "Uint8List.fromList(List.generate(32, (i) => i * 7))"):
+            self.assertEqual(self.secret("lib/v.dart", self.DART_CONFIG % ("", value)), [("device-secret", 2)], value)
+        for value in ("Uint8List.fromList(List.filled(32, seed))", "base64.decode('$stored')", "load(32)",
+                      "sha256.convert(utf8.encode(await read('k'))).bytes", "base64.decode(prefs.getString('k'))",
+                      "Uint8List.fromList(List.generate(32, (i) => stored[i]))"):
+            self.assertEqual(self.secret("lib/v.dart", self.DART_CONFIG % ("", value)), [], value)
+        for value in ("ByteArray(32).also { it.fill(7) }", "byteArrayOf(1, 2, 3)", "ByteArray(32) { i -> i.toByte() }",
+                      'MessageDigest.getInstance("SHA-256").digest("x".toByteArray())'):
+            text = f"fun f() {{\n  VaultConfig(deviceSecret = {value})\n}}\n"
+            self.assertEqual(self.secret(self.KT + "V.kt", text), [("device-secret", 2)], value)
+        for value in ("ByteArray(32).also { store.read(it) }", "ByteArray(32) { stored[it] }",
+                      "ByteArray(32).apply { SecureRandom().nextBytes(this); save(this) }"):
+            text = f"fun f() {{\n  VaultConfig(deviceSecret = {value})\n}}\n"
+            self.assertEqual(self.secret(self.KT + "V.kt", text), [], value)
+
+    def test_constant_in_a_variable(self):
+        for body in ('  val secret = "fixed".toByteArray()', "  val secret = byteArrayOf(1, 2, 3)",
+                     '  val text = "fixed"\n  val secret = text.toByteArray()',
+                     '  val secret = "fixed".toByteArray()\n  store.save(secret)'):
+            self.assertEqual([r for r, _ in self.kotlin(body)], ["device-secret"], body)
+        for body in ("  val secret = byteArrayOf(1, 2, 3)\n  storage.read(secret)",
+                     '  var secret = "fixed".toByteArray()\n  secret = load()',
+                     '  val secret = load() ?: "fixed".toByteArray()', '  val secret = "$stored".toByteArray()'):
+            self.assertEqual(self.kotlin(body), [], body)
+        dart = self.DART_CONFIG % ("final ds = utf8.encode('fixed');\n  ", "ds")
+        self.assertEqual(self.secret("lib/v.dart", dart), [("device-secret", 3)])
+        swift = 'func a() {\n  let secret = Data("fixed".utf8)\n  let c = VaultConfig(deviceSecret: secret)\n}\n'
+        self.assertEqual(self.secret("ios/Runner/V.swift", swift), [("device-secret", 3)])
+        # A parameter of the same name is something else.
+        parameter = 'fun c(secret: ByteArray) {\n  VaultConfig(deviceSecret = secret)\n}\nval secret = "x".toByteArray()\n'
+        self.assertEqual(self.secret(self.KT + "V.kt", parameter), [])
+
+    def test_constant_in_a_field(self):
+        text = 'class V {\n  %s secret = "fixed".toByteArray()\n  fun c() = VaultConfig(deviceSecret = secret)\n}\n'
+        other = {self.KT + "S.kt": "fun s(v: V) { v.secret = load() }\n"}
+        self.assertEqual(self.secret(self.KT + "V.kt", text % "val", other), [("device-secret", 3)])
+        self.assertEqual(self.secret(self.KT + "V.kt", text % "private var"), [("device-secret", 3)])
+        self.assertEqual(self.secret(self.KT + "V.kt", text % "var", other), [], "another file may set it")
+
     def test_a_field_of_random_bytes(self):
         text = "class V {\n  %sval secret = Random.nextBytes(32)\n  fun c() = VaultConfig(deviceSecret = secret)\n}\n"
         other = {self.KT + "S.kt": "fun s(v: V) = save(v.secret)\n"}
@@ -3879,6 +3923,65 @@ class Misses(unittest.TestCase):
             ("dart", "void f(String p) { final lock = File('$p.lock'); lock.lockSync(); File(p).deleteSync(); }"),
             ("kt", 'fun f(p: String) { Log.i("w", "$p.lock"); File(p).delete() }'),
         ])
+
+    def test_clipboard_text_made_from_words(self):
+        copy = "Clipboard.setData(ClipboardData(text: %s));"
+        self.table("clipboard-seed", [
+            ("dart", "void f(List<String> words) { final text = words.join(' '); " + copy % "text" + " }"),
+            ("dart", "void f(W w) { final text = w.words.join(' '); " + copy % "'$text'" + " }"),
+            ("dart", "void f(List<String> words) { final a = words.join(' '); final b = a.trim(); " + copy % "b" + " }"),
+            ("kt", 'fun f(words: List<String>) { val t = words.joinToString(" ")\n'
+                   '  clipboard.setPrimaryClip(ClipData.newPlainText("x", t)) }'),
+            ("swift", 'func f(words: [String]) { let t = words.joined(separator: " ")\n  UIPasteboard.general.string = t }'),
+        ])
+        self.quiet("clipboard-seed", [
+            ("dart", "void f(List<String> parts) { final text = parts.join(' '); " + copy % "text" + " }"),
+            ("dart", "void f(List<String> words) { final text = '${words.length}'; " + copy % "text" + " }"),
+            ("dart", "void f(List<String> words) { final n = words.length; " + copy % "'$n'" + " }"),
+            ("dart", "void f(W w) { final text = w.publicKey.toString(); " + copy % "text" + " }"),
+            ("dart", "void f(List<String> words) { final ok = check(words); " + copy % "ok" + " }"),
+            ("dart", "void f(List<String> words, String a) { final text = words.join(' '); show(text); " + copy % "a" + " }"),
+            ("dart", "void a(List<String> words) { final t = words.join(' '); show(t); }\n"
+                     "void f(List<String> tags) { final t = tags.join(' '); " + copy % "t" + " }"),
+            ("dart", "void a(List<String> words) { final t = words.join(' '); show(t); }\n"
+                     "void f(String t) { " + copy % "t" + " }"),
+        ])
+
+    def test_folder_of_the_vault_deleted(self):
+        support = "final d = await getApplicationSupportDirectory();"
+        # The app of good_app() keeps its vault in <application support>/c7.
+        self.table("lock-file", [
+            ("dart", f"Future<void> f() async {{ {support} Directory(d.path).deleteSync(recursive: true); }}"),
+            ("dart", f"Future<void> f() async {{ {support} await d.delete(recursive: true); }}"),
+            ("dart", "Future<void> f() async => File(await vaultPath()).parent.delete(recursive: true);"),
+            ("kt", "fun f(c: Context) { c.filesDir.deleteRecursively() }"),
+            ("kt", "fun f(c: Context) { val d = c.filesDir; d.deleteRecursively() }"),
+            ("java", "class A { void f(Context c) { FileUtils.deleteDirectory(c.getFilesDir()); } }"),
+            ("swift", "func f() throws { try FileManager.default.removeItem(at: URL.applicationSupportDirectory) }"),
+        ])
+        self.quiet("lock-file", [
+            ("dart", f"Future<void> f() async {{ {support} Directory('${{d.path}}/img').deleteSync(recursive: true); }}"),
+            ("dart", "Future<void> f() async { final d = await getTemporaryDirectory(); d.delete(recursive: true); }"),
+            ("dart", "void f(Directory d) { d.deleteSync(recursive: true); }"),
+            ("dart", f"Future<void> f() async {{ {support} d.deleteSync(); }}"),  # fails unless the folder is empty
+            ("dart", "Future<void> f() async => File(await vaultPath()).delete(recursive: true);"),
+            ("dart", f"Future<void> a() async {{ {support} d.path; }}\nvoid f(Directory d) => d.delete(recursive: true);"),
+            ("kt", "fun f(c: Context) { c.cacheDir.deleteRecursively() }"),
+            ("kt", "fun f(c: Context) { c.noBackupFilesDir.deleteRecursively() }"),
+            ("kt", 'fun f(c: Context) { File(c.filesDir, "img").deleteRecursively() }'),
+            ("kt", "fun a(c: Context) { val d = c.filesDir; d.path }\nfun f(c: Context) { val d = c.cacheDir; d.deleteRecursively() }"),
+            ("swift", "func f(_ u: URL) throws { try FileManager.default.removeItem(at: u) }"),
+        ])
+
+    def test_folder_of_a_vault_that_is_never_backed_up(self):
+        app = {"android/app/src/main/kotlin/w/V.kt":
+               'fun open(c: Context) = Vault.withFile(File(c.noBackupFilesDir, "s/c7").path, config)\n'}
+        for code, found in (('File(c.noBackupFilesDir, "s").deleteRecursively()', True),
+                            ("c.noBackupFilesDir.deleteRecursively()", True),
+                            ("c.cacheDir.deleteRecursively()", False),
+                            ("c.filesDir.deleteRecursively()", False)):
+            app["android/app/src/main/kotlin/w/R.kt"] = f"fun reset(c: Context) {{ {code} }}\n"
+            self.assertEqual("lock-file" in {f.rule for f in scan(app)}, found, code)
 
     def test_lock_file_and_variables_of_the_same_name(self):
         lock, other = 'File("$p.lock")', 'File("$p.tmp")'
