@@ -392,7 +392,7 @@ profile is open (A5, out of scope).
   decoy reveals the real wallet, and a widget that stops working in a decoy reveals the decoy.
 - **Recent-apps list:** `FLAG_SECURE` (Android) / blur when moving to the background (iOS), so a screenshot of the
   real profile does not stay in the task switcher.
-- **Clipboard:** never copy the seed phrase; addresses only with auto-clear.
+- **Clipboard and share sheet:** never copy or share the seed phrase; addresses only, on the clipboard with auto-clear.
 - **Notifications:** no amounts or transactions on the lock screen; the real profile's notifications must not
   arrive while a decoy is open. A **push subscription** on a server keeps sending for the real addresses after a panic
   and while a decoy is open: subscribe only the open profile, or send pushes without content.

@@ -3924,6 +3924,65 @@ class Misses(unittest.TestCase):
             ("kt", 'fun f(p: String) { Log.i("w", "$p.lock"); File(p).delete() }'),
         ])
 
+    def test_secret_under_a_telling_key(self):
+        prefs = "void f(SharedPreferences prefs, String v) { %s; }"
+        self.table("storage-key", [
+            ("dart", prefs % "prefs.setString('mnemonic', v)"),
+            ("dart", prefs % "prefs.setString('wallet_pin', v)"),
+            ("dart", "const kEntry = 'seed_phrase';\n" + prefs % "prefs.setString(kEntry, v)"),
+            ("dart", "void f(FlutterSecureStorage s, String v) { s.write(key: 'seed', value: v); }"),
+            ("dart", "void f(FlutterSecureStorage s, String v) { s.write(value: v, key: 'seed'); }"),
+            ("kt", 'fun f(p: SharedPreferences, v: String) { p.edit().putString("mnemonic", v).apply() }'),
+            ("swift", 'func f(v: String) { UserDefaults.standard.set(v, forKey: "mnemonic") }'),
+            ("js", "export const f = (v) => AsyncStorage.setItem('mnemonic', v);"),
+        ])
+        self.quiet("storage-key", [
+            ("dart", prefs % "prefs.setString('currency', v)"),
+            ("dart", prefs % "prefs.getString('mnemonic')"),
+            ("dart", prefs % "prefs.remove('mnemonic')"),
+            ("dart", prefs % "prefs.setString('mnemonic', '')"),
+            ("dart", prefs % "prefs.setBool('mnemonic_backed_up', true)"),
+            ("dart", prefs % "prefs.setString('seed_type', v)"),
+            ("dart", prefs % "prefs.setString('encrypted_seed', v)"),
+            ("dart", prefs % "prefs.setString('seed', encrypt(v))"),
+            ("dart", "void f(SharedPreferences prefs, String v) { final c = seal(v); prefs.setString('seed', c); }"),
+            ("dart", prefs % "prefs.setInt('pin_length', 6)"),
+            ("dart", "void f(FlutterSecureStorage s, String v) { s.write(key: 'totp_secret_key', value: v); }"),
+            ("dart", "void f(FlutterSecureStorage s, blob) { s.write(key: 'pin', value: blob); }"),
+        ])
+
+    def test_long_arguments_scan_fast(self):
+        many = "'a" * 3000
+        for code in (f"Clipboard.setData({many});", f"Share.share({many});", f"prefs.setString('seed', {many});",
+                     "Directory(" + "a + " * 200 + "a).deleteSync(recursive: true);"):
+            start = time.process_time()
+            self.leaks("dart", f"void f() {{ {code} }}")
+            self.assertLess(time.process_time() - start, 5, code[:40])
+
+    def test_seed_in_the_share_sheet(self):
+        self.table("share-seed", [
+            ("dart", "void f(List<String> mnemonic) { Share.share(mnemonic.join(' ')); }"),
+            ("dart", "void f(List<String> words) { final text = words.join(' '); Share.share(text); }"),
+            ("dart", "void f(String seed) { SharePlus.instance.share(ShareParams(text: 'My words: $seed')); }"),
+            ("kt", "fun f(c: Context, mnemonic: String) { "
+                   "c.startActivity(Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT, mnemonic)) }"),
+            ("kt", "fun f(a: Activity, mnemonic: String) { ShareCompat.IntentBuilder(a).setText(mnemonic).startChooser() }"),
+            ("swift", "func f(mnemonic: String) { let v = UIActivityViewController(activityItems: [mnemonic], "
+                      "applicationActivities: nil) }"),
+            ("swift", "func f(mnemonic: String) -> some View { ShareLink(item: mnemonic) }"),
+            ("js", "export const f = (mnemonic) => Share.share({ message: mnemonic });"),
+        ])
+        self.quiet("share-seed", [
+            ("dart", "void f(String address) { Share.share(address); }"),
+            ("dart", "void f(String inviteKey) { Share.share(inviteKey); }"),
+            ("dart", "void f() { Share.share('Never share your seed phrase'); }"),
+            ("dart", "void f(String mnemonic) { show(mnemonic); Share.share('hello'); }"),
+            ("dart", "void f(String mnemonic) { sync.share(mnemonic.length); }"),
+            ("kt", 'fun f(i: Intent, mnemonic: String) { i.putExtra("n", mnemonic.length) }'),
+            ("kt", "fun f(i: Intent, address: String) { i.putExtra(Intent.EXTRA_TEXT, address) }"),
+            ("swift", "func f(url: URL) { let v = UIActivityViewController(activityItems: [url], applicationActivities: nil) }"),
+        ])
+
     def test_clipboard_text_made_from_words(self):
         copy = "Clipboard.setData(ClipboardData(text: %s));"
         self.table("clipboard-seed", [

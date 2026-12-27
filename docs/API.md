@@ -136,9 +136,12 @@ upgrade of an existing v1 vault and show no feature that needs v2 on one: it wou
 fail in a decoy. Such a vault moves to v2 by a reset and restore.
 
 `create` and `upgradeToV2()` are two writes. If the app is killed between them, a complete v1 vault with only the real
-profile is left, and it opens with its PIN. Finish it instead of deleting it: record that the setup is complete only after
-`upgradeToV2()` has returned, the same way in every install, and offer no decoys, panic PINs or auto-wipe before that. If the
-next start finds a vault but no such record, call `openAdmin(pin)` and `upgradeToV2()` again; on a vault that is v2 already it
+profile is left, and it opens with its PIN. Finish it instead of deleting it: record that the setup is complete only
+after `upgradeToV2()` has returned, the same way in every install, and offer no decoys, panic PINs or auto-wipe before
+that. Keep that record outside the profiles, for example as a neutral app preference: in the real profile's `settings` a
+decoy session does not find it, takes the setup for unfinished and calls `openAdmin`, which refuses the decoy's PIN and
+so gives the decoy away. The record says only that the setup is complete, never which profiles exist. If the next start
+finds a vault but no such record, call `openAdmin(pin)` and `upgradeToV2()` again; on a vault that is v2 already it
 changes nothing.
 
 To test the migration itself, upgrade every reader first and verify recovery backups. With the primary PIN, open an

@@ -95,6 +95,12 @@ RULES = {
         "Never copy the seed phrase or show it as selectable text; copy addresses only, with auto-clear.",
         "§3",
     ),
+    "share-seed": (
+        "error",
+        "Seed phrase or private key handed to the system share sheet",
+        "Never share the seed phrase: the app the user picks, and often its server, gets a copy. Share addresses only.",
+        "§3",
+    ),
     "device-secret": (
         "error",
         "Vault opened without a device secret",
@@ -324,6 +330,8 @@ PIN_WORDS = {"pin", "passcode", "password", "passphrase", "seed", "mnemonic"}
 # name is all there is to go on. Public values (addresses, xpubs) are fine to copy.
 CLIP_SECRET_WORDS = SEED_WORDS | {"secret", "secrets", "entropy", "words", "phrase", "priv", "private", "key", "keys",
                                   "spend", "spending", "xpriv", "pin"}
+# Narrower for the share sheet: apps also share invite keys and secret links, seldom by copying a key.
+SHARE_SECRET_WORDS = SEED_WORDS | {"entropy", "words", "phrase", "priv", "xpriv"}
 CLIP_PUBLIC_WORDS = {"address", "addr", "xpub", "ypub", "zpub", "pub", "public", "invoice", "txid", "uri", "url",
                      "label", "memo", "amount"}
 ASSIGN_RE = re.compile(r"\b(?:final|var|val|let|const|late)\s+(?:[\w<>?,\[\]]+\s+){0,12}?(\w+)\s*(?::\s*[\w<>?\[\]]+\s*)?=\s*"
@@ -2764,10 +2772,14 @@ class Scanner:
         another function is not taken for one of them."""
         word = re.compile(self.ANY_STRING.pattern + r"|(?<![\w.])([A-Za-z_]\w*)(?!\w|\s*\()")
 
+        looked_up: dict[str, str | None] = {}
+
         def value(m: re.Match) -> str:
             if not (name := m.group(3)) or name in dirs or name in self.PATH_NOISE:
                 return m.group(0)
-            found = self._definition_at(src, name, pos)
+            if name not in looked_up:
+                looked_up[name] = self._definition_at(src, name, pos)
+            found = looked_up[name]
             return f"({found})" if found and len(found) < 1000 else name
 
         for _ in range(3):
@@ -2824,6 +2836,10 @@ class Scanner:
                 a = spans[1][0]  # the first argument is a label for the system
             self._judge_clipboard(src, start, a, b, f"{full}(…)")
             return True
+        if shared := self._shared(src, name, chain, a, b):
+            for x, y in shared:
+                self._judge_share(src, start, x, y, full)
+            return True
         # settings / key-value storage
         plain = bool(self.STORAGE_CALLS.match(name)) or self._is_store_call(src, name, chain, start, args)
         storage = plain or (
@@ -2847,13 +2863,15 @@ class Scanner:
             elif PROFILE_INTERP.search(args):
                 self.add_at("per-profile-name", src, start, f"{full}(…) uses a settings key built from a profile")
             elif secure is not None:
-                if secure:
-                    self._judge_secure(src, start, *secure, f"{full}(…)")
+                if secure and not self._judge_secure(src, start, *secure, f"{full}(…)"):
+                    self._judge_key(src, name, start, a, b, full)
             elif (plain or "forKey" in args) and (hit := self._secret_hit(
                     src, a, b, plain=not re.search(r"(?i)secure|keychain|keystore|encrypted", chain))):
                 # Secure storage is where a device secret belongs; preferences and defaults are not.
                 self.add_at("storage-key", src, start, f"{full}(…) stores '{hit[0]}', which holds {hit[1]}",
                             severity=hit[2])
+            elif plain or "forKey" in args:
+                self._judge_key(src, name, start, a, b, full)
             return True
         self._check_file_write(src, name, qual, chain, full, start, a, b)
         in_file = self.FILE_CHAINS.get(name)
@@ -2986,12 +3004,85 @@ class Scanner:
         return names - set(re.findall(typed + r"=\s*(?:[\w.]{0,80}\.\s*)?get(?:Default)?(?:Shared)?Preferences\b",
                                       src.skel))
 
-    def _judge_secure(self, src: Source, pos: int, a: int, b: int, what: str) -> None:
+    # Calls that write text or bytes under a key; numbers and flags are not a PIN or a seed.
+    KEYED_WRITES = re.compile(r"(?:set|put)(?:String(?:List|Set)?|Item(?:Async|Sync)?)?|write")
+    KEY_LABEL = re.compile(r"\s*(?:key|forKey|name)\s*[:=](?![=:])\s*")
+    ARG_LABEL = re.compile(r"\s*[A-Za-z_]\w*\s*[:=](?![=:])\s*")
+    KEY_LITERAL = re.compile(r"(['\"`])([\w.:/ -]{1,80})\1")
+    # `mnemonic_backed_up`, `seed_type`, `encrypted_seed`: about the secret, or not readable.
+    KEY_NOT_SECRET = (SHOWN_NOT_SEED - {"phrase"}) | SEED_STATE | {
+        "id", "ids", "hash", "hashed", "salt", "iv", "nonce", "cipher", "ciphertext", "encrypted", "wrapped", "sealed",
+        "enc", "tag", "alias", "name", "language", "lang", "wordlist", "timestamp", "reminder", "shown", "seen",
+        "skipped", "done", "enabled", "setup", "flag", "state", "index", "attempts", "timeout", "retry", "version"}
+    NOT_STORED = re.compile(r"\s*(?:null|nil|undefined|true|false|[\d._]+|(['\"`])[^$\\]*?\1)\s*")
+
+    def _judge_key(self, src: Source, call: str, pos: int, a: int, b: int, full: str) -> None:
+        """`prefs.setString('mnemonic', value)`: the key says what a neutrally named value is. A warning, since the
+        value may be encrypted under a name that does not say so."""
+        if not self.KEYED_WRITES.fullmatch(call):
+            return
+        spans = self._args(src.skel, a, b)
+        labelled = [n for n, (x, _y) in enumerate(spans) if self.KEY_LABEL.match(src.skel, x)]
+        at = labelled[0] if labelled else 0
+        if len(spans) < 2 or not labelled and src.lang in ("swift", "objc"):
+            return
+        key = src.code[spans[at][0]:spans[at][1]]
+        key = key[m.end():] if (m := self.KEY_LABEL.match(key)) else key
+        if name := re.fullmatch(r"\s*(?:\w+\s*\.\s*){0,3}([A-Za-z_]\w*)\s*", key):
+            known = set(self._constants().get(name.group(1), []))
+            key = known.pop() if len(known) == 1 else ""
+            key = key if key[:1] in "'\"`" else f"'{key}'"
+        literal = self.KEY_LITERAL.fullmatch(key.strip())
+        if not literal or set(words(literal.group(2))) & (self.KEY_NOT_SECRET | self.OTHER_OWNERS):
+            return
+        kind = self._secret_kind(re.sub(r"\W+", "_", literal.group(2)))
+        if not kind or kind[1] or kind[0] == "the device secret":
+            return
+        value = src.code[slice(*spans[1 - at if at < 2 else 0])]
+        value = value[m.end():] if (m := self.ARG_LABEL.match(value)) else value
+        used = value + "".join(self._definition_at(src, n, pos) or "" for n in
+                               re.findall(r"(?<![\w.])([A-Za-z_]\w*)(?!\w|\s*[(.])", self.ANY_STRING.sub(" ", value))[:5])
+        if self.NOT_STORED.fullmatch(value) or self.BARE_PROTECTED.search(used) or "blob" in words(value):
+            return
+        self.add_at("storage-key", src, pos, f"{full}(…) stores a value under the key '{literal.group(2)}', which says it "
+                    f"is {kind[0]}", severity="warning")
+
+    # ---- the system share sheet
+    ANDROID_SHARED = re.compile(r"\bEXTRA_(?:TEXT|HTML_TEXT|SUBJECT)\b")
+
+    def _shared(self, src: Source, name: str, chain: str, a: int, b: int) -> list[tuple[int, int]]:
+        """The spans of what a call hands to the system share sheet; empty if it is no such call."""
+        spans = self._args(src.skel, a, b)
+        if src.lang == "dart":
+            # share_plus: `Share.share(text)`, `SharePlus.instance.share(ShareParams(text: …))`
+            found = name == "ShareParams" or name in ("share", "shareWithResult") and re.search(r"(?<!\w)Share\s*\.\s*$", chain)
+        elif src.lang == "js":
+            found = name in ("share", "open") and re.search(r"(?<!\w)Share\s*\.\s*$", chain)
+        elif src.lang == "swift":
+            found = name in ("UIActivityViewController", "ShareLink")
+        elif src.lang in ("kt", "java"):
+            if name == "putExtra" and len(spans) == 2 and self.ANDROID_SHARED.search(src.code[slice(*spans[0])]):
+                return [spans[1]]
+            found = name in ("setText", "setHtmlText") and re.search(r"\bIntentBuilder\b", chain)
+        else:
+            found = False
+        return spans if found else []
+
+    def _judge_share(self, src: Source, pos: int, a: int, b: int, full: str) -> None:
+        # Without plain text: `Share.share('Never share your seed phrase')` names it and gives nothing away.
+        args = re.sub(r"(?<!\\)(['\"`])(?:(?!\1)[^\\$\n]|\\[^(])*\1", " ", src.code[a:b])
+        if w := self._clipboard_secret(src, args, pos, SHARE_SECRET_WORDS):
+            self.add_at("share-seed", src, pos, f"{full}(…) shares a {w}")
+        elif hit := self._secret_hit(src, a, b, clipboard=True):
+            self.add_at("share-seed", src, pos, f"{full}(…) shares '{hit[0]}', which holds {hit[1]}")
+
+    def _judge_secure(self, src: Source, pos: int, a: int, b: int, what: str) -> bool:
         """A PIN or a seed as the value put into secure storage. A warning: a wallet that migrates may still read its
-        old entry."""
+        old entry. True if there is one."""
         if hit := self._secret_hit(src, a, b, skip_device=True):
             self.add_at("storage-key", src, pos, f"{what} keeps '{hit[0]}', which holds {hit[1]}, in secure storage: a "
                         "copy outside the vault defeats it; delete it once the wallet is migrated", severity="warning")
+        return bool(hit)
 
     # ---- a seed shown as text that can be selected, and so copied
     TEXT_SELECTION = re.compile(r"\.\s*textSelection\s*\(\s*\.\s*enabled\s*\)")
@@ -4338,7 +4429,7 @@ class Scanner:
                            r"(?:\s*(?:[?!]{1,2}\s*)?\.\s*(?:join|joinToString|joined|toString|trim|trimmed|toList|toUpperCase|"
                            r"toLowerCase|uppercase|lowercase)\b\s*(?:\([^()]*\))?){0,6}[\s;?!]*")
 
-    def _clipboard_source(self, src: Source, name: str, pos: int, depth: int = 0) -> str | None:
+    def _clipboard_source(self, src: Source, name: str, pos: int, secret: set[str], depth: int = 0) -> str | None:
         """The secret word in the name that the variable `name`, as it is at `pos`, got its text from."""
         value = self._definition_at(src, name, pos)
         m = self.CLIP_SAME.fullmatch(value.strip()) if value and len(value) < 400 else None
@@ -4346,10 +4437,12 @@ class Scanner:
             return None
         if set(words(re.sub(self.ANY_STRING, " ", value))) & CLIP_PUBLIC_WORDS:
             return None
-        hit = sorted(set(words(m.group(1))) & CLIP_SECRET_WORDS)
-        return hit[0] if hit else self._clipboard_source(src, m.group(1), pos, depth + 1) if depth < 2 else None
+        hit = sorted(set(words(m.group(1))) & secret)
+        if hit:
+            return hit[0]
+        return self._clipboard_source(src, m.group(1), pos, secret, depth + 1) if depth < 2 else None
 
-    def _clipboard_secret(self, src: Source, args: str, pos: int) -> str | None:
+    def _clipboard_secret(self, src: Source, args: str, pos: int, secret: set[str] = CLIP_SECRET_WORDS) -> str | None:
         args = re.sub(r"\b(newPlainText\s*\()[^,()]*,", r"\1", args)  # its first argument is a label
         w = seed_like(args)
         if w:
@@ -4362,12 +4455,14 @@ class Scanner:
         ws = set(words(evaluated))
         if ws & CLIP_PUBLIC_WORDS:
             return None
-        hit = sorted(ws & CLIP_SECRET_WORDS)
+        hit = sorted(ws & secret)
         if hit:
             return f"secret ('{hit[0]}')"
         # A variable, not a member, a call or the name of an argument.
-        for name in re.findall(r"(?<![\w.])([A-Za-z_]\w*)(?!\w|\s*(?:\(|:(?!:)|=(?!=)))", evaluated):
-            if w := self._clipboard_source(src, name, pos):
+        # Each name once, and not many: looking up a variable reads every place its name stands in.
+        named = re.findall(r"(?<![\w.])([A-Za-z_]\w*)(?!\w|\s*(?:\(|:(?!:)|=(?!=)))", evaluated)
+        for name in list(dict.fromkeys(named))[:50]:
+            if w := self._clipboard_source(src, name, pos, secret):
                 return f"secret ('{w}', via '{name}')"
         return None
 
