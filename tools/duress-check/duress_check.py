@@ -883,6 +883,19 @@ class Source:
         return self.skel[max(self.skel.rfind("\n", max(0, pos - 400), pos) + 1, pos - 400, 0):pos]
 
 
+class SqlFile(Source):
+    """A SQLDelight file (`.sq`, `.sqm`): plain SQL, of which only the comments are blanked."""
+    TOKEN = re.compile(r"--[^\n]*|/\*.*?(?:\*/|\Z)|'[^']*'", re.S)
+
+    def _lex(self) -> tuple[str, str]:
+        code = list(self.text)
+        for m in self.TOKEN.finditer(self.text):
+            if m.group(0)[0] != "'":
+                self.comments.append(m.span())
+                _blank(code, self.text, *m.span())
+        return "".join(code), "".join(code)
+
+
 QUALIFIER = re.compile(r"((?:[A-Za-z_]\w*\s*(?:[?!]\s*)?\.\s*)*)$")
 TYPE_WORD = re.compile(r"\b(?:class|object|struct|enum|extension|interface|protocol|mixin|actor)\b")
 
@@ -902,6 +915,8 @@ class Scanner:
         self.sources: list[Source] = []
         self.manifests: list[str] = []
         self.layouts: list[str] = []
+        self.storyboards: list[str] = []  # and .xib files
+        self.sql_files: list[SqlFile] = []
         self.pubspecs: list[str] = []
         self.xcconfigs: list[str] = []
         self.dart_libs: list[str] = []  # `lib/` directories next to a pubspec.yaml
@@ -970,8 +985,8 @@ class Scanner:
                           None if pos is None else src.line_of(pos))
 
     def _count_files(self) -> None:
-        listed = self.manifests + self.layouts + self.pubspecs
-        self.files_scanned = len(self.sources) + sum(p not in self._unchecked for p in listed)
+        listed = self.manifests + self.layouts + self.storyboards + self.pubspecs
+        self.files_scanned = len(self.sources) + len(self.sql_files) + sum(p not in self._unchecked for p in listed)
 
     # ---- discovery
     def rel(self, path: str) -> str:
@@ -1050,6 +1065,11 @@ class Scanner:
                     self._read_text(path)
                 elif ext == ".xml" and os.path.basename(dirpath).startswith("layout"):
                     self.layouts.append(path)
+                elif ext in (".storyboard", ".xib"):
+                    self.storyboards.append(path)
+                elif ext in (".sq", ".sqm"):
+                    if (text := self._read_text(path, MAX_FILE)) is not None:
+                        self.sql_files.append(SqlFile(path, rel, text, "sql"))
                 elif ext == ".xcconfig":
                     self.xcconfigs.append(path)
                 elif ext in CODE_EXT:
@@ -1076,7 +1096,8 @@ class Scanner:
 
     def nothing_found(self) -> bool:
         """True if the root holds nothing of an app: a pass would say nothing."""
-        return not (self.sources or self.manifests or self.layouts or self.pubspecs or self.xcodeprojs
+        return not (self.sources or self.sql_files or self.manifests or self.layouts or self.storyboards
+                    or self.pubspecs or self.xcodeprojs
                     or self._unchecked)
 
     def check_platforms(self) -> None:
@@ -1199,6 +1220,8 @@ class Scanner:
             self._scan_keychain(src)
             self._scan_selectable(src)
             self._scan_misc(src)
+        for src in self.sql_files:
+            self._scan_sql_file(src)
         self._scan_pin_check()
 
     # Comments are blanked in `code`; the Dart import is a string, so `code` is searched and not `skel`.
@@ -2082,7 +2105,9 @@ class Scanner:
                  r"@JsonSerializable\b", None),
         "swift": (r"@Model\b", r"\bNSManagedObject\b", None, r"\b(?:Codable|Encodable)\b"),
     }
-    MODEL_HEAD = re.compile(r"\b(?:class|struct)\s+([A-Za-z_]\w*)")
+    MODEL_HEAD = re.compile(r"\b(class|struct|record)\s+([A-Za-z_]\w*)")
+    # A component of a Java record, up to the comma after it: `@NonNull String pin`.
+    RECORD_FIELD = re.compile(r"[\w.$>\]]+\s+([A-Za-z_]\w{0,80})\s*(?=,|\Z)")
     MODEL_FIELD = {
         "kt": re.compile(r"\b(?:val|var)\s+([A-Za-z_]\w*)\s*:"),
         "dart": re.compile(r"(?m)^[ \t]*(?:@[\w.]{1,40}(?:\([^()\n]{0,80}\))?[ \t]+){0,3}"
@@ -2104,6 +2129,9 @@ class Scanner:
         store_before, store_after, serial_before, serial_after = self.MODELS[src.lang]
         last = 0  # the end of the class before: its annotations are not this one's
         for m in self.MODEL_HEAD.finditer(src.skel):
+            record = m.group(1) == "record"
+            if record and src.lang != "java":
+                continue
             low = max(last, m.start() - self.ANNOTATIONS_LIMIT)
             before = src.skel[low:m.start()]
             i = 0  # `@Entity(indices = {@Index("a")})`: these braces end nothing
@@ -2112,10 +2140,10 @@ class Scanner:
                 before = before[:note.end()] + " " * (i - note.end()) + before[i:]
             before = before[max(before.rfind(c) for c in ";{}") + 1:]
             opened = re.compile(r"[({;]").search(src.skel, m.end(), m.end() + 400)
-            if not opened or opened.group(0) == ";":
+            if not opened or opened.group(0) == ";" or record and opened.group(0) != "(":
                 continue
             spans, at = [], opened.start()
-            if opened.group(0) == "(":  # the primary constructor of a Kotlin class
+            if opened.group(0) == "(":  # the primary constructor of a Kotlin class, the components of a record
                 end = src.group_end(at)
                 spans.append((at + 1, end - 1))
                 last = end
@@ -2131,10 +2159,12 @@ class Scanner:
                 serial_after and re.search(serial_after, after))
             if not stored and not serial:
                 continue
-            for a, b in spans:
-                self._judge_fields(src, m.group(1), a, b, bool(stored))
+            # The body of a record has no fields of its own but static ones.
+            for a, b in spans[:1] if record else spans:
+                self._judge_fields(src, m.group(2), a, b, bool(stored),
+                                   self.RECORD_FIELD if record else self.MODEL_FIELD[src.lang])
 
-    def _judge_fields(self, src: Source, owner: str, a: int, b: int, stored: bool) -> None:
+    def _judge_fields(self, src: Source, owner: str, a: int, b: int, stored: bool, field: re.Pattern) -> None:
         # Only what stands directly in the body: the insides of functions and nested types are blanked.
         flat, i = [], a
         for m in re.finditer(r"\{", src.skel[a:b]):
@@ -2143,7 +2173,7 @@ class Scanner:
                 flat.append(src.skel[i:a + m.start() + 1] + " " * (end - a - m.start() - 1))
                 i = end
         flat.append(src.skel[i:b])
-        fields = [(a + m.start(1), m) for m in self.MODEL_FIELD[src.lang].finditer("".join(flat))]
+        fields = [(a + m.start(1), m) for m in field.finditer("".join(flat))]
         if stored:
             for pos, m in fields:
                 rest = self.FIELD_REST.match(src.skel, a + m.end()).group(0)
@@ -2956,9 +2986,12 @@ class Scanner:
         that is a UITextView whose selection stays on."""
         if not (known := self._shared_text_views().get(name)):
             return False
-        before = src.skel[max(0, pos - 40):pos].rstrip()
-        if before.endswith(".") and not re.search(r"(?<![\w.])self\s*[?!]?\s*\.$", before):
-            return False  # a member of something else
+        if owner := self._member_owner(src, pos):
+            types = self._hierarchy("swift", kind) if (kind := self._view_type(src, owner)) else None
+            fits = [reported for holder, reported in known if holder in (types or ())]
+            return bool(fits) and all(fits)
+        if owner is None:
+            return False
         own = src.__dict__.setdefault("_own_names", {})  # whether this file has something of its own under the name
         if name not in own:
             own[name] = re.search(r"(?<![\w.])" + name + r"\s*:(?!:)|\b(?:let|var)\s+" + name + r"\b", src.skel)
@@ -2969,6 +3002,56 @@ class Scanner:
         fits = [reported for owner, reported in known if owner in types]
         return bool(fits) and all(fits)
 
+    MEMBER_OWNER = re.compile(r"(?<![\w.)\]?!])(?:self\s*[?!]?\s*\.\s*)?([A-Za-z_]\w*)\s*[?!]?\s*\.$")
+
+    def _member_owner(self, src: Source, pos: int) -> str | None:
+        """What the name at pos is a member of: "" for this object, a variable (`cell`, `self.cell`), None for anything
+        longer."""
+        before = src.skel[max(0, pos - 120):pos].rstrip()
+        if not before.endswith("."):
+            return ""
+        m = self.MEMBER_OWNER.search(before)
+        return None if not m else "" if m.group(1) == "self" else m.group(1)
+
+    def _view_type(self, src: Source, owner: str) -> str | None:
+        """The type of a variable, also from a cast: `let cell = table.dequeue(…) as! WordCell`."""
+        cache = src.__dict__.setdefault("_cast_types", {})
+        if owner not in cache:
+            casts = set(re.findall(rf"(?<![\w.]){re.escape(owner)}\s*=[^=;\n{{}}]{{1,300}}\bas\s*[?!]\s*([A-Z]\w*)", src.skel))
+            cache[owner] = casts.pop() if len(casts) == 1 else None if casts else self._type_of(src, owner)
+        return cache[owner]
+
+    def _outlets(self) -> dict[tuple[str, str], list[ET.Element]]:
+        """(class, outlet) -> the views that storyboards and .xib files connect to it."""
+        if not hasattr(self, "_outlet_cache"):
+            self._outlet_cache: dict[tuple[str, str], list[ET.Element]] = {}
+            for path in self.storyboards:
+                if (root := self._ios_scene(path)) is None:
+                    continue
+                views = {el.get("id"): el for el in root.iter() if el.get("id")}
+                for el in root.iter():
+                    for outlet in el.iterfind("connections/outlet") if el.get("customClass") else ():
+                        if (view := views.get(outlet.get("destination"))) is not None:
+                            self._outlet_cache.setdefault((el.get("customClass"), outlet.get("property")), []).append(view)
+        return self._outlet_cache
+
+    def _ios_scene(self, path: str) -> ET.Element | None:
+        """The root of a storyboard or .xib file, None for one of a Mac app."""
+        root = self._xml_root(path)
+        return None if root is None or root.get("targetRuntime", "").startswith("MacOSX") else root
+
+    def _scene_off(self, src: Source, pos: int, name: str) -> bool:
+        """Whether the text view `name` at pos is an outlet whose selection every storyboard turns off."""
+        if not self.storyboards or (owner := self._member_owner(src, pos)) is None:
+            return False
+        if owner:
+            kind = self._view_type(src, owner)
+        else:
+            kind = body[2] if (body := self._member_body(src, pos)) else None
+        types = kind and (self._hierarchy("swift", kind) or {kind})
+        views = [v for t in types or () for v in self._outlets().get((t, name), ())]
+        return bool(views) and all("NO" in (v.get("selectable"), v.get("userInteractionEnabled")) for v in views)
+
     def _scan_text_views(self, src: Source) -> None:
         """`textView.text = mnemonic`: a UITextView can be selected and copied from unless the app turns that off."""
         views, quiet, _ = self._text_views(src)
@@ -2976,7 +3059,8 @@ class Scanner:
             name = m.group(1)
             if name in quiet or not (hit := self._shown(src, m.end(), self._expr_end(src, m.end()))):
                 continue
-            if name in views or self._view_elsewhere(src, m.start(1), name):
+            if (name in views or self._view_elsewhere(src, m.start(1), name)) and \
+                    not self._scene_off(src, m.start(1), name):
                 self._add_selectable(src, m.start(), "UITextView", hit)
 
     def _scan_selected_texts(self, src: Source, ranges: list, off: list) -> None:
@@ -4366,7 +4450,7 @@ class Scanner:
             w = revealing(m.group(1))
             if w and not self._already(src, m.start(), "file-name"):
                 self.add_at("file-name", src, m.start(), f"File name '{m.group(1)}' names a profile ('{w}')")
-        for a, b in src.strings:
+        for k, (a, b) in enumerate(src.strings):
             text = src.text[a:b] if b - a <= 20000 else ""
             m = self.FILE_TAIL.search(text[-200:]) if any(c in text for c in "$\\") else None
             m = m or self.PATH_TAIL.match(text)
@@ -4375,7 +4459,7 @@ class Scanner:
             elif self.SQL.match(text) and (w := revealing(text)) and not self._already(src, a, "storage-key"):
                 self.add_at("storage-key", src, a, f"SQL statement names a profile ('{w}')")
             if not m:
-                self._scan_sql_columns(src, a, text)
+                self._scan_sql_string(src, k, text)
         if src.lang == "kt":
             for m in re.finditer(r"/\s*\"([^\"\n$]+)\"", src.code):  # okio: `dir / "name"`
                 if src.skel[m.start()] == "/" and (w := revealing(m.group(1))) and not self._already(
@@ -4402,33 +4486,106 @@ class Scanner:
     SQL_TABLE = re.compile(r"(?i)\s*create\s+(?:temp\s+|temporary\s+)?table\s+(?:if\s+not\s+exists\s+)?"
                            r"(?:\$\{[^{}]{0,80}\}|[^\s(]{1,120})\s*\(")
     SQL_ADD = re.compile(r"(?i)\s*alter\s+table\s+(?:\$\{[^{}]{0,80}\}|\S{1,120})\s+add\s+(?:column\s+)?")
-    SQL_COLUMN = re.compile(r"(?:--[^\n]*\n|\s)*[\\\"'`\[]{0,2}([A-Za-z_]\w*)")
+    SQL_START = re.compile(r"(?i)\s*(?:create|alter)\s")
+    # The name of a column, also as `$COL_PIN`, `${Cols.PIN}` or `\(Cols.pin)`.
+    SQL_COLUMN = re.compile(r"(?:--[^\n]*\n|\s)*[\\\"'`\[]{0,2}(?:\$\{?|\()?(?:\w+\.){0,5}([A-Za-z_]\w*)")
     SQL_EDGE = re.compile(r"--[^\n]*|[(),]")
+    SQL_ESCAPE = re.compile(r"\\[nrt]")
+    # What stands between two strings of one statement: `" + "`, `" + COL_PIN + "`, nothing in Dart and Objective-C.
+    SQL_JOIN = re.compile(r"[\"'`]{1,3}\s*(?:\+\s*(?:[\w.$]+\s*\+\s*){0,3})?[@rR]?[\"'`]{1,3}")
+    SQL_JOIN_NAME = re.compile(r"(?<![\w.$@\"'`])(?:[A-Za-z_$][\w$]*\s*\.\s*){0,5}([A-Za-z_$][\w$]*)\s*(?=\+)")
+    SQL_JOIN_LIMIT = 20000  # characters of one joined statement that are looked at
+    SQL_HEAD_LIMIT = 400  # characters within which `CREATE TABLE name (` must be complete
 
-    def _scan_sql_columns(self, src: Source, start: int, text: str) -> None:
-        """`CREATE TABLE w (pin TEXT, …)` and `ALTER TABLE w ADD COLUMN seed TEXT` in the string at `start`."""
+    def _sql_parts(self, text: str) -> list[tuple[int, int]]:
+        """Spans of the column definitions of the `CREATE TABLE` or `ALTER TABLE … ADD` that the text starts with."""
         if m := self.SQL_ADD.match(text):
-            spans = [(m.end(), len(text))]
-        elif m := self.SQL_TABLE.match(text):
-            spans, at, depth = [], m.end(), 0
-            for edge in self.SQL_EDGE.finditer(text, m.end()):
-                c = edge.group(0)
-                if c == "(":
-                    depth += 1
-                elif c == ")" and depth:
-                    depth -= 1
-                elif c in ",)" and not depth:
-                    spans.append((at, edge.start()))
-                    at = edge.end()
-                    if c == ")":
-                        break
-            else:  # the statement goes on in another string
-                spans.append((at, len(text)))
-        else:
-            return
-        for a, b in spans:
+            return [(m.end(), len(text))]
+        if not (m := self.SQL_TABLE.match(text)):
+            return []
+        spans, at, depth = [], m.end(), 0
+        for edge in self.SQL_EDGE.finditer(text, m.end()):
+            c = edge.group(0)
+            if c == "(":
+                depth += 1
+            elif c == ")" and depth:
+                depth -= 1
+            elif c in ",)" and not depth:
+                spans.append((at, edge.start()))
+                at = edge.end()
+                if c == ")":
+                    return spans
+        spans.append((at, len(text)))  # the statement goes on where the scan cannot follow
+        return spans
+
+    def _scan_sql_columns(self, src: Source, text: str, at) -> None:
+        """`CREATE TABLE w (pin TEXT, …)` and `ALTER TABLE w ADD COLUMN seed TEXT`; at(i) is the place of text[i]."""
+        text = self.SQL_ESCAPE.sub("  ", text)
+        for a, b in self._sql_parts(text):
             if column := self.SQL_COLUMN.match(text, a, b):
-                self._judge_column(src, start + column.start(1), column.group(1), text[column.end():b], "The SQL column")
+                self._judge_column(src, at(column.start(1)), column.group(1), text[column.end():b], "The SQL column")
+
+    def _scan_sql_string(self, src: Source, k: int, text: str) -> None:
+        """The statement that starts in the k-th string of a file, with the strings and constants joined to it."""
+        if not self.SQL_START.match(text) or src.strings[k][0] < src.__dict__.get("_sql_done", 0):
+            return
+        judged = False  # whether the text is known to start a statement
+        pieces, starts, places, size = [text], [0], [(src.strings[k][0], True)], len(text)
+
+        def add(piece: str, pos: int, literal: bool) -> None:
+            nonlocal size
+            pieces.append(piece)
+            starts.append(size)
+            places.append((pos, literal))
+            size += len(piece)
+
+        while k + 1 < len(src.strings) and size < self.SQL_JOIN_LIMIT:
+            if size > self.SQL_HEAD_LIMIT and not judged:
+                if not self._sql_parts("".join(pieces)):
+                    return
+                judged = True
+            end, (a, b) = src.strings[k][1], src.strings[k + 1]
+            gap = src.skel[end:a] if a - end <= 300 else ""
+            if b - a > self.SQL_JOIN_LIMIT or not self.SQL_JOIN.fullmatch(gap) or \
+                    "+" not in gap and src.lang not in ("dart", "objc"):
+                break
+            for m in self.SQL_JOIN_NAME.finditer(gap):
+                name, values = m.group(1), self._constants().get(m.group(1), [])
+                # The name of the constant may say more than its value, or the other way round.
+                known = len(values) == 1 and re.fullmatch(r"\w+", values[0])
+                add(values[0] if known and not self._row_secret(name) else name, end + m.start(1), False)
+            add(src.text[a:b], a, True)
+            k += 1
+        joined = "".join(pieces)
+        if not (parts := self._sql_parts(joined)):
+            return
+        # The strings this statement goes through start no other one.
+        src._sql_done = places[bisect.bisect_right(starts, parts[-1][1]) - 1][0]
+        if len(pieces) > 1:
+            for piece, (pos, literal) in zip(pieces[1:], places[1:]):  # the first string is judged by the caller
+                if literal and (w := revealing(piece)) and not self._already(src, pos, "storage-key"):
+                    self.add_at("storage-key", src, pos, f"SQL statement names a profile ('{w}')")
+
+        def at(i: int) -> int:
+            n = bisect.bisect_right(starts, i) - 1
+            pos, literal = places[n]
+            return pos + (i - starts[n] if literal else 0)
+
+        self._scan_sql_columns(src, joined, at)
+
+    SQL_STATEMENT = re.compile(r"(?i)(?<![\w.])(?:create|alter)\s[^;]*")
+
+    def _scan_sql_file(self, src: SqlFile) -> None:
+        """The tables of a SQLDelight file. Its query labels are names in the code and are not stored."""
+        for m in self.SQL_STATEMENT.finditer(src.code):
+            text, start = m.group(0), m.start()
+            if not (parts := self._sql_parts(text)):
+                continue
+            for a, b in [(0, parts[0][0]), *parts]:
+                a += len(text[a:b]) - len(text[a:b].lstrip())
+                if (w := revealing(text[a:b])) and not self._already(src, start + a, "storage-key"):
+                    self.add_at("storage-key", src, start + a, f"SQL statement names a profile ('{w}')")
+            self._scan_sql_columns(src, text, lambda i: start + i)
 
     @staticmethod
     def _open_paren(before: str) -> int | None:
@@ -5438,7 +5595,50 @@ class Scanner:
                                      "(generate the project first)")
         return self._ios_apps
 
+    SECURE_ENTRY = r"(?:\.\s*(?:isSecureTextEntry|secureTextEntry)\s*=\s*(?:true|YES)\b|\s+setSecureTextEntry\s*:\s*YES\b)"
+
+    def _scan_storyboards(self) -> None:
+        """PIN and seed fields of a storyboard, known by their outlet or placeholder."""
+        native = [s for s in self.sources if s.lang in ("swift", "objc")]
+        for path in self.storyboards:
+            if (root := self._ios_scene(path)) is None:
+                continue
+            text = decode_text(self._read_bytes(path) or b"") or ""
+            outlets: dict[str, list[str]] = {}
+            for outlet in root.iter("outlet"):
+                outlets.setdefault(outlet.get("destination", ""), []).append(outlet.get("property", ""))
+            for field in root.iter("textField"):
+                ident = field.get("id", "")
+                # `delegate` and the like connect other objects; an outlet to the field carries its name.
+                names = outlets.get(ident, []) if ident else []
+                label = " ".join([*names, field.get("placeholder", "")])
+                if not sensitive_input(label):
+                    continue
+                traits = field.find("textInputTraits")
+                traits = {} if traits is None else traits.attrib
+                if traits.get("secureTextEntry") == "YES":
+                    continue
+                if set(words(label)) & {"pin", "password", "passcode"}:
+                    kind = field.get("customClass")
+                    if any(re.search(r"(?<!\w)_?" + re.escape(n) + r"\s*[?!]?\s*" + self.SECURE_ENTRY, s.skel)
+                           for n in names for s in native) or kind and any(
+                            re.search(r"(?<!\w)(?:isSecureTextEntry|secureTextEntry)\s*=\s*(?:true|YES)\b", s.skel)
+                            for s in native if any(t[1] == kind for t in self._file_types(s))):
+                        continue
+                    problem = "turn on Secure Text Entry"
+                elif traits.get("autocorrectionType") == "no" or any(
+                        re.search(r"(?<!\w)_?" + re.escape(n) + r"\s*[?!]?\s*\.\s*autocorrectionType\s*=\s*"
+                                  r"(?:\.no\b|UITextAutocorrectionTypeNo\b)", s.skel) for n in names for s in native):
+                    continue
+                else:
+                    problem = "set Correction to No"
+                pos = text.find(f'id="{ident}"') if ident else -1
+                self.add("pin-keyboard", path, text[:pos].count("\n") + 1 if pos >= 0 else None,
+                         f"Text field {next(iter(names), '') or repr(field.get('placeholder', ''))} in a storyboard: {problem}",
+                         severity="warning")
+
     def scan_ios(self) -> None:
+        self._scan_storyboards()
         apps = self.ios_apps()
         if not apps:
             return
@@ -5582,7 +5782,7 @@ class Scanner:
 
     def suppress(self, ignore: set[str], inline: bool = True) -> None:
         kept: list[Finding] = []
-        sources = {s.path: s for s in self.sources}
+        sources = {s.path: s for s in self.sources + self.sql_files}
         cache: dict[str, dict] = {}
         invalid: set[tuple[str, int]] = set()
         for f in self.findings:

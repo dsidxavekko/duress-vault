@@ -4817,5 +4817,187 @@ class PinCheckAndMoreStores(unittest.TestCase):
                 self.assertLess(time.monotonic() - start, 10)
 
 
+class JoinedSqlRecordsAndStoryboards(unittest.TestCase):
+    """SQL joined from several strings, Java records, SQLDelight files, text views of another object, storyboards."""
+    JAVA = "android/app/src/main/java/w/Row.java"
+    KT = "android/app/src/main/kotlin/w/W.kt"
+    SQ = "shared/src/commonMain/sqldelight/w/Wallet.sq"
+    BOARD = "ios/Runner/Base.lproj/Main.storyboard"
+    found = PinCheckAndMoreStores.found
+
+    def test_joined_sql(self):
+        for rel, text, lines in (
+            (self.JAVA, """\
+                class Db {
+                  static final String S = "CREATE TABLE w (" +
+                      "id INTEGER PRIMARY KEY,\\n" +  // the pin
+                      "pin TEXT,\\n" +
+                      "address TEXT, seed TEXT)";
+                }
+                """, [4, 5]),
+            (self.JAVA, """\
+                class Db {
+                  static final String COL_PIN = "c7";
+                  static final String COL_2 = "mnemonic";
+                  static final String COL_3 = "address";
+                  static final String S = "CREATE TABLE " + TABLE + " (" +
+                      COL_PIN + " TEXT, " +
+                      Cols.COL_2 + " TEXT, " +
+                      COL_3 + " TEXT)";
+                }
+                """, [6, 7]),
+            (self.KT, 'val s = "ALTER TABLE w " +\n    "ADD COLUMN mnemonic TEXT"\n', [2]),
+            (self.KT, 'val s = "CREATE TABLE w ($COL_PIN TEXT, ${Cols.ADDRESS} TEXT)"\n', [1]),
+            ("ios/Runner/A.swift", 'let s = "CREATE TABLE w (id INTEGER, " +\n  "\\(Cols.pin) TEXT)"\n', [2]),
+            ("lib/a.dart", "final s = 'CREATE TABLE w ('\n    'id INTEGER, '\n    'xprv TEXT)';\n", [3]),
+            ("ios/Runner/A.m", 'NSString *s = @"CREATE TABLE w ("\n  @"pin TEXT)";\n', [2]),
+            # Not one statement, not SQL, or not the secret itself.
+            (self.KT, 'val s = listOf("CREATE TABLE w (id TEXT", "pin TEXT)")\n', []),
+            (self.KT, 'val s = "CREATE TABLE w (id TEXT)"\nval t = "pin TEXT"\n', []),
+            (self.KT, 'val s = "Create " +\n    "a pin, then a seed"\n', []),
+            (self.KT, 'val s = "CREATE TABLE w (" +\n  "pin_hash TEXT, " +\n  "has_pin INTEGER, pin BOOLEAN)"\n', []),
+        ):
+            with self.subTest(text):
+                self.assertEqual(self.found({rel: text}), [(n, "warning") for n in lines])
+        # A column that names a profile, in a string after the first one.
+        self.assertEqual(self.found({self.KT: 'val s = "CREATE TABLE w (" +\n    "is_decoy INTEGER)"\n'}), [(2, "error")])
+
+    def test_java_records(self):
+        self.assertEqual(self.found({self.JAVA: """\
+            @Entity(tableName = "w")
+            public record Row(
+                @PrimaryKey int id,
+                @ColumnInfo(name = "m") @NonNull String mnemonic,
+                Map<String, String> labels,
+                boolean pin,
+                boolean isDecoy,
+                byte[] privateKey) {
+              static String pin = "x";
+              String seed() { return mnemonic; }
+            }
+            record Form(String pin, String mnemonic, boolean isDecoy) {}
+            """}), [(7, "error"), (4, "warning"), (8, "warning")])
+        # Only Java has records.
+        self.assertEqual(self.found({self.KT: "@Entity\nfun a() = record Row(val pin: String)\n"}), [])
+
+    def test_sqldelight(self):
+        text = """\
+            import kotlin.Boolean;
+            -- CREATE TABLE old (pin TEXT);
+            CREATE TABLE wallet (
+              id INTEGER NOT NULL PRIMARY KEY, -- the seed, later
+              mnemonic TEXT NOT NULL,
+              pin_hash TEXT,
+              pin INTEGER AS Boolean,
+              is_decoy INTEGER,
+              address TEXT DEFAULT 'a -- b'
+            );
+            /* ALTER TABLE wallet ADD COLUMN pin TEXT; */
+            selectDecoy:
+            SELECT * FROM wallet WHERE pin = ?;
+            """
+        self.assertEqual(self.found({self.SQ: text}), [(8, "error"), (5, "warning")])
+        self.assertEqual(self.found({self.SQ[:-2] + "sqm": "ALTER TABLE wallet ADD COLUMN pin TEXT;\n"}), [(1, "warning")])
+        self.assertEqual(self.found({self.SQ: "CREATE TABLE decoy_wallet (id INTEGER);\n"}), [(1, "error")])
+        # Ignore comments are SQL comments.
+        for comment, left in (("-- duress-check: ignore[storage-key]", []), ("-- duress-check: ignore[log-leak]", [(2, "warning")])):
+            self.assertEqual(self.found({self.SQ: f"CREATE TABLE w (\n  pin TEXT {comment}\n);\n"}), left)
+
+    def test_text_view_of_another_object(self):
+        cell = "class WordCell: UITableViewCell {\n  let phraseView = UITextView()\n  private let own = UITextView()\n}\n"
+        use = """\
+            class Backup: UIViewController {
+              func show(cell: WordCell) {
+                cell.phraseView.text = mnemonic
+                cell.phraseView.text = address
+                cell.own.text = mnemonic
+                other.phraseView.text = mnemonic
+              }
+            }
+            """
+        rel = "ios/Runner/Backup.swift"
+        cast = use.replace("(cell: WordCell) {", "() { let cell = t.dequeue(for: i) as! WordCell")
+        member = use.replace("func show(cell: WordCell) {", "let cell = WordCell(); func show() {").replace(
+            "    cell.phraseView.text = m", "    self.cell.phraseView.text = m")
+        for text in (use, cast, member):
+            with self.subTest(text):
+                self.assertEqual(self.found({"ios/Runner/Cell.swift": cell, rel: text}, "clipboard-seed"), [(3, "warning")])
+        closed = cell.replace("private", "func f() { phraseView.isSelectable = false }; private")
+        for files in ({"ios/Runner/Cell.swift": closed, rel: use},
+                      {"ios/Runner/Cell.swift": cell, rel: use.replace("cell: WordCell", "cell: OtherCell")},
+                      {"ios/Runner/Cell.swift": cell.replace("UITextView", "UILabel"), rel: use}):
+            self.assertEqual(self.found(files, "clipboard-seed"), [], files)
+
+    def board(self, field="", view="", kind="Backup"):
+        return f"""<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.Storyboard.XIB" version="3.0" targetRuntime="iOS.CocoaTouch">
+<scenes><scene><objects><viewController id="c1" customClass="{kind}"><view><subviews>
+{field}
+{view}
+</subviews></view><connections>
+<outlet property="pinField" destination="f1"/>
+<outlet property="phraseView" destination="v1"/>
+</connections></viewController></objects></scene></scenes></document>
+"""
+
+    def test_storyboard_fields(self):
+        def field(traits="", attrs='placeholder="Code"', ident="f1"):
+            return f'<textField {attrs} id="{ident}"><textInputTraits key="textInputTraits" {traits}/></textField>'
+        swift = "class Backup: UIViewController {\n  @IBOutlet weak var pinField: UITextField!\n%s}\n"
+        for board, code, want in (
+            (field(), "", [(4, "warning")]),
+            (field('secureTextEntry="YES"'), "", []),
+            (field(), "  func f() { pinField.isSecureTextEntry = true }\n", []),
+            (field(attrs='placeholder="Recovery phrase"', ident="f2"), "", [(4, "warning")]),
+            (field('autocorrectionType="no"', 'placeholder="Recovery phrase"', "f2"), "", []),
+            (field(attrs='placeholder="Amount"', ident="f2"), "", []),
+            (field(attrs='customClass="PinBox"'), "}\nclass PinBox: UITextField {\n  func f() { isSecureTextEntry = true }\n", []),
+            (field() + "<!-- duress-check: ignore[pin-keyboard] -->", "", []),
+        ):
+            with self.subTest((board, code)):
+                files = {self.BOARD: self.board(board), "ios/Runner/Backup.swift": swift % code}
+                self.assertEqual(self.found(files, "pin-keyboard"), want)
+        mac = self.board(field()).replace("iOS.CocoaTouch", "MacOSX.Cocoa")
+        self.assertEqual(self.found({self.BOARD: mac}, "pin-keyboard"), [])
+        self.assertEqual(self.found({self.BOARD: "<document>"}, "not-scanned"), [(1, "warning")])
+
+    def test_storyboard_text_view(self):
+        swift = """\
+            class Backup: UIViewController {
+              @IBOutlet weak var phraseView: UITextView!
+              func show() { phraseView.text = mnemonic }
+            }
+            """
+        for attrs, kind, want in (("", "Backup", [(3, "warning")]), ('editable="NO"', "Backup", [(3, "warning")]),
+                                  ('selectable="NO"', "Backup", []), ('userInteractionEnabled="NO"', "Backup", []),
+                                  ('selectable="NO"', "Other", [(3, "warning")])):
+            with self.subTest((attrs, kind)):
+                files = {self.BOARD: self.board(view=f'<textView {attrs} id="v1"/>', kind=kind),
+                         "ios/Runner/Backup.swift": swift}
+                self.assertEqual(self.found(files, "clipboard-seed"), want)
+        # Two screens with the same class: one of them leaves the selection on.
+        files = {self.BOARD: self.board(view='<textView selectable="NO" id="v1"/>'),
+                 "ios/Runner/Second.xib": self.board(view='<textView id="v1"/>'), "ios/Runner/Backup.swift": swift}
+        self.assertEqual(self.found(files, "clipboard-seed"), [(3, "warning")])
+
+    def test_large_inputs_stay_fast(self):
+        for rel, text in (
+            (self.KT, 'val s = "CREATE TABLE w (" +\n' + '"a TEXT, " +\n' * 20000 + '"b TEXT)"\n'),
+            (self.KT, 'val s = "CREATE TABLE w (" +\n' + 'A + B + C + "a TEXT, " +\n' * 8000 + '"b TEXT)"\n'),
+            ("lib/a.dart", "final a = 'CREATE TABLE w (';\n" * 8000 + "final b = " + "'alter ' " * 8000 + ";\n"),
+            (self.JAVA, "@Entity\nrecord A(" + "String a, " * 20000 + "String b) {}\n"),
+            (self.SQ, "CREATE TABLE w (a TEXT);\n" * 8000 + "create " * 8000 + "/*" * 8000),
+            ("ios/Runner/A.swift", "class A {\n" + "cell.box.text = mnemonic\n" * 8000 + "}\n"),
+            (self.BOARD, self.board('<textField placeholder="PIN" id="f1"/>' * 8000)),
+        ):
+            with self.subTest(rel):
+                app = good_app()
+                app[rel] = text
+                app["ios/Runner/B.swift"] = "class B {\n  let box = UITextView()\n}\n"
+                start = time.monotonic()
+                scan(app)
+                self.assertLess(time.monotonic() - start, 10)
+
+
 if __name__ == "__main__":
     unittest.main()

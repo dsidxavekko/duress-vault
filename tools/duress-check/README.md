@@ -43,7 +43,7 @@ Xcode project (a wrong folder, a submodule that was not checked out) is exit 2, 
 
 It scans Dart, Kotlin, Java, Swift, Objective-C and JS/TS sources (also `.mjs`, `.cjs`, `.mts`, `.cts`), Android app
 manifests (those with a launcher activity, and the build types and flavours next to them, except `debug`/`profile`),
-their backup-rule XML and layouts, `pubspec.yaml`/`package.json` dependencies, and Xcode projects for iOS. Build
+their backup-rule XML and layouts, storyboards and `.xib` files, SQLDelight `.sq` and `.sqm` files, `pubspec.yaml`/`package.json` dependencies, and Xcode projects for iOS. Build
 output, `Pods`, `node_modules`, tests, generated UniFFI bindings (`duress_ffi.*`), `*.g.dart` files and folders that
 start with a dot are skipped. Folders named `test`, `build` and the like inside a Dart `lib/` or an Android `src/main/`
 ship with the app and are scanned. Only folder names below the root count, not where the checkout lies.
@@ -262,14 +262,16 @@ A pass means that none of the patterns the tool knows was found. It does not mea
   dependency injection or a constructor parameter, and a device secret that a helper function makes from random bytes or
   a device identifier.
 - **Secrets in a database or behind a wrapper.** A PIN, seed, private key or passphrase field is found by its name in a stored Kotlin, Java, Dart or
-  Swift class, in a WatermelonDB column, and in a `CREATE TABLE` or `ALTER TABLE … ADD` statement written as one string
-  (the first such column on a line); not in a statement joined from several strings, in a Java record or under a neutral
-  name. The scan does not see whether the database is encrypted. A value written through another secure storage wrapper is not reported.
+  Swift class or Java record, in a WatermelonDB column, in a SQLDelight file, and in a `CREATE TABLE` or
+  `ALTER TABLE … ADD` statement in the code (the first such column on a line), also one joined with `+` from strings and
+  constants; not in a statement put together in another way (`StringBuilder`, `join`, a variable that grows) or under a
+  neutral name. The scan does not see whether the database is encrypted. A value written through another secure storage wrapper is not reported.
   `EncryptedSharedPreferences` is recognised only when the same file creates it.
 - **Selectable text** is judged by the name of what it shows. A seed in a neutrally named variable is not found, nor is a
-  `SelectionArea` around a widget that another class or function builds, or a UIKit text view that is a member of
-  another object (`cell.phraseView`) or set up in a storyboard. A text view that the same class declares in another file
-  or inherits is found.
+  `SelectionArea` around a widget that another class or function builds, or a UIKit text view of another
+  object whose type the file does not show (`cells[0].phraseView`). A text view that the same class declares in another
+  file or inherits is found, and so is one of a variable with a known type (`cell.phraseView` after
+  `let cell = … as! WordCell`). An outlet whose selection is off in every storyboard is not reported.
 - **A value only called `secret`** is reported (warning) when it is written to a plain file or preferences as it is or
   through a conversion (`base64Encode`, `toString`, `toList`, …). Not reported: names with any other word
   (`clientSecret`, `apiSecret`, `sharedSecret`, `secretName`, `secretsCount`), members of `client`, `config`, `api` and
@@ -277,9 +279,10 @@ A pass means that none of the patterns the tool knows was found. It does not mea
   inside a list, map or object, and logs. The name alone cannot say whose secret it is, so these limits avoid false
   alarms. Silence a `secret` that is not the wallet's with a comment.
 - **Neutral names.** A PIN or seed field named `code`, `words` or `input` with no telling label, a `UITextField` set up
-  through a lazy property or an outlet, a settings object whose type and name say nothing, and a secret whose name the
+  through a lazy property, an outlet that no storyboard or `.xib` file in the project connects, a settings object whose type and name say nothing, and a secret whose name the
   scan does not know.
-- **Other files:** storyboards, `Info.plist`, entitlements, Core Data models, SQLDelight `.sq`, `.proto`, Gradle files,
+- **Other files:** storyboards beyond their PIN and seed fields and text views, `Info.plist`, entitlements, Core Data
+  models, `.proto`, Gradle files,
   `.vue` and `.svelte`. Files named `*_test.dart` are skipped even inside `lib/`.
 - **Several apps in one repository.** Evidence found in one app counts for all of them. Scan each app's folder on its
   own. A launcher activity declared in a library module makes that module's manifest the one that is judged.
