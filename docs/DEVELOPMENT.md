@@ -702,6 +702,9 @@ latency benchmark also passed on every phone. Timing: `duress-check --strict --a
 | Nothing Phone 2a Plus | Android 16, B4.1-260928-1201 | 14/14 | 16/16 | 1.52 | 897–901 ms |
 | Xiaomi Redmi Note 12 | Android 15, HyperOS OS2.0.210.0.VMGMIXM | 14/14 | not run¹ | not run¹ | |
 
+Repeated on the Pixel 10 Pro on 2026-12-27 (same build, patch 2026-12-05) with the format v2 branch: library tests @ `dc4e200`
+17/17, `isSoftwareOnly()` false; demo @ `dfb5ca1` (same code) PIN scenario 16/16, unlock timing largest |t| 2.37, medians 889–893 ms. The demo creates v1 vaults.
+
 Not covered: a real iPhone, and the demo on the Redmi Note 12. Traps met on the way:
 
 - **The screen must stay on.** With the screen off the timing test stops with "no result within 30 s" and has no result. Starting apps does not
