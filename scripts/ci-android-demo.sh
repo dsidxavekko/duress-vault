@@ -21,7 +21,7 @@ should_retry() {
   local rc=$1 log=$2
   local infra='Failed to start Dart Development Service|device offline|device .* not found|no devices/emulators found|Lost connection to device|Unable to connect to adb daemon|Error waiting for a debug connection'
   local vm='Failed to load ".*[.]dart": .*(VmServiceDisappearedException|Connecting to the VM Service timed out[.])'
-  local service='Failed to load ".*[.]dart": registerService: [(]-32000[)] Service connection disposed'
+  local service='Failed to load ".*[.]dart": (registerService|getVersion): [(]-32000[)] Service connection disposed'
   if grep -Eq 'TestFailure|EXCEPTION CAUGHT BY FLUTTER TEST FRAMEWORK|Expected:|Assertion failed|assertion failed' "$log"; then
     return 1
   fi
