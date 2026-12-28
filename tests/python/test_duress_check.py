@@ -2255,6 +2255,20 @@ class DeviceSecretInCopies(unittest.TestCase):
                       "    self.config.deviceSecret = s\n  }\n}"),
         ))
 
+    def test_vault_only_deleted_needs_no_secret(self):
+        # Vault.delete() never unlocks, so a missing secret cannot leak a decoy; any other use still counts.
+        self.check([], (
+            ("dart", "Future<void> reset(String path) async {\n  final vault = Vault.withFile(path: path, "
+                     "config: VaultConfig());\n  try {\n    vault.delete();\n  } finally {\n"
+                     "    vault.dispose();\n  }\n}"),
+        ))
+        self.check(["error"], (
+            ("dart", "Future<void> open(String path) async {\n  final vault = Vault.withFile(path: path, "
+                     "config: VaultConfig());\n  vault.unlock('1234');\n}"),
+            ("dart", "Future<void> reset(String path) async {\n  final vault = Vault.withFile(path: path, "
+                     "config: VaultConfig());\n  vault.delete();\n  vault.unlock('1234');\n}"),
+        ))
+
     def test_secret_given_to_something_else(self):
         self.check(["error"], (
             ("kt", 'fun f() = Vault.withFile("p", VaultConfig())\n\nfun g() {\n    val deviceSecret = load()\n}'),
