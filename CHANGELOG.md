@@ -41,6 +41,14 @@ PIN is used ([SPEC §10.3](docs/SPEC.md#103-format-migration-full-only-in-a-mana
 - `duress-check` follows an SQL statement joined from several strings and constants, and reads Java records, SQLDelight
   `.sq` and `.sqm` files, text views of another object (`cell.phraseView`) and the PIN and seed fields of storyboards
   and `.xib` files. A text view whose selection is turned off in the storyboard is no longer reported.
+- `duress-check` follows an SQL statement through a `StringBuilder`, a variable that grows and a joined list, and reads
+  Core Data models, the protobuf schema of a Proto DataStore and text views of an array element (`cells[0].phraseView`).
+  `ios-backup` warns when `Info.plist` opens the Documents folder to the Files app or a computer, unless the vault is
+  known to be elsewhere.
+- `duress-check` has a new warning, `ios-protection`: file protection turned off in the entitlements or in the code. With
+  `--strict` it fails the check. It also follows SQL with a condition or a loop between its pieces and imported protobuf
+  messages, reports a device secret, PIN or seed written into the app by `buildConfigField` or `resValue`, and no longer
+  reports `android:allowBackup="${name}"` when Gradle sets the placeholder to `false`.
 - The PIN scenario (Dart and Kotlin) can compare the currency, language and network of the decoy with those of the real
   wallet: pass them as `ScenarioScreen.settings`. Without them the report has a note.
 

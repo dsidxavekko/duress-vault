@@ -5161,5 +5161,295 @@ class JoinedSqlRecordsAndStoryboards(unittest.TestCase):
                 self.assertLess(time.monotonic() - start, 10)
 
 
+class GrownSqlModelsAndSharing(unittest.TestCase):
+    """SQL from a builder, a growing variable or a joined list, elements of an array, DataStore schemas, Core Data
+    models, a shared Documents folder."""
+    JAVA, KT = JoinedSqlRecordsAndStoryboards.JAVA, JoinedSqlRecordsAndStoryboards.KT
+    MODEL = "ios/Runner/W.xcdatamodeld/%s.xcdatamodel/contents"
+    PROTO = "android/app/src/main/proto/w.proto"
+    found = PinCheckAndMoreStores.found
+
+    def test_sql_put_together_in_steps(self):
+        for rel, text, lines in (
+            (self.JAVA, """\
+                class Db { void f() {
+                  StringBuilder sb = new StringBuilder("CREATE TABLE w (");
+                  sb.append("id INTEGER, ");
+                  sb.append("pin TEXT, ").append(COL_SEED).append(" TEXT)");
+                } }
+                """, [4]),
+            (self.JAVA, """\
+                class Db { void f() {
+                  sb.append("CREATE TABLE ").append(TABLE).append(" (id INTEGER, ")
+                    .append(COL_SEED)
+                    .append(" TEXT)");
+                } }
+                """, [3]),
+            (self.KT, 'val s = buildString {\n  append("CREATE TABLE w (")\n  append("mnemonic TEXT)")\n}\n', [3]),
+            (self.KT, 'var s = "CREATE TABLE w ("\ns += "id TEXT, "\ns += "pin TEXT)"\n', [3]),
+            (self.JAVA, 'class D { void f() {\nString s = "CREATE TABLE w (";\ns = s + "pin TEXT)";\n} }\n', [3]),
+            ("ios/Runner/A.swift", 'var s: String = "CREATE TABLE w ("\ns += "xprv TEXT)"\n', [2]),
+            ("lib/a.dart", "final b = StringBuffer('CREATE TABLE w (');\nb.write('pin TEXT)');\n", [2]),
+            (self.KT, 'val s = listOf(\n  "CREATE TABLE w (id TEXT",\n  "pin TEXT)"\n).joinToString()\n', [3]),
+            ("src/a.js", "const s = ['CREATE TABLE w (id TEXT, ', C.SEED, 'TEXT)'].join(' ');\n", [1]),
+            ("src/a.js", "const s = [\n  'CREATE TABLE w (id TEXT',\n  'pin TEXT)'].join();\n", [3]),
+            ("ios/Runner/A.swift", 'let s = ["CREATE TABLE w (id TEXT,",\n  "pin TEXT)"].joined(separator: " ")\n', [2]),
+            (self.JAVA, 'class D { String s = String.join(", ", "CREATE TABLE w (id TEXT",\n  "pin TEXT)"); }\n', [2]),
+            # Another variable, no list that is joined, or not the secret itself.
+            (self.KT, 'sb.append("CREATE TABLE w (id TEXT, ")\nlog.append("pin TEXT)")\n', []),
+            (self.KT, 'var s = "CREATE TABLE w (id TEXT, "\nt += "pin TEXT)"\n', []),
+            (self.KT, 'var s = "CREATE TABLE w (id TEXT, "\nval t = "pin TEXT)"\n', []),
+            ("src/a.js", "const s = ['CREATE TABLE w (id TEXT, ', 'pin TEXT)'].map(run);\n", []),
+            (self.KT, 'sb.append("CREATE TABLE w (").append("pin_hash TEXT, ").append("has_pin INTEGER)")\n', []),
+        ):
+            with self.subTest(text):
+                self.assertEqual(self.found({rel: text}), [(n, "warning") for n in lines])
+
+    def test_text_view_of_an_element(self):
+        cell = "class WordCell: UITableViewCell {\n  let phraseView = UITextView()\n}\n"
+        for decl, use, want in (
+            ("var cells: [WordCell] = []", "cells[0].phraseView", True),
+            ("var cells = [WordCell]()", "self.cells[i + 1].phraseView", True),
+            ("var cells: Array<WordCell>", "cells[0].phraseView", True),
+            ("var cells: [Int: WordCell] = [:]", "cells[0]?.phraseView", True),
+            ("var cells: [OtherCell] = []", "cells[0].phraseView", False),
+            ("var cells: [WordCell] = []", "other.cells[0].phraseView", False),
+        ):
+            with self.subTest((decl, use)):
+                text = f"class Backup: UIViewController {{\n  {decl}\n  func show() {{ {use}.text = mnemonic }}\n}}\n"
+                files = {"ios/Runner/Cell.swift": cell, "ios/Runner/Backup.swift": text}
+                self.assertEqual(self.found(files, "clipboard-seed"), [(3, "warning")] if want else [])
+
+    def test_datastore_schema(self):
+        proto = """\
+            syntax = "proto3";
+            message Prefs {
+              string theme = 1; // string pin = 9;
+              optional bytes mnemonic = 2;
+              bool pin = 3;
+              bool is_decoy = 4;
+              repeated string pin_code = 5; // duress-check: ignore[storage-key]
+              enum Kind { PIN = 0; }
+            }
+            """
+        store = "import androidx.datastore.core.Serializer\nobject S : Serializer<Prefs> {}\n"
+        self.assertEqual(self.found({self.PROTO: proto, self.KT: store}), [(6, "error"), (4, "warning")])
+        # A network format, or the schema of something else.
+        self.assertEqual(self.found({self.PROTO: proto}), [])
+        self.assertEqual(self.found({self.PROTO: proto, self.KT: store.replace("Prefs", "Other")}), [])
+
+    def test_core_data_model(self):
+        model = """\
+            <?xml version="1.0" encoding="UTF-8"?>
+            <model type="com.apple.IDECoreDataModeler.DataModel">
+              <entity name="Wallet" representedClassName="Wallet">
+                <attribute name="mnemonic" optional="YES" attributeType="String"/>
+                <attribute name="pin" attributeType="Boolean"/>
+                <attribute name="privateKey" transient="YES" attributeType="Binary"/>
+                <attribute name="address" attributeType="String"/>
+                <!-- <attribute name="seed" attributeType="String"/> -->
+              </entity>
+              <entity name="DecoyWallet"/>
+            </model>
+            """
+        want = [(10, "error"), (4, "warning")]
+        self.assertEqual(self.found({self.MODEL % "W": model}), want)
+        # Only the version in use.
+        current = '<?xml version="1.0"?><plist version="1.0"><dict><key>_XCCurrentVersionName</key>' \
+                  "<string>W 2.xcdatamodel</string></dict></plist>"
+        files = {self.MODEL % "W": model, self.MODEL % "W 2": "<model/>",
+                 "ios/Runner/W.xcdatamodeld/.xccurrentversion": current}
+        self.assertEqual(self.found(files), [])
+        files[self.MODEL % "W 2"] = model
+        self.assertEqual(self.found(files), want)
+        files["ios/Runner/W.xcdatamodeld/.xccurrentversion"] = "<plist"
+        self.assertEqual(self.found(files), sorted(want * 2, key=lambda f: f[1]))
+
+    def test_shared_documents(self):
+        def plist(key, value="<true/>"):
+            return f'<?xml version="1.0"?>\n<plist version="1.0"><dict>\n<key>{key}</key>{value}\n</dict></plist>\n'
+        rel, main = "ios/Runner/Info.plist", "lib/main.dart"
+        shared = {main: GOOD_DART.replace("getApplicationSupport", "getApplicationDocuments")}
+
+        def found(files, rule):
+            app = {**good_app(), **files}
+            return [(f.line, f.severity) for f in scan(app) if f.rule == rule and f.path in files and f.path != main]
+        for text, want in ((plist("UIFileSharingEnabled"), [(3, "warning")]),
+                           (plist("LSSupportsOpeningDocumentsInPlace"), [(3, "warning")]),
+                           (plist("UIFileSharingEnabled", "<false/>"), []), (plist("UILaunchStoryboardName"), [])):
+            with self.subTest(text):
+                self.assertEqual(found({rel: text, **shared}, "ios-backup"), want)
+        self.assertEqual(found({rel: "<plist", **shared}, "not-scanned"), [(None, "warning")])
+        # The vault is in Application Support.
+        self.assertEqual(found({rel: plist("UIFileSharingEnabled")}, "ios-backup"), [])
+        pbx = "ios/Runner.xcodeproj/project.pbxproj"
+        text = PBXPROJ + "\nINFOPLIST_KEY_UIFileSharingEnabled = YES;\n"
+        self.assertEqual([s for _, s in found({pbx: text, **shared}, "ios-backup")], ["warning"])
+
+    def test_large_inputs_stay_fast(self):
+        for rel, text in (
+            (self.KT, 'sb.append("CREATE TABLE w (")\n' + 'sb.append("a TEXT, ")\n' * 20000),
+            (self.KT, 'val s = "CREATE TABLE w ("' + (" " * 290 + '"a"') * 5000),
+            ("src/a.js", "const s = ['CREATE TABLE w (', " + "A, 'a TEXT, ', " * 20000 + "'b TEXT)'].join('');\n"),
+            ("src/a.js", "['CREATE TABLE w (a TEXT)'].join();\n" * 8000),
+            ("ios/Runner/A.swift", "class A {\n" + "cells[0].box.text = mnemonic\n" * 8000 + "}\n"),
+            (self.MODEL % "W", '<attribute name="a"' * 20000),
+            (self.PROTO, "message Prefs {" + "string a = 1;" * 20000 + "map<" * 8000),
+        ):
+            with self.subTest(rel):
+                app = good_app()
+                app[rel] = text
+                app["ios/Runner/B.swift"] = "class B {\n  let box = UITextView()\n}\n"
+                app["android/app/src/main/kotlin/w/S.kt"] = "import androidx.datastore.core.Serializer\nobject S : Serializer<Prefs>\n"
+                start = time.monotonic()
+                scan(app)
+                self.assertLess(time.monotonic() - start, 10)
+
+
+class BranchesImportsAndBuildFiles(unittest.TestCase):
+    """SQL with a condition or a loop between its pieces, imported protobuf messages, Gradle files, file protection."""
+    JAVA, KT = JoinedSqlRecordsAndStoryboards.JAVA, JoinedSqlRecordsAndStoryboards.KT
+    PROTO = "android/app/src/main/proto/%s.proto"
+    GRADLE = "android/app/build.gradle"
+    MANIFEST = "android/app/src/main/AndroidManifest.xml"
+    STORE = "import androidx.datastore.core.Serializer\nobject S : Serializer<Prefs> {}\n"
+    found = PinCheckAndMoreStores.found
+
+    def test_sql_around_other_code(self):
+        for rel, text, lines in (
+            (self.JAVA, """\
+                class Db { void f(boolean x) {
+                  StringBuilder sb = new StringBuilder("CREATE TABLE w (id TEXT, ");
+                  if (x) {
+                    sb.append("pin TEXT, ");
+                  } else {
+                    sb.append(COL_SEED).append(" TEXT, ");
+                  }
+                  log("mnemonic");
+                  sb.append("address TEXT)");
+                  sb.append("xprv TEXT");
+                } }
+                """, [4, 6]),
+            (self.JAVA, """\
+                class Db { void f() {
+                  sb.append("CREATE TABLE w (id TEXT, ");
+                  for (String c : names) sb.append(c).append(" TEXT, ");
+                  sb.append(COL_PIN);
+                  sb.append(" TEXT)");
+                } }
+                """, [4]),
+            (self.KT, 'fun f() {\n  var s = "CREATE TABLE w (id TEXT, "\n  if (x) s += "pin TEXT, "\n  s += "a TEXT)"\n}\n', [3]),
+            (self.KT, 'val s = buildString {\n  append("CREATE TABLE w (id TEXT, ")\n  if (x) {\n    append("seed TEXT")\n  }\n  append(")")\n}\n', [4]),
+            ("lib/a.dart", "void f() {\n  final b = StringBuffer('CREATE TABLE w (id TEXT, ');\n  if (x) b.write('pin TEXT, ');\n  b.write('a TEXT)');\n}\n", [3]),
+            # A new value, another variable, another function, a finished statement, prose.
+            (self.KT, 'fun f() {\n  var s = "CREATE TABLE w (id TEXT, "\n  run(s)\n  s = "x"\n  s += "pin TEXT)"\n}\n', []),
+            (self.KT, 'fun f() {\n  var s = "CREATE TABLE w (id TEXT, "\n  if (x) t += "pin TEXT)"\n}\n', []),
+            (self.KT, 'fun f() {\n  var s = "CREATE TABLE w (id TEXT, "\n}\nfun g() {\n  s += "pin TEXT)"\n}\n', []),
+            (self.KT, 'fun f() {\n  var s = "CREATE TABLE w (id TEXT)"\n  if (x) s += "pin TEXT)"\n}\n', []),
+            (self.KT, 'fun f() {\n  var s = "Create a wallet"\n  if (x) s += ", pin TEXT)"\n}\n', []),
+        ):
+            with self.subTest(text):
+                self.assertEqual(self.found({rel: text}), [(n, "warning") for n in lines])
+
+    def test_imported_messages(self):
+        prefs = 'import "proto/keys.proto";\nmessage Prefs {\n  w.Keys keys = 1;\n  map<string, Row> rows = 2;\n}\n' \
+                "message Request {\n  string pin = 1;\n}\n"
+        keys = "message Keys {\n  string mnemonic = 1;\n  Keys next = 2;\n}\nmessage Row { string a = 1; }\n" \
+               "message Reply {\n  string seed = 1;\n}\n"
+        files = {self.PROTO % "prefs": prefs, self.PROTO % "keys": keys, self.KT: self.STORE}
+        self.assertEqual(self.found(files), [(2, "warning")])
+        self.assertEqual(self.found({**files, self.PROTO % "prefs": prefs.replace("keys.proto", "other.proto")}), [])
+        self.assertEqual(self.found({**files, self.KT: "class A\n"}), [])
+
+    def test_backup_placeholder(self):
+        manifest = GOOD_MANIFEST.replace('allowBackup="false"', 'allowBackup="${backup}"').replace(
+            ' android:dataExtractionRules="@xml/extraction"', "")
+        plain = GOOD_MANIFEST.replace(' android:dataExtractionRules="@xml/extraction"', "")
+
+        def backup(gradle, name="build.gradle", text=manifest):
+            app = {**good_app(), self.MANIFEST: text, f"android/app/{name}": gradle}
+            return [(f.severity, f.message) for f in scan(app) if f.rule == "android-backup"]
+        off = backup("", text=plain)
+        for name, gradle in (
+            ("build.gradle", 'android { defaultConfig { manifestPlaceholders = [backup: "false", b: "x"] } }'),
+            ("build.gradle", 'manifestPlaceholders = [backup: false]\nbuildTypes { debug { manifestPlaceholders = [backup: true] } }'),
+            ("build.gradle.kts", 'manifestPlaceholders["backup"] = "false"\n'
+                                 'getByName("debug") { manifestPlaceholders["backup"] = "true" }'),
+            ("build.gradle.kts", 'manifestPlaceholders += mapOf("backup" to "false")'),
+        ):
+            with self.subTest(gradle):
+                self.assertEqual(backup(gradle, name), off)
+        for gradle in ("", 'manifestPlaceholders = [backup: "true"]', "// manifestPlaceholders = [backup: false]",
+                       'manifestPlaceholders = [backup: "false"]\nrelease { manifestPlaceholders = [backup: "true"] }'):
+            with self.subTest(gradle):
+                self.assertNotEqual(backup(gradle), off)
+
+    def test_secrets_in_the_build(self):
+        gradle = """\
+            android {
+              defaultConfig {
+                buildConfigField "String", "DEVICE_SECRET", "\\"00ff\\""
+                buildConfigField("String", "LAPP_URL", quote("https://a.b"))
+                resValue "string", "test_mnemonic", "abandon about"
+                buildConfigField "boolean", "HAS_PIN", "true"
+                buildConfigField "int", "PIN", "6"
+                // buildConfigField "String", "DEVICE_SECRET", "x"
+              }
+              buildTypes { debug { buildConfigField "String", "DEVICE_SECRET", "x" } }
+            }
+            """
+        self.assertEqual(self.found({self.GRADLE: gradle}, "device-secret"), [(3, "error")])
+        self.assertEqual(self.found({self.GRADLE: gradle}), [(5, "warning")])
+        kts = 'android {\n  buildConfigField("String", "deviceSecret", "\\"00ff\\"")\n}\n'
+        self.assertEqual(self.found({self.GRADLE + ".kts": kts}, "device-secret"), [(2, "error")])
+        quiet = gradle.replace('"\\"00ff\\""', '"x" // duress-check: ignore[device-secret]')
+        self.assertEqual(self.found({self.GRADLE: quiet}, "device-secret"), [])
+        # A build file alone is no app.
+        self.assertTrue(self.alone({"build.gradle": "a"}))
+
+    @staticmethod
+    def alone(files):
+        with tempfile.TemporaryDirectory() as d:
+            write(d, files)
+            scanner = dc.Scanner(d)
+            scanner.discover()
+            return scanner.nothing_found()
+
+    def test_file_protection(self):
+        def rights(value):
+            return '<?xml version="1.0"?>\n<plist version="1.0"><dict>\n<key>com.apple.developer.default-data-protection</key>' \
+                   f"<string>{value}</string>\n</dict></plist>\n"
+        rel = "ios/Runner/Runner.entitlements"
+        self.assertEqual(self.found({rel: rights("NSFileProtectionNone")}, "ios-protection"), [(3, "warning")])
+        self.assertEqual(self.found({rel: rights("NSFileProtectionComplete")}, "ios-protection"), [])
+        self.assertEqual(self.found({rel: "<plist"}, "not-scanned"), [(None, "warning")])
+        swift = """\
+            func f() {
+              try d.write(to: url, options: .noFileProtection)
+              try m.setAttributes([.protectionKey: FileProtectionType.none], ofItemAtPath: p)
+              try m.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: p)
+              if kind == FileProtectionType.none { warn() }
+            }
+            """
+        self.assertEqual(self.found({"ios/Runner/A.swift": swift}, "ios-protection"), [(2, "warning"), (3, "warning")])
+
+    def test_large_inputs_stay_fast(self):
+        for rel, text in (
+            (self.KT, "fun f() {\n" + 'var s = "CREATE TABLE w ("\nif (x) s += "a TEXT, "\n' * 8000 + "}\n"),
+            (self.KT, 'fun f() {\nvar s = "CREATE TABLE w ("\n' + 'if (x) s += "a TEXT, "\n' * 20000 + "}\n"),
+            (self.KT, "fun f() {\n" + 'sb.append("CREATE TABLE w (")\nif (x) y()\n' * 8000 + "}\n"),
+            (self.PROTO % "w", "message Prefs {" * 8000 + "Prefs a = 1;" * 8000),
+            (self.PROTO % "w", "message Prefs {" + "".join(f"M{i} a = 1; message M{i} {{ Prefs b = 1; }}" for i in range(4000)) + "}"),
+            (self.GRADLE, "debug {" * 8000 + 'resValue "string", "a", "b"\n' * 8000),
+        ):
+            with self.subTest(text[:60]):
+                app = good_app()
+                app[rel] = text
+                app["android/app/src/main/kotlin/w/S.kt"] = self.STORE
+                start = time.monotonic()
+                scan(app)
+                self.assertLess(time.monotonic() - start, 10)
+
+
 if __name__ == "__main__":
     unittest.main()
