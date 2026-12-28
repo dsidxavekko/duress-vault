@@ -1865,7 +1865,7 @@ class Scanner:
         # One finding is enough for a config that has no secret and says that it needs none.
         allowed = self._judge_allow(src, start, allow, "VaultConfig(…)")
         if ds is None and not allowed and (not args.strip() or re.search(r"\w+\s*[:=]", args)):
-            if src.lang == "dart" or not self._given_later(src, start, b):
+            if (src.lang == "dart" or not self._given_later(src, start, b)) and not self._only_deletes(src, start):
                 self.add_at("device-secret", src, start, "VaultConfig(…) without deviceSecret" if args.strip() else
                             "VaultConfig() without a device secret")
         elif ds is not None:
@@ -1920,6 +1920,25 @@ class Scanner:
                              r"(?:[\w.]+\s*(?:\?:|\?\?)\s*)?(?:new\s+)?(?:[A-Za-z_]\w*\s*\.\s*)*$")
     DECLARES = r"\b(?:val|var|let|final|const|late|VaultConfig)\s+(?:[\w<>?.\[\]]+\s+)?"
     LOOK_LIMIT = 4000  # characters of one block or argument list looked at
+
+    def _only_deletes(self, src: Source, start: int) -> bool:
+        """True if the vault made at `start` (`final v = Vault…(config: VaultConfig())`) is only ever deleted or
+        disposed of nearby. Such a call never unlocks, so a missing device secret cannot make a decoy copyable.
+        Looks at the rest of the enclosing function; any other use keeps the finding."""
+        before = src.skel[max(src.statement_start(start), start - 300):start]
+        held = re.search(r"(?<![\w.])([A-Za-z_]\w*)\s*(?::\s*[\w.<>?\[\]]+\s*)?=\s*(?:new\s+)?"
+                         r"(?:[A-Za-z_]\w*\s*\.\s*)*Vault\s*(?:\.\s*\w+\s*)?\([^;]*$", before)
+        if not held:
+            return False
+        fn = self._func_at(src, start)
+        if not fn or not fn.get("body"):
+            return False
+        name = held.group(1)
+        uses = [p for p in src.positions(name) if start < p < fn["body"][1]]
+        if not uses:
+            return False
+        return all(re.match(rf"{re.escape(name)}\s*\??\.\s*(?:delete|dispose)\s*\(", src.skel[p:p + 80])
+                   for p in uses)
 
     def _given_later(self, src: Source, start: int, b: int) -> bool:
         """True if the VaultConfig made at `start`, whose arguments end at b, is given its secret afterwards: by a
