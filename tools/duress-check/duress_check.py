@@ -29,10 +29,12 @@ import fnmatch
 import json
 import math
 import os
+import plistlib
 import re
 import stat
 import sys
 import xml.etree.ElementTree as ET
+from xml.parsers.expat import ExpatError
 from dataclasses import asdict, dataclass
 
 VERSION = "0.1.0"
@@ -182,6 +184,13 @@ RULES = {
         "Set WindowManager.LayoutParams.FLAG_SECURE (or setRecentsScreenshotEnabled(false)) so a screenshot of the "
         "real profile does not stay in the task switcher.",
         "§3",
+    ),
+    "ios-protection": (
+        "warning",
+        "iOS file protection turned off",
+        "Leave the default: iOS then keeps the app's files encrypted from a restart until the first unlock of the phone. "
+        "With NSFileProtectionNone the vault can be copied from a phone that was never unlocked.",
+        "§4",
     ),
     "ios-snapshot": (
         "warning",
@@ -898,14 +907,38 @@ class SqlFile(Source):
     def _lex(self) -> tuple[str, str]:
         code = list(self.text)
         for m in self.TOKEN.finditer(self.text):
-            if m.group(0)[0] != "'":
+            if m.group(0)[0] not in "'\"":
                 self.comments.append(m.span())
                 _blank(code, self.text, *m.span())
         return "".join(code), "".join(code)
 
 
+class ProtoFile(SqlFile):
+    """A protobuf schema (`.proto`)."""
+    TOKEN = re.compile(r"//[^\n]*|/\*.*?(?:\*/|\Z)|'[^'\n]*'|\"[^\"\n]*\"", re.S)
+
+
+class GradleFile(SqlFile):
+    """A Gradle build file in Groovy; the Kotlin ones are read as Kotlin."""
+    TOKEN = re.compile(r"//[^\n]*|/\*.*?(?:\*/|\Z)|'(?:[^'\n\\]|\\.)*'|\"(?:[^\"\n\\]|\\.)*\"", re.S)
+
+
+class CoreDataModel(SqlFile):
+    """The XML of a Core Data model (`contents` in an `.xcdatamodel` folder)."""
+    TOKEN = re.compile(r"<!--.*?(?:-->|\Z)", re.S)
+
+
 QUALIFIER = re.compile(r"((?:[A-Za-z_]\w*\s*(?:[?!]\s*)?\.\s*)*)$")
 TYPE_WORD = re.compile(r"\b(?:class|object|struct|enum|extension|interface|protocol|mixin|actor)\b")
+
+
+def parse_plist(data: bytes) -> dict | None:
+    """The dictionary of a property list, None if it holds none or is damaged."""
+    try:
+        found = plistlib.loads(data)
+    except (ValueError, ArithmeticError, AttributeError, LookupError, TypeError, RecursionError, ExpatError):
+        return None
+    return found if isinstance(found, dict) else None
 
 
 # --------------------------------------------------------------------------------------------------------------
@@ -924,7 +957,9 @@ class Scanner:
         self.manifests: list[str] = []
         self.layouts: list[str] = []
         self.storyboards: list[str] = []  # and .xib files
-        self.sql_files: list[SqlFile] = []
+        self.sql_files: list[SqlFile] = []  # and the other files that describe what is stored
+        self.info_plists: list[str] = []
+        self.entitlements: list[str] = []
         self.pubspecs: list[str] = []
         self.xcconfigs: list[str] = []
         self.dart_libs: list[str] = []  # `lib/` directories next to a pubspec.yaml
@@ -1078,6 +1113,19 @@ class Scanner:
                 elif ext in (".sq", ".sqm"):
                     if (text := self._read_text(path, MAX_FILE)) is not None:
                         self.sql_files.append(SqlFile(path, rel, text, "sql"))
+                elif ext == ".proto":
+                    if (text := self._read_text(path, MAX_FILE)) is not None:
+                        self.sql_files.append(ProtoFile(path, rel, text, "proto"))
+                elif f == "build.gradle":
+                    if (text := self._read_text(path, MAX_FILE)) is not None:
+                        self.sql_files.append(GradleFile(path, rel, text, "groovy"))
+                elif ext == ".entitlements":
+                    self.entitlements.append(path)
+                elif f == "contents" and dirpath.endswith(".xcdatamodel"):
+                    if self._current_model(dirpath) and (text := self._read_text(path, MAX_FILE)) is not None:
+                        self.sql_files.append(CoreDataModel(path, rel, text, "xml"))
+                elif f.endswith("Info.plist"):
+                    self.info_plists.append(path)
                 elif ext == ".xcconfig":
                     self.xcconfigs.append(path)
                 elif ext in CODE_EXT:
@@ -1102,9 +1150,19 @@ class Scanner:
                                             "checked")
         self._count_files()
 
+    @staticmethod
+    def _current_model(folder: str) -> bool:
+        """Whether a Core Data model is the version in use: the older ones only describe files to migrate."""
+        try:
+            with open(os.path.join(os.path.dirname(folder), ".xccurrentversion"), "rb") as fh:
+                name = (parse_plist(fh.read(MAX_FILE)) or {}).get("_XCCurrentVersionName")
+        except OSError:
+            return True
+        return not name or name == os.path.basename(folder)
+
     def nothing_found(self) -> bool:
         """True if the root holds nothing of an app: a pass would say nothing."""
-        return not (self.sources or self.sql_files or self.manifests or self.layouts or self.storyboards
+        return not (self.sources or any(not isinstance(s, GradleFile) for s in self.sql_files) or self.manifests or self.layouts or self.storyboards
                     or self.pubspecs or self.xcodeprojs
                     or self._unchecked)
 
@@ -1229,7 +1287,12 @@ class Scanner:
             self._scan_selectable(src)
             self._scan_misc(src)
         for src in self.sql_files:
-            self._scan_sql_file(src)
+            if isinstance(src, CoreDataModel):
+                self._scan_core_data(src)
+            elif not isinstance(src, (ProtoFile, GradleFile)):
+                self._scan_sql_file(src)
+        self._scan_protos()
+        self._scan_gradle()
         self._scan_pin_check()
 
     # Comments are blanked in `code`; the Dart import is a string, so `code` is searched and not `skel`.
@@ -3208,20 +3271,29 @@ class Scanner:
         fits = [reported for owner, reported in known if owner in types]
         return bool(fits) and all(fits)
 
-    MEMBER_OWNER = re.compile(r"(?<![\w.)\]?!])(?:self\s*[?!]?\s*\.\s*)?([A-Za-z_]\w*)\s*[?!]?\s*\.$")
+    MEMBER_OWNER = re.compile(r"(?<![\w.)\]?!])(?:self\s*[?!]?\s*\.\s*)?([A-Za-z_]\w*)\s*"
+                              r"(\[[^\[\]\n]{1,60}\])?\s*[?!]?\s*\.$")
 
     def _member_owner(self, src: Source, pos: int) -> str | None:
-        """What the name at pos is a member of: "" for this object, a variable (`cell`, `self.cell`), None for anything
-        longer."""
+        """What the name at pos is a member of: "" for this object, a variable (`cell`, `self.cell`), `cells[]` for an
+        element of one, None for anything longer."""
         before = src.skel[max(0, pos - 120):pos].rstrip()
         if not before.endswith("."):
             return ""
         m = self.MEMBER_OWNER.search(before)
-        return None if not m else "" if m.group(1) == "self" else m.group(1)
+        if not m or m.group(1) == "self" and m.group(2):
+            return None
+        return "" if m.group(1) == "self" else m.group(1) + ("[]" if m.group(2) else "")
 
     def _view_type(self, src: Source, owner: str) -> str | None:
         """The type of a variable, also from a cast: `let cell = table.dequeue(…) as! WordCell`."""
         cache = src.__dict__.setdefault("_cast_types", {})
+        if owner not in cache and owner.endswith("[]"):
+            name = re.escape(owner[:-2])
+            kinds = {a or b or c for a, b, c in re.findall(
+                rf"(?<![\w.]){name}\s*(?::\s*(?:\[\s*(?:\w+\s*:\s*)?([A-Z]\w*)\s*\]|Array\s*<\s*([A-Z]\w*)\s*>)"
+                rf"|=\s*\[\s*(?:\w+\s*:\s*)?([A-Z]\w*)\s*\]\s*\()", src.skel)}
+            cache[owner] = kinds.pop() if len(kinds) == 1 else None
         if owner not in cache:
             casts = set(re.findall(rf"(?<![\w.]){re.escape(owner)}\s*=[^=;\n{{}}]{{1,300}}\bas\s*[?!]\s*([A-Z]\w*)", src.skel))
             cache[owner] = casts.pop() if len(casts) == 1 else None if casts else self._type_of(src, owner)
@@ -4723,9 +4795,29 @@ class Scanner:
     SQL_COLUMN = re.compile(r"(?:--[^\n]*\n|\s)*[\\\"'`\[]{0,2}(?:\$\{?|\()?(?:\w+\.){0,5}([A-Za-z_]\w*)")
     SQL_EDGE = re.compile(r"--[^\n]*|[(),]")
     SQL_ESCAPE = re.compile(r"\\[nrt]")
-    # What stands between two strings of one statement: `" + "`, `" + COL_PIN + "`, nothing in Dart and Objective-C.
-    SQL_JOIN = re.compile(r"[\"'`]{1,3}\s*(?:\+\s*(?:[\w.$]+\s*\+\s*){0,3})?[@rR]?[\"'`]{1,3}")
-    SQL_JOIN_NAME = re.compile(r"(?<![\w.$@\"'`])(?:[A-Za-z_$][\w$]*\s*\.\s*){0,5}([A-Za-z_$][\w$]*)\s*(?=\+)")
+    # What stands between two strings of one statement, with single spaces: `" + "`, `" + COL_PIN + "`,
+    # `").append(COL_PIN).append("`, `"); sb.append("`, `"; sql += "`, and `", COL_PIN, "` in a list that is joined.
+    SQL_NAME = r"[\w$]+(?: ?\. ?[\w$]+){0,5}"
+    SQL_CALL = r"(?:append|appendLine|appendln|write|writeln)"
+    SQL_GLUE = (r"(?: ?\+(?!=) ?| ?\)(?: ?;)?(?: ?[\w$]+)?(?: ?\.| ) ?" + SQL_CALL + r" ?\( ?"
+                r"| ?;? ?[\w$]+ ?\+= ?| ?;? ?[\w$]+ ?= ?[\w$]+ ?\+ ?)")
+    SQL_JOIN = re.compile(rf"[\"'`]{{1,3}}{SQL_GLUE}(?:{SQL_NAME}{SQL_GLUE}){{0,3}}[@rR]?[\"'`]{{1,3}}")
+    SQL_ADJACENT = re.compile(r"[\"'`]{1,3} ?[@rR]?[\"'`]{1,3}")
+    SQL_LISTED = re.compile(rf"[\"'`]{{1,3}} ?, ?(?:{SQL_NAME} ?, ?){{0,3}}[@rR]?[\"'`]{{1,3}}")
+    SQL_JOIN_NAME = re.compile(r"(?<![\w.$@\"'`])(?:[A-Za-z_$][\w$]*\s*\.\s*){0,5}([A-Za-z_$][\w$]*)\s*(?=\+(?!=)|[),])")
+    # The variable that a gap goes on with, and the one that the first string goes to.
+    SQL_GROWS = re.compile(rf"([\w$]+) ?(?:\. ?{SQL_CALL} ?\(|\+=|=)")
+    SQL_TARGET = re.compile(rf"([\w$]+) ?(?:\. ?{SQL_CALL} ?\(|(?:: ?\w+[?!]? ?)?\+?= ?(?:(?:new )?"
+                            r"(?:java\.lang\.)?(?:StringBuilder|StringBuffer|NSMutableString) ?\( ?(?:string: ?)?)?)"
+                            r" ?[@rR]?[\"'`]{0,3}$")
+    SQL_LIST = re.compile(r"(?:(\[)|\b(?:listOf|arrayOf|mutableListOf|arrayListOf|List\.of|Arrays\.asList)(\()) *@?[\"'`]{1,3}$")
+    SQL_LIST_JOIN = re.compile(r"\s*[?!]?\.\s*(join|joinToString|joined)\s*\(\s*(?:separator\s*[:=]\s*)?"
+                               r"(?:([\"'`])([^\"'`\n]{0,20})\2)?")
+    SQL_JAVA_JOIN = re.compile(r"\bString\s*\.\s*join\s*\(\s*\"([^\"\n]{0,20})\"\s*,\s*\"{1,3}$")
+    SQL_OPEN = re.compile(r"(?i)\s*create\s+(?:temp\s+|temporary\s+)?table\b")
+    SQL_IMPLICIT = re.compile(rf"(?<![\w.$)]) ?{SQL_CALL} ?\( ?[\"'`]{{1,3}}$")
+    SQL_CHAIN = re.compile(rf"[\"'`]{{0,3}}\s*\)?\s*\.\s*{SQL_CALL}\s*\(")
+    SQL_JUMPS, SQL_REACH = 60, 2000  # pieces found behind other code, and how far apart they may be
     SQL_JOIN_LIMIT = 20000  # characters of one joined statement that are looked at
     SQL_HEAD_LIMIT = 400  # characters within which `CREATE TABLE name (` must be complete
 
@@ -4757,12 +4849,50 @@ class Scanner:
             if column := self.SQL_COLUMN.match(text, a, b):
                 self._judge_column(src, at(column.start(1)), column.group(1), text[column.end():b], "The SQL column")
 
+    def _sql_list(self, src: Source, start: int) -> str | None:
+        """What a list is joined with, when the string at `start` is its first element: `["…", "…"].join(" ")`."""
+        low = max(0, start - 80)
+        if m := self.SQL_JAVA_JOIN.search(src.code[low:start]):
+            return m.group(1)
+        before = src.skel[low:start]
+        if not (m := self.SQL_LIST.search(re.sub(r"\s", " ", before))):
+            return None
+        end = src.group_end(low + (m.start(1) if m.group(1) else m.start(2)))
+        if not (m := self.SQL_LIST_JOIN.match(src.code, end, end + 120)):
+            return None
+        if m.group(2):
+            return m.group(3)
+        return "," if src.lang == "js" else ", " if m.group(1) == "joinToString" else ""
+
+    def _sql_goes_on(self, src: Source, target: str | None, end: int, limit: int) -> tuple[int, int] | None:
+        """The span of what is next added to the variable `target` (None: to the string that `buildString` makes) after
+        other code, such as `if (backup)` or the head of a loop."""
+        if not (m := self.SQL_CHAIN.match(src.skel, end, limit)):
+            name = "" if target is None else re.escape(target) + r"\s*"
+            grows = rf"\.\s*{self.SQL_CALL}\s*\(|\+=" if name else rf"{self.SQL_CALL}\s*\("
+            stop = min(limit, end + self.SQL_REACH)
+            if not (m := re.compile(rf"(?<![\w.$]){name}(?:{grows})").search(src.skel, end, stop)):
+                return None
+            if name and re.compile(rf"(?<![\w.$]){name}=(?!=)").search(src.skel, end, m.start()):
+                return None  # a new value
+        if m.group(0).endswith("("):
+            return m.end(), src.group_end(m.end() - 1)
+        line = src.skel.find("\n", m.end())
+        return m.end(), line if line >= 0 else len(src.skel)
+
     def _scan_sql_string(self, src: Source, k: int, text: str) -> None:
         """The statement that starts in the k-th string of a file, with the strings and constants joined to it."""
         if not self.SQL_START.match(text) or src.strings[k][0] < src.__dict__.get("_sql_done", 0):
             return
         judged = False  # whether the text is known to start a statement
         pieces, starts, places, size = [text], [0], [(src.strings[k][0], True)], len(text)
+        first = src.strings[k][0]
+        between = self._sql_list(src, first)
+        target = self.SQL_TARGET.search(re.sub(r"\s+", " ", src.skel[max(0, first - 120):first]))
+        target = target.group(1) if target else None
+        grows = target is not None or src.lang == "kt" and self.SQL_IMPLICIT.search(
+            re.sub(r"\s+", " ", src.skel[max(0, first - 40):first]))
+        jumps = self.SQL_JUMPS if grows else 0
 
         def add(piece: str, pos: int, literal: bool) -> None:
             nonlocal size
@@ -4771,22 +4901,57 @@ class Scanner:
             places.append((pos, literal))
             size += len(piece)
 
-        while k + 1 < len(src.strings) and size < self.SQL_JOIN_LIMIT:
+        def add_names(x: int, y: int) -> None:
+            for m in self.SQL_JOIN_NAME.finditer(src.skel, x, y):
+                if m.group(1) == target:  # `sql = sql + "…"`
+                    continue
+                name, values = m.group(1), self._constants().get(m.group(1), [])
+                # The name of the constant may say more than its value, or the other way round.
+                known = len(values) == 1 and re.fullmatch(r"\w+", values[0])
+                add(values[0] if known and not self._row_secret(name) else name, m.start(1), False)
+                if between is not None:
+                    add(between, m.start(1), False)
+
+        end, limit = src.strings[k][1], None
+        while size < self.SQL_JOIN_LIMIT:
             if size > self.SQL_HEAD_LIMIT and not judged:
                 if not self._sql_parts("".join(pieces)):
                     return
                 judged = True
-            end, (a, b) = src.strings[k][1], src.strings[k + 1]
-            gap = src.skel[end:a] if a - end <= 300 else ""
-            if b - a > self.SQL_JOIN_LIMIT or not self.SQL_JOIN.fullmatch(gap) or \
-                    "+" not in gap and src.lang not in ("dart", "objc"):
-                break
-            for m in self.SQL_JOIN_NAME.finditer(gap):
-                name, values = m.group(1), self._constants().get(m.group(1), [])
-                # The name of the constant may say more than its value, or the other way round.
-                known = len(values) == 1 and re.fullmatch(r"\w+", values[0])
-                add(values[0] if known and not self._row_secret(name) else name, end + m.start(1), False)
+            a, b = src.strings[k + 1] if k + 1 < len(src.strings) else (end + 301, end + 301)
+            flat = re.sub(r"\s+", " ", src.skel[end:a] if a - end <= 300 else "")
+            listed = between is not None and self.SQL_LISTED.fullmatch(flat)
+            if b - a <= self.SQL_JOIN_LIMIT and (listed or self.SQL_JOIN.fullmatch(flat) or src.lang in (
+                    "dart", "objc") and self.SQL_ADJACENT.fullmatch(flat)) and all(
+                    m.group(1) == target for m in self.SQL_GROWS.finditer(flat)):
+                if listed:
+                    add(between, end, False)
+                add_names(end, a)
+            else:
+                # Other code stands here: the statement goes on if it is not complete and its variable grows further on.
+                joined = "".join(pieces) if jumps else ""
+                if not self.SQL_OPEN.match(joined) or (parts := self._sql_parts(joined)) and parts[-1][1] < len(joined):
+                    break
+                if limit is None:
+                    src.in_block(first)
+                    start = src._innermost(first)[1]
+                    limit = src.group_end(start - 1) if start else len(src.skel)
+                if not (span := self._sql_goes_on(src, target, end, limit)):
+                    break
+                jumps -= 1
+                n = bisect.bisect_left(src.strings, (span[0], 0))
+                a, b = src.strings[n] if n < len(src.strings) else (span[1], span[1])
+                if a >= span[1]:  # `sb.append(COL_PIN)`
+                    add_names(*span)
+                    end = span[1]
+                    k = n - 1
+                    continue
+                if b - a > self.SQL_JOIN_LIMIT:
+                    break
+                add_names(span[0], a)
+                k = n - 1
             add(src.text[a:b], a, True)
+            end = b
             k += 1
         joined = "".join(pieces)
         if not (parts := self._sql_parts(joined)):
@@ -4818,6 +4983,62 @@ class Scanner:
                 if (w := revealing(text[a:b])) and not self._already(src, start + a, "storage-key"):
                     self.add_at("storage-key", src, start + a, f"SQL statement names a profile ('{w}')")
             self._scan_sql_columns(src, text, lambda i: start + i)
+
+    PROTO_EDGE = re.compile(r"\bmessage\s+(\w+)\s*\{|[{}]")
+    PROTO_IMPORT = re.compile(r"\bimport\s+(?:public\s+|weak\s+)?[\"']([^\"'\n]+)[\"']")
+    PROTO_FIELD = re.compile(r"(?<=[;{}])\s*(?:(?:optional|required|repeated)\s+)?(map\s*<[^<>;{}]{1,80}>|[\w.]+)\s+"
+                             r"(\w+)\s*=\s*\d")
+    DATASTORE_TYPE = re.compile(r"\bSerializer\s*<\s*(?:\w+\s*\.\s*)*(\w+)\s*>")
+
+    def _proto_messages(self, src: SqlFile) -> dict[str, list[tuple[int, int]]]:
+        """name -> the bodies of the messages of a schema, nested ones too."""
+        if not hasattr(src, "_messages"):
+            src._messages, stack = {}, []
+            for m in self.PROTO_EDGE.finditer(src.code):
+                if m.group(0) != "}":
+                    stack.append((m.group(1), m.end()))
+                elif stack and (top := stack.pop())[0]:
+                    src._messages.setdefault(top[0], []).append((top[1], m.start()))
+        return src._messages
+
+    def _scan_protos(self) -> None:
+        """The messages that the app keeps in a Proto DataStore, with the messages their fields hold, also from imported
+        files; other schemas are mostly network formats."""
+        files = [s for s in self.sql_files if isinstance(s, ProtoFile)]
+        stored = {m.group(1) for s in self.sources if "androidx.datastore" in s.skel
+                  for m in self.DATASTORE_TYPE.finditer(s.skel)} if files else ()
+        todo = [(s, name) for s in files for name in self._proto_messages(s) if name in stored]
+        seen = set()
+        imports: dict[str, list[SqlFile]] = {}
+        while todo:
+            src, name = todo.pop()
+            if (src.path, name) in seen:
+                continue
+            seen.add((src.path, name))
+            if src.path not in imports:
+                paths = [f"/{m.group(1)}" for m in self.PROTO_IMPORT.finditer(src.code)]
+                imports[src.path] = [src] + [s for s in files if s is not src and any(
+                    ("/" + s.rel.replace(os.sep, "/")).endswith(p) for p in paths)]
+            for a, b in self._proto_messages(src).get(name, ()):
+                for m in self.PROTO_FIELD.finditer(src.code, a, b):
+                    self._judge_persisted(src, m.start(2), m.group(2), "The DataStore field")
+                    self._judge_column(src, m.start(2), m.group(2), m.group(1), "The DataStore field")
+                    for kind in {k.rpartition(".")[2] for k in re.findall(r"[\w.]+", m.group(1))}:
+                        todo += [(s, kind) for s in imports[src.path] if kind in self._proto_messages(s)]
+
+    MODEL_TAG = re.compile(r"<(entity|attribute)\b([^<>]*)>")
+    MODEL_VALUE = re.compile(r"(?<![\w:])(\w+)\s*=\s*\"([^\"]*)\"")
+
+    def _scan_core_data(self, src: SqlFile) -> None:
+        """The entities and attributes of a Core Data model, transient attributes aside: those are not stored."""
+        for m in self.MODEL_TAG.finditer(src.code):
+            values = dict(self.MODEL_VALUE.findall(m.group(2)))
+            name = values.get("name", "")
+            if values.get("transient") == "YES":
+                continue
+            self._judge_persisted(src, m.start(), name, f"The Core Data {m.group(1)}")
+            if m.group(1) == "attribute":
+                self._judge_column(src, m.start(), name, values.get("attributeType", ""), "The Core Data attribute")
 
     @staticmethod
     def _open_paren(before: str) -> int | None:
@@ -4897,8 +5118,61 @@ class Scanner:
         return app is not None and any(c.get(self.ANDROID + "name") == "android.intent.category.LAUNCHER"
                                        for c in app.iter("category"))
 
+    GRADLE_DEBUG = re.compile(r"(?:(?<![\w.])debug|\b(?:getByName|named|create|maybeCreate)\s*\(\s*[\"']debug[\"']\s*\))\s*\{")
+    GRADLE_FIELD = re.compile(r"\b(buildConfigField|resValue)\s*\(?\s*(?:type\s*=\s*)?[\"']([\w.\[\]]+)[\"']\s*,\s*"
+                              r"(?:name\s*=\s*)?[\"'](\w+)[\"']\s*,\s*(?:value\s*=\s*)?([^\n]*)")
+
+    def _gradle_code(self, src: Source) -> str:
+        """The code of a build file with its debug build type blanked."""
+        if not hasattr(src, "_no_debug"):
+            code, at = src.code, 0
+            out = []
+            for m in self.GRADLE_DEBUG.finditer(code):
+                if m.start() < at:
+                    continue
+                depth, end = 0, len(code)
+                for edge in re.compile(r"[{}]").finditer(code, m.end() - 1):
+                    depth += 1 if edge.group(0) == "{" else -1
+                    if not depth:
+                        end = edge.end()
+                        break
+                out += [code[at:m.start()], re.sub(r"[^\n]", " ", code[m.start():end])]
+                at = end
+            src._no_debug = "".join(out) + code[at:]
+        return src._no_debug
+
+    def _gradle_files(self) -> list[Source]:
+        return [s for s in self.sql_files if isinstance(s, GradleFile)] + \
+            [s for s in self.sources if os.path.basename(s.path) == "build.gradle.kts"]
+
+    def _scan_gradle(self) -> None:
+        """Secrets that the build writes into the app: the same in every copy of it, and readable without the phone."""
+        for src in self._gradle_files():
+            for m in self.GRADLE_FIELD.finditer(self._gradle_code(src)):
+                call, kind, name, value = m.groups()
+                if kind.lower() not in ("string", "byte[]") or not re.search(r"\w", value):
+                    continue
+                if "device secret" in " ".join(words(name)):
+                    self.add_at("device-secret", src, m.start(), f"{call} '{name}' puts the device secret into the app: it is "
+                                "the same on every phone and can be read from the APK")
+                elif (secret := self._row_secret(name)) and not self._already(src, m.start(), "storage-key"):
+                    self.add_at("storage-key", src, m.start(), f"{call} '{name}' by its name puts {secret} into the app, where "
+                                "anyone can read it from the APK", severity="warning")
+
+    def _placeholder(self, manifest: str, value: str) -> str:
+        """`${name}` as `manifestPlaceholders` in the module's build file sets it: "false" only if every value outside the
+        debug build type is."""
+        if not (m := re.fullmatch(r"\$\{(\w+)\}", value)):
+            return value
+        module = os.path.dirname(os.path.dirname(os.path.dirname(manifest)))
+        entry = re.compile(rf"(?<!\w){m.group(1)}[\"']?\s*(?:\]\s*=|:|,|\bto\b)\s*[\"']?([\w$@./]+)")
+        found = {v.group(1) for s in self._gradle_files() if os.path.dirname(s.path) == module
+                 for code in [self._gradle_code(s)] if "anifestPlaceholders" in code for v in entry.finditer(code)}
+        return "false" if found == {"false"} else value
+
     def _bool_resource(self, manifest: str, value: str) -> str:
         """`@bool/name` as the app's resources define it: "false" only if every definition says so."""
+        value = self._placeholder(manifest, value)
         if not value.startswith("@bool/"):
             return value
         res, found = os.path.join(os.path.dirname(manifest), "res"), []
@@ -5877,6 +6151,8 @@ class Scanner:
         apps = self.ios_apps()
         if not apps:
             return
+        self._scan_file_sharing(apps)
+        self._scan_file_protection()
         backup = re.compile(r"isExcludedFromBackup|NSURLIsExcludedFromBackupKey|[eE]xclude[ds]?FromBackup")
         # A line that turns the exclusion off is not evidence: `isExcludedFromBackup = false`, `@NO forKey:…`.
         off = re.compile(r"=\s*false\b|:\s*false\b|@NO\b|@\(NO\)|\bNO\s*forKey")
@@ -5930,6 +6206,57 @@ class Scanner:
              "react-native-privacy-snapshot")
         ):
             self.add("ios-snapshot", apps[0], None, "No blur or cover for the app-switcher snapshot found")
+
+    SHARED_KEYS = ("UIFileSharingEnabled", "LSSupportsOpeningDocumentsInPlace")
+
+    def _scan_file_sharing(self, apps: list[str]) -> None:
+        """Documents opened to the Files app and to a computer while the vault is, or may be, in it."""
+        paths = [v[2] for v in self.vault_paths(("swift", "dart"), self.IOS_DIRS)]
+        if paths and all(p is not None and p[:1] != ("Documents",) for p in paths):
+            return
+        where = "the vault is in it" if any(paths) else "keep the vault out of it"
+        for path in self.info_plists:
+            if (data := self._read_bytes(path)) is None:
+                continue
+            if (info := parse_plist(data)) is None:
+                self._not_scanned(path, "Could not parse the property list; it was not checked")
+                continue
+            for key in self.SHARED_KEYS:
+                if info.get(key) is True:
+                    at = data.find(key.encode())
+                    line = data.count(b"\n", 0, at) + 1 if at >= 0 and not data.startswith(b"bplist") else None
+                    self._add_sharing(path, line, key, where)
+                    break
+        for app in apps:
+            pbx = os.path.join(app, "project.pbxproj")
+            text = self._read_text(pbx) or ""
+            if m := re.search(rf"\bINFOPLIST_KEY_({'|'.join(self.SHARED_KEYS)})\s*=\s*YES\b", text):
+                self._add_sharing(pbx, text.count("\n", 0, m.start()) + 1, m.group(1), where)
+
+    PROTECTION_KEY = "com.apple.developer.default-data-protection"
+    NO_PROTECTION = re.compile(r"\bFileProtectionType\s*\.\s*none\b|\bNSFileProtectionNone\b|\.\s*noFileProtection\b|"
+                               r"\bNSDataWritingFileProtectionNone\b|\bprotectionKey\s*:\s*\.\s*none\b")
+
+    def _scan_file_protection(self) -> None:
+        for path in self.entitlements:
+            if (data := self._read_bytes(path)) is None:
+                continue
+            if (info := parse_plist(data)) is None:
+                self._not_scanned(path, "Could not parse the property list; it was not checked")
+            elif info.get(self.PROTECTION_KEY) == "NSFileProtectionNone":
+                at = data.find(self.PROTECTION_KEY.encode())
+                self.add("ios-protection", path, data.count(b"\n", 0, at) + 1 if at >= 0 else None,
+                         "The entitlement turns file protection off for every file of the app")
+        for src in self.sources:
+            if src.lang in ("swift", "objc"):
+                for m in self.NO_PROTECTION.finditer(src.skel):
+                    if not re.search(r"[=!]=\s*$|\bcase\s*$", src.line_before(m.start())):
+                        self.add_at("ios-protection", src, m.start(), "File protection is turned off here; keep the vault and "
+                                    "the SDK files out of it")
+
+    def _add_sharing(self, path: str, line: int | None, key: str, where: str) -> None:
+        self.add("ios-backup", path, line, f"{key} opens the Documents folder to the Files app or a computer: {where}; "
+                 "Application Support is not shared", severity="warning")
 
     def _judge_ios_exclusions(self) -> None:
         """Every exclusion the scan can follow is checked against every vault path it can follow; nothing is judged
