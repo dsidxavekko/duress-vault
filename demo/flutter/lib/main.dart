@@ -69,7 +69,6 @@ Future<void> resetDemo() async {
   final path = await vaultPath();
   final files = SetupFiles(path)..discardDraft();
   // Waits for a running operation and also removes a temporary file left by an interrupted write. Needs no secret.
-  // duress-check: ignore[device-secret]
   final vault = Vault.withFile(path: path, config: VaultConfig());
   try {
     vault.delete();
