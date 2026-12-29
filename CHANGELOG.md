@@ -77,6 +77,8 @@ change the format ([SPEC §10.3](docs/SPEC.md#103-format-migration)).
   `--strict` it fails the check. It also follows SQL with a condition or a loop between its pieces and imported protobuf
   messages, reports a device secret, PIN or seed written into the app by `buildConfigField` or `resValue`, and no longer
   reports `android:allowBackup="${name}"` when Gradle sets the placeholder to `false`.
+- `duress-check` no longer reports `device-secret` for a vault opened without a device secret when the function uses it
+  only to call `delete` or `dispose`. Any other use is still an error.
 - The PIN scenario (Dart and Kotlin) can compare the currency, language and network of the decoy with those of the real
   wallet: pass them as `ScenarioScreen.settings`. Without them the report has a note.
 
