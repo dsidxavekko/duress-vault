@@ -452,6 +452,33 @@ fun leaks(ctx: Context, profileId: Int) {
                              GOOD_RULES, '<full-backup-content><exclude domain="file" path="."/></full-backup-content>')
         self.assertEqual(f, [])
 
+    def test_vault_the_system_never_backs_up_needs_no_rules(self):
+        """The recipe of ANDROID.md §2 with backup left on. The exemption ends where the scan cannot follow a path."""
+        vault = "    fun open%d(s: ByteArray%s) = Vault.withFile(%s, VaultConfig(deviceSecret = s))\n"
+        inside = vault % (1, "", 'File(File(context.noBackupFilesDir, "s"), "c7").path')
+
+        def found(*members):
+            app = {"app/src/main/AndroidManifest.xml": GOOD_MANIFEST.replace(
+                       '"false" android:dataExtractionRules="@xml/extraction"', '"true"'),
+                   "app/src/main/kotlin/w/Vaults.kt":
+                       "class Vaults(val context: Context) {\n" + "".join(members) + "}\n"}
+            return [(f.rule, f.severity, f.line) for f in scan(app) if f.rule == "android-backup"]
+
+        backup = [("android-backup", "error", 2)]
+        self.assertEqual(found(inside), [])
+        self.assertEqual(found(vault % (1, "", 'File(context.cacheDir, "c7").path')), [])
+        for other in (
+                vault % (2, "", 'File(File(context.filesDir, "s"), "c7").path'),
+                vault % (2, ", path: String", "path"),
+                vault % (2, "", 'File(context.noBackupFilesDir, "../files/c7").path'),
+                "    fun mine(s: VaultStorage) = Vault.withStorage(s, config)\n",
+                '    fun sdk(session: Session) = File(context.filesDir, session.blobName("bdk"))\n',
+                '    fun sdk(session: Session, dir: File) = File(dir, session.blobName("bdk"))\n',
+                '    fun sdk(session: Session) = context.getDatabasePath(session.blobName("bdk"))\n',
+                '    fun db() = Room.databaseBuilder(context, Db::class.java, "wallet.db").build()\n'):
+            with self.subTest(other):
+                self.assertEqual(found(inside, other), backup)
+
     def test_backup_on_with_missing_rules_file(self):
         f, raw = self.manifest('android:dataExtractionRules="@xml/extraction" android:fullBackupContent="@xml/legacy"')
         self.assertEqual(f, [("android-backup", "error", 2)])
@@ -3972,6 +3999,57 @@ class Misses(unittest.TestCase):
             start = time.process_time()
             self.leaks("dart", f"void f() {{ {code} }}")
             self.assertLess(time.process_time() - start, 5, code[:40])
+
+    def test_secrets_kept_by_swiftui_wrappers_and_react_native(self):
+        self.table("storage-key", [
+            ("swift", 'struct P: View { @AppStorage("pin") private var pin = "" }'),
+            ("swift", 'struct P: View { @AppStorage("a") private var mnemonic = "" }'),
+            ("swift", 'struct P: View { @AppStorage("wallet.mnemonic", store: .shared) var text = "" }'),
+            ("swift", 'struct P: View { @SceneStorage("pin") private var pin = "" }'),
+            ("swift", 'struct P: View { @SceneStorage("isDecoy") private var flag = false }'),
+            ("js", "export const f = (mnemonic) => RNFS.writeFile(path, mnemonic, 'utf8');"),
+            ("js", "export const f = (mnemonic) => RNFS.appendFile(path, mnemonic, 'utf8');"),
+            ("js", "export const f = (mnemonic) => FileSystem.writeAsStringAsync(uri, mnemonic);"),
+            ("js", "export const f = () => AsyncStorage.multiSet([['isDecoy', 'true']]);"),
+            ("js", "export const f = () => AsyncStorage.multiMerge([['isDecoy', 'true']]);"),
+        ])
+        self.quiet("storage-key", [
+            ("swift", 'struct P: View { @AppStorage("pinLength") var pinLength = 6 }'),
+            ("swift", 'struct P: View { @AppStorage("hasSeed") var hasSeed = false }'),
+            ("swift", 'struct P: View { @AppStorage("theme") var theme = "dark" }'),
+            ("js", "export const f = (text) => RNFS.writeFile(path, text, 'utf8');"),
+            ("js", "export const f = () => AsyncStorage.multiSet([['theme', 'dark']]);"),
+            ("dart", "void f(SharedPreferences p, List<String> seedNodes) { p.setStringList('nodes', seedNodes); }"),
+        ])
+
+    def test_blocks_of_logging_calls_and_names_that_are_no_secret(self):
+        self.table("log-leak", [
+            ("kt", 'fun f(a: FirebaseAnalytics) { a.logEvent("open") { param("wallet", "decoy") } }'),
+            ("kt", 'fun f(a: FirebaseAnalytics, pin: String) { a.logEvent("open") {\n param("p", pin) } }'),
+            ("kt", 'fun f(walletPin: String) { Log.d("a", "x $walletPin") }'),
+            ("kt", 'fun f(walletSeed: String) { Log.d("a", "x $walletSeed") }'),
+        ])
+        self.quiet("log-leak", [
+            ("kt", 'fun f(a: FirebaseAnalytics) { a.logEvent("open") { param("screen", "home") } }'),
+            ("kt", 'fun f(certificatePin: String) { Log.d("Tls", "mismatch $certificatePin") }'),
+            ("kt", 'fun f(spkiPin: String) { Log.d("Tls", "mismatch $spkiPin") }'),
+            ("kt", 'fun f(seedNode: String) { Log.d("P2P", "connecting to $seedNode") }'),
+            ("kt", 'fun f(dnsSeed: String) { Log.d("P2P", "asking $dnsSeed") }'),
+        ])
+
+    def test_device_identifier_through_any_context(self):
+        code = ("fun open(%s: Activity, path: String): Vault {\n"
+                "    %s\n"
+                "    return Vault.withFile(path, VaultConfig(deviceSecret = id)) }")
+        read = "Settings.Secure.getString(%s.contentResolver, Settings.Secure.ANDROID_ID)"
+        digest = 'MessageDigest.getInstance("SHA-256").digest(%s.toByteArray())'
+        cases = [("kt", code % (who, "val id = " + digest % (read % who)))
+                 for who in ("context", "activity", "appContext", "mContext", "app")]
+        cases.append(("kt", code % ("activity", "val raw = " + read % "activity" + "\n    val id = " + digest % "raw")))
+        self.table("device-secret", cases)
+        self.quiet("device-secret", [
+            ("kt", code % ("activity", "val raw = keystoreKey(activity)\n    val id = " + digest % "raw")),
+        ])
 
     def test_seed_in_the_share_sheet(self):
         self.table("share-seed", [
