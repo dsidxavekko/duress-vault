@@ -387,7 +387,9 @@ def revealing(text: str) -> str | None:
 # Words that make a name with a seed word say something about the seed instead of holding it: `seedBackedUp`,
 # `hasSeed`, `mnemonicLength`, `encryptedSeed`, Material's `seedColor`.
 SEED_STATE = {"backed", "backedup", "verified", "confirmed", "imported", "has", "is", "length", "count", "color", "colour",
-              "encrypted", "exists", "needs", "should"}
+              "encrypted", "exists", "needs", "should",
+              # The nodes a peer-to-peer network starts from: `seedNodes`, `dnsSeed`.
+              "node", "nodes", "peer", "peers", "dns"}
 IDENT = re.compile(r"[A-Za-z_]\w*")
 
 
@@ -1208,7 +1210,7 @@ class Scanner:
     STORAGE_CALLS = re.compile(
         r"^(?:set|get)(?:Bool|String|Int|Double|StringList)$|^(?:put|get)(?:Boolean|String|Int|Long|Float|StringSet)$"
         r"|^getSharedPreferences$|^(?:boolean|string|int|long|float|double|stringSet|byteArray)PreferencesKey$"
-        r"|^open(?:Lazy)?Box$|^(?:set|get|remove|delete|merge|multiGet|multiSet)Item(?:Async|Sync)?$|^AppStorage$"
+        r"|^open(?:Lazy)?Box$|^(?:set|get|remove|delete|merge|multiGet|multiSet)Item(?:Async|Sync)?$|^(?:App|Scene)Storage$"
         r"|^SceneStorage$|^preferencesDataStore(?:File)?$|^useMMKV\w+$|^mmkvWithID$|^ColumnInfo$|^Entity$"
     )
     # Key-value stores with everyday method names (`box.put`, `storage.set`): judged by what the call is made on.
@@ -1742,6 +1744,20 @@ class Scanner:
     }
     SECRET_USES = 200  # places one name may stand in before the scan gives up on it
 
+    # `activity.` in `activity.contentResolver`: whose resolver it is does not matter.
+    RESOLVER_OWNER = re.compile(r"\w+\s*\.\s*(?=(?:getC|c)ontentResolver\b)")
+    VALUE_NAME = re.compile(r"(?<![\w.])([A-Za-z_]\w*)(?!\w|\s*\()")
+
+    def _with_device_id(self, src: Source, value: str, pos: int) -> str:
+        """`value` with the variables that hold a device identifier replaced by what they were made from, one step."""
+        if self.DEVICE_ID.search(value):
+            return value
+        for name in sorted(set(self.VALUE_NAME.findall(value))):
+            made = self._definition_at(src, name, pos)
+            if made and self.DEVICE_ID.search(made):
+                value = re.sub(rf"(?<![\w.]){name}(?!\w)", lambda _m, made=made: made, value)
+        return value
+
     def _made_before(self, src: Source, call: int, expr: str, depth: int = 0,
                      own: list[tuple[int, int]] | None = None) -> str | None:
         """Why the variable given as a device secret is none: it holds a device identifier, or new random bytes that
@@ -1790,8 +1806,9 @@ class Scanner:
                 return f"`{name}`, {self.IN_THE_CODE}"
         if shared:
             return None
+        value = self._with_device_id(src, value, decl.start())
         if self.DEVICE_ID.search(value):
-            bare = self.STRING_LIT.sub(" ", value)
+            bare = self.RESOLVER_OWNER.sub("", self.STRING_LIT.sub(" ", value))
             if set(re.findall(r"[A-Za-z_]\w*", bare)) <= self.DEVICE_WORDS:
                 return f"`{name}`, which is made from a device identifier, which is not a secret"
             return None
@@ -2112,6 +2129,8 @@ class Scanner:
         if self.STORE_METHODS.match(name) and chain and (
                 self.STORE_CHAIN.search(chain) or receiver in self._stores(src)):
             return True
+        if src.lang == "js" and name in ("multiSet", "multiMerge") and receiver == "AsyncStorage":
+            return True  # `AsyncStorage.multiSet([["key", "value"]])`
         if src.lang == "kt" and name in ("boolean", "string", "int", "long", "float", "stringSet") and \
                 re.search(r"(?i)(?:prefs|preferences|settings)$", receiver):
             return True  # a property delegate: `by prefs.boolean("key", false)`
@@ -2161,12 +2180,18 @@ class Scanner:
     # `logEvent(name: 'unlock_result', …)`: neutral words, but a record of which kind of PIN was typed, or how often.
     UNLOCK_OUTCOME = [({"unlock", "unlocked", "unlocking"}, {"outcome", "outcomes", "result", "results", "kind"})]
 
+    TRAILING_LAMBDA = re.compile(r"\)\s*\{")
     LOG_LAMBDA = re.compile(r"\.\s*([a-z]\w*)\s*(?:\([^()\n]*\)\s*)?\{")
 
     def _scan_log_lambdas(self, src: Source) -> None:
-        """`logger.info { "…" }`: Kotlin loggers that take the message as a trailing lambda."""
+        """`logger.info { "…" }`: Kotlin loggers that take the message as a trailing lambda. Also the block of another
+        logging call, Firebase's `logEvent("open") { param("wallet", "…") }`."""
         if src.lang != "kt":
             return
+        for name, qual, start, _a, b in src.calls():
+            if name not in self.LOG_LEVELS and (m := self.TRAILING_LAMBDA.match(src.skel, b)) and \
+                    self._is_log(src, name, src.chain(start)):
+                self._judge_log(src, start, m.end(), src.group_end(m.end() - 1) - 1, qual + name)
         for m in self.LOG_LAMBDA.finditer(src.skel):
             if m.group(1) in self.LOG_LEVELS:
                 chain = src.chain(m.start(1))
@@ -2944,6 +2969,8 @@ class Scanner:
                             + self._ident_note(sev), severity=sev)
             elif PROFILE_INTERP.search(args):
                 self.add_at("per-profile-name", src, start, f"{full}(…) uses a settings key built from a profile")
+            elif hit := self._wrapped_secret(src, name, args, b):
+                self.add_at("storage-key", src, start, f"@{name} keeps '{hit[0]}', which holds {hit[1]}, in a plain file")
             elif secure is not None:
                 if secure and not self._judge_secure(src, start, *secure, f"{full}(…)"):
                     self._judge_key(src, name, start, a, b, full)
@@ -3439,6 +3466,19 @@ class Scanner:
                     break
                 k = src.skel.find("{", min(close, k + SHOWN_ARG_LIMIT), end)
 
+    WRAPPED_VAR = re.compile(r"\)\s*(?:(?:private|fileprivate|internal|package|public)(?:\(set\))?\s+)*var\s+(\w+)")
+
+    def _wrapped_secret(self, src: Source, name: str, args: str, b: int) -> tuple[str, str] | None:
+        """(name, what it holds) if the key or the property of `@AppStorage("pin") var pin` is the PIN or a seed."""
+        if name not in ("AppStorage", "SceneStorage"):
+            return None
+        key, var = self.KEY_LITERAL.match(args.strip()), self.WRAPPED_VAR.match(src.skel, b)
+        for n in (var.group(1) if var else "", re.sub(r"\W+", "_", key.group(2)) if key else ""):
+            kind = self._secret_kind(n)
+            if kind and not kind[1] and not set(words(n)) & self.KEY_NOT_SECRET:
+                return n, kind[0]
+        return None
+
     def _unless_secret(self, src: Source, w: str | None, a: int, b: int) -> str | None:
         """An ambiguous word must not turn the error for a stored or logged PIN (`emergencyPin`) into a warning."""
         if w and AMBIGUOUS_WORD.fullmatch(w) and (hit := self._secret_hit(src, a, b)) and not hit[2]:
@@ -3461,6 +3501,10 @@ class Scanner:
             if not var or not (re.search(self.WRITER + r"[^{}]*\)\s*\.\s*use\s*\{[^{}]*$", src.line_before(start))
                                if var.group(1) == "it" else
                                re.search(r"\b" + var.group(1) + r"\s*=[^;\n]*" + self.WRITER, src.skel)):
+                return
+        elif src.lang == "js" and name not in self.FLOW_WRITES:
+            if name != "writeAsStringAsync" and not (
+                    name in ("writeFile", "appendFile") and self.FILE_CHAINS[name].search(chain)):
                 return
         elif name not in self.FLOW_WRITES and not (src.lang == "swift" and (
                 name == "createFile" and "contents" in args or name == "write" and "contentsOf" in args)):
@@ -4247,7 +4291,9 @@ class Scanner:
     # `pinLength`, `pinFocusNode`: names with a PIN word that are not the PIN.
     FLOW_NOT_PIN = {"count", "length", "len", "size", "number", "num", "total", "max", "min", "hint", "label", "title",
                     "style", "theme", "error", "errors", "attempts", "digits", "focus", "node", "key", "form", "field",
-                    "dots", "keyboard", "policy", "is", "has", "enabled", "valid", "required", "changed", "mode"}
+                    "dots", "keyboard", "policy", "is", "has", "enabled", "valid", "required", "changed", "mode",
+                    # Certificate pinning (`certificatePin`, `spkiPin`) and hardware pins.
+                    "certificate", "cert", "spki", "tls", "ssl", "gpio"}
     FLOW_DERIVED = re.compile(r"==|!=|<=|>=|&&|\|\||\.\s*(?:length|size|count|isEmpty|isNotEmpty|isBlank|hashCode)\b")
     FLOW_MEASURE = re.compile(r"\.\s*(?:length|size|count|isEmpty|isNotEmpty|hashCode)\s*(?:\(\s*\))?\s*$")
     FLOW_INTERP = re.compile(r"\$\{([^}\n]*)\}|\$([A-Za-z_]\w*)|\\\(([^)\n]*)\)")
@@ -5592,10 +5638,12 @@ class Scanner:
                         break
         return names
 
-    def sdk_paths(self, langs: tuple[str, ...], dirs: dict) -> list[tuple[Source, int, tuple[str, ...], bool]]:
+    def sdk_paths(self, langs: tuple[str, ...], dirs: dict,
+                  unknown: list[int] | None = None) -> list[tuple[Source, int, tuple[str, ...], bool]]:
         """(file, position, path under the platform's app directory, sure) for the wallet SDK files the app opens:
         a statement that names a file with `blobName(...)` or a database/wallet file literal, and starts in a
-        directory of `dirs` that the platform may back up. The vault's own path is left to `vault_paths`."""
+        directory of `dirs` that the platform may back up. The vault's own path is left to `vault_paths`. `unknown`
+        gets the position of every name whose directory the scan cannot follow."""
         vaults = {path for _s, _p, path, _ok in self.vault_paths(langs, dirs) if path is not None}
         out, seen = [], set()
         sdk_names = self._sdk_names()
@@ -5626,6 +5674,8 @@ class Scanner:
                 base, names = self._resolve(src, expr, dirs, unsure)
                 if hit in uses and base and not names and uses[hit] in unsure:
                     names = [f"<{uses[hit]}>"]  # a name with several definitions: a file, but which one is unsure
+                if unknown is not None and (base is False or base and not names or base is None and ".." in unsure):
+                    unknown.append(hit)
                 if base is False or base is None or not names:
                     continue  # nowhere the scan knows, or a directory the platform never backs up
                 path = base + tuple(names)
@@ -5633,6 +5683,21 @@ class Scanner:
                     continue
                 out.append((src, hit, path, not unsure))
         return out
+
+    def _vaults_never_backed_up(self, vaults: list[tuple[Source, int, tuple[str, ...] | None, bool]]) -> bool:
+        """True if the scan followed the path of every vault the app opens on Android, and each one is in a directory
+        the system leaves out of backups (`noBackupFilesDir`, a cache). One it cannot follow could be anywhere."""
+        opened = 0
+        for src in self.sources:
+            if src.lang not in ("kt", "java", "dart"):
+                continue
+            for name, qual, _start, _a, _b in src.calls():
+                if qual and not qual.endswith("Vault."):
+                    continue
+                if name in ("withStorage", "withStorageAndLockFile"):
+                    return False  # storage of the app's own: its location is not in the call
+                opened += name in ("withFile", "with_file")
+        return 0 < opened == len(vaults) and all(path is None and sure for _s, _p, path, sure in vaults)
 
     def android_vault_paths(self) -> list[tuple[Source, int, tuple[str, ...] | None, bool]]:
         return self.vault_paths(("kt", "java", "dart"), self.ANDROID_DIRS)
@@ -5829,7 +5894,9 @@ class Scanner:
     def scan_android(self) -> None:
         A = self.ANDROID
         vaults = self.android_vault_paths() if self.app_manifests() else []
-        sdk = self.sdk_paths(("kt", "java", "dart"), self.ANDROID_DIRS) if self.app_manifests() else []
+        unknown: list[int] = []
+        sdk = self.sdk_paths(("kt", "java", "dart"), self.ANDROID_DIRS, unknown) if self.app_manifests() else []
+        nothing_backed_up = not sdk and not unknown and self._vaults_never_backed_up(vaults)
         for mf in self.app_manifests():
             data = self._read_bytes(mf)
             if data is None:
@@ -5889,6 +5956,8 @@ class Scanner:
                              "allowBackup=\"false\" does not stop device-to-device transfer on Android 12+: add "
                              "dataExtractionRules with a <device-transfer> section that excludes the vault",
                              snip, severity="warning")
+                continue
+            if nothing_backed_up:
                 continue
             gaps = []
             if not cloud_ok:
