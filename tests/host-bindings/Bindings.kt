@@ -11,6 +11,11 @@ private class Storage : VaultStorage {
         escape?.let { throw it() }
         data = bytes
     }
+
+    override fun delete() {
+        escape?.let { throw it() }
+        data = null
+    }
 }
 
 private fun pin(s: String) = s.toByteArray()
@@ -47,6 +52,11 @@ private fun errorsThatEscape() {
         fails<DuressException.Io>("panic PIN, $name in store") { vault.unlock(pin("0000")) }
         storage.escape = null
         check(String(vault.unlock(pin("482915")).profile().secret) == "real")
+        storage.escape = error
+        fails<DuressException.Io>("delete, $name in delete") { vault.delete() }
+        storage.escape = null
+        vault.delete()
+        check(!vault.isInitialized())
     }
 }
 

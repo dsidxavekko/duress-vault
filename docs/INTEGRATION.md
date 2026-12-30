@@ -535,7 +535,8 @@ panic would tell an inspector what happened. The action:
    a real wallet that still exists;
 2. stops background work that uses the vault and wipes every session;
 3. calls `Vault.delete()`, which waits for an operation still running and keeps `<name>.lock` (§2), and then deletes all
-   SDK files of all profiles. With storage of your own, delete its bytes yourself under the same lock. The
+   SDK files of all profiles. With storage of your own it calls your
+   `VaultStorage.delete`; never remove the bytes yourself, or an unlock still running writes the erased vault back. The
    vault goes first: if the app is killed in between, only unreadable files are left. The device key can stay;
 4. runs the first launch again.
 

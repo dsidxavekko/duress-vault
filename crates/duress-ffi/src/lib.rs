@@ -106,8 +106,12 @@ impl From<uniffi::UnexpectedUniFFICallbackError> for StorageError {
 /// library reads every write back and fails with `Io` if the storage did not keep it. Within this process the
 /// library serialises every vault on such storage (all `Vault.withStorage` vaults share one lock, so several `Vault`
 /// objects or threads on the same storage cannot lose an update). It takes no cross-process lock: if more than one
-/// process can open the vault, use `Vault.withStorageAndLockFile` in all of them. `load` and `store` must not call
-/// back into a vault.
+/// process can open the vault, use `Vault.withStorageAndLockFile` in all of them. `load`, `store` and `delete` must not
+/// call back into a vault.
+///
+/// `delete` removes the bytes, so that `load` returns nothing; storage that holds nothing is not an error. The library
+/// calls it from `Vault.delete` only, under the same lock as every other operation, and then checks with `load`. Never
+/// remove the bytes any other way: an unlock that is still running would write the erased vault back.
 ///
 /// Dart: such a vault, its sessions and its admin handles belong to the isolate that created them and cannot be sent
 /// to another one. An isolate that needs the vault builds its own `Vault.withStorage` on the same location; several
@@ -116,6 +120,7 @@ impl From<uniffi::UnexpectedUniFFICallbackError> for StorageError {
 pub trait VaultStorage: Send + Sync {
     fn load(&self) -> std::result::Result<Option<Vec<u8>>, StorageError>;
     fn store(&self, bytes: Vec<u8>) -> std::result::Result<(), StorageError>;
+    fn delete(&self) -> std::result::Result<(), StorageError>;
 }
 
 /// The app's storage.
@@ -159,6 +164,15 @@ impl core::Storage for ForeignStorage {
         // write, whatever the PIN was, so the number of storage calls still says nothing about the outcome.
         if self.read_back && self.load()?.as_deref() != Some(bytes) {
             return Err(std::io::Error::other("the storage did not keep what was stored"));
+        }
+        Ok(())
+    }
+
+    /// Read back for the same reason as in `store`: an erased wallet must not be reported while it is still there.
+    fn delete(&self) -> std::io::Result<()> {
+        self.app.delete().map_err(std::io::Error::other)?;
+        if self.read_back && self.load()?.is_some() {
+            return Err(std::io::Error::other("the storage did not delete the vault"));
         }
         Ok(())
     }
@@ -376,10 +390,10 @@ impl Vault {
         Ok(self.admin(admin))
     }
 
-    /// Deletes the vault file, whatever state it is in, and keeps the lock file; `create` then works again. Needs no
+    /// Deletes the vault, whatever state it is in, and keeps the lock file; `create` then works again. Needs no
     /// PIN: ask for one, and for a confirmed backup, in the app. A vault that does not exist is not an error. It waits
-    /// for a running operation, which would otherwise write the vault back, so do not remove the file yourself. Only for
-    /// `withFile`: with the app's own storage it fails with `Io`, and the app deletes the bytes itself.
+    /// for a running operation, which would otherwise write the vault back, so do not remove the file yourself. With
+    /// the app's own storage it calls `VaultStorage.delete`, and fails with `Io` if the bytes are still there afterwards.
     pub fn delete(&self) -> Result<()> {
         Ok(self.open()?.delete()?)
     }

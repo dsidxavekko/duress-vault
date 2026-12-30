@@ -24,7 +24,7 @@ const ISOLATE_SHIFT: u32 = 32;
 type Loaded = <Result<Option<Vec<u8>>, StorageError> as LiftReturn<UniFfiTag>>::ReturnType;
 type Stored = <Result<(), StorageError> as LiftReturn<UniFfiTag>>::ReturnType;
 
-static ROUTER: Callbacks = Callbacks { uniffi_free: free, uniffi_clone: clone, load, store };
+static ROUTER: Callbacks = Callbacks { uniffi_free: free, uniffi_clone: clone, load, store, delete };
 
 thread_local! {
     /// The isolate making the current call on this thread, and its callbacks once it has any.
@@ -91,6 +91,13 @@ extern "C" fn store(handle: u64, bytes: RustBuffer, out: &mut Stored, status: &m
     }
 }
 
+extern "C" fn delete(handle: u64, out: &mut Stored, status: &mut RustCallStatus) {
+    match owner(handle) {
+        Some(callbacks) => (callbacks.delete)(handle, out, status),
+        None => refuse(status),
+    }
+}
+
 /// Without its isolate the entry stays in that isolate's table, which is all that can be done from here.
 extern "C" fn free(handle: u64) {
     if let Some(callbacks) = owner(handle) {
@@ -131,6 +138,10 @@ mod tests {
         note("store", handle);
     }
 
+    extern "C" fn app_delete(handle: u64, _: &mut Stored, _: &mut RustCallStatus) {
+        note("delete", handle);
+    }
+
     extern "C" fn app_free(handle: u64) {
         note("free", handle);
     }
@@ -140,22 +151,28 @@ mod tests {
         handle + 1
     }
 
-    static APP: Callbacks =
-        Callbacks { uniffi_free: app_free, uniffi_clone: app_clone, load: app_load, store: app_store };
+    static APP: Callbacks = Callbacks {
+        uniffi_free: app_free,
+        uniffi_clone: app_clone,
+        load: app_load,
+        store: app_store,
+        delete: app_delete,
+    };
 
     fn enter(isolate: u32, callbacks: Option<&'static Callbacks>) {
         // SAFETY: null or a static table.
         unsafe { duress_ffi_dart_enter(isolate, callbacks.map_or(std::ptr::null(), |c| c)) }
     }
 
-    /// Makes all four calls through the router. Returns the status of `load` and of `store`, and the cloned handle.
-    fn call_all(handle: u64) -> ([RustCallStatus; 2], u64) {
-        let (mut loading, mut storing) = (RustCallStatus::default(), RustCallStatus::default());
+    /// Makes all five calls through the router. Returns the status of `load`, `store` and `delete`, and the cloned handle.
+    fn call_all(handle: u64) -> ([RustCallStatus; 3], u64) {
+        let [mut loading, mut storing, mut deleting] = std::array::from_fn(|_| RustCallStatus::default());
         (ROUTER.load)(handle, &mut RustBuffer::new(), &mut loading);
         (ROUTER.store)(handle, RustBuffer::from_vec(b"vault".to_vec()), &mut (), &mut storing);
+        (ROUTER.delete)(handle, &mut (), &mut deleting);
         let cloned = (ROUTER.uniffi_clone)(handle);
         (ROUTER.uniffi_free)(handle);
-        ([loading, storing], cloned)
+        ([loading, storing, deleting], cloned)
     }
 
     fn assert_refused(handle: u64) {
@@ -196,7 +213,7 @@ mod tests {
         let (statuses, cloned) = call_all(h);
         assert!(statuses.iter().all(|s| s.code == RustCallStatusCode::Success));
         assert_eq!(cloned, h + 1);
-        assert_eq!(calls(), [("load", h), ("store", h), ("clone", h), ("free", h)]);
+        assert_eq!(calls(), [("load", h), ("store", h), ("delete", h), ("clone", h), ("free", h)]);
     }
 
     #[test]

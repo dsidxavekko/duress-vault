@@ -27,9 +27,9 @@ every call that sets a PIN, and every call that changes the vault writes the fil
 | Method | Returns | Notes |
 | --- | --- | --- |
 | `Vault.withFile(path, config)` | `Vault` | The vault in one file. Locks `<path>.lock` for every operation, so several processes and isolates can share it. Pick a neutral name. `<path>.lock` and `<path>.tmp` are the library's names: every write deletes whatever is at `<path>.tmp`, and the app must never delete `<path>.lock`, not even together with the vault, or two users of the vault can hold the lock at once. |
-| `Vault.withStorage(storage, config)` | `Vault` | The vault in storage you implement (`VaultStorage`). All `withStorage` vaults in the process share one lock, so several `Vault` objects or threads on the same storage are safe; there is no cross-process lock (use `withStorageAndLockFile`). The library reads every write back and fails with `Io` if the storage did not keep it. **Dart:** the vault, its sessions and its admin handles belong to the isolate that created them; an isolate that needs the vault builds its own on the same location, and several may do so at the same time. Do not use `withStorage` from Dart and from Kotlin or Swift in one process: the library has one callback table per process, and once Dart has registered its own, calls for the other language's storage fail with `Io`. `withFile` has no such limit. `load`/`store` must not call back into a vault. |
+| `Vault.withStorage(storage, config)` | `Vault` | The vault in storage you implement (`VaultStorage`). All `withStorage` vaults in the process share one lock, so several `Vault` objects or threads on the same storage are safe; there is no cross-process lock (use `withStorageAndLockFile`). The library reads every write back and fails with `Io` if the storage did not keep it. **Dart:** the vault, its sessions and its admin handles belong to the isolate that created them; an isolate that needs the vault builds its own on the same location, and several may do so at the same time. Do not use `withStorage` from Dart and from Kotlin or Swift in one process: the library has one callback table per process, and once Dart has registered its own, calls for the other language's storage fail with `Io`. `withFile` has no such limit. `load`, `store` and `delete` must not call back into a vault. |
 | `Vault.withStorageAndLockFile(storage, lockPath, config)` | `Vault` | As `withStorage` (the Dart limit included), for storage more than one process can reach (an app and its extension or widget, a second process). Every operation locks the file at `lockPath`, which holds no data; every process must name the same path, and a symlink there is refused. Pick a neutral name. |
-| `delete()` | — | Deletes the vault, whatever it holds; `create` then works again. Waits for a running operation and keeps the lock file. Needs no PIN: ask for one, and for a confirmed backup, in the app. Only for `withFile`; with app storage it fails with `Io`. |
+| `delete()` | — | Deletes the vault, whatever it holds; `create` then works again. Waits for a running operation and keeps the lock file. Needs no PIN: ask for one, and for a confirmed backup, in the app. With app storage it calls `VaultStorage.delete` and fails with `Io` if the bytes are still there. |
 | `wipe()` | — | Drops this vault's hold on the keys derived from the device secret; later calls fail with `Wiped`. Open sessions and admin handles keep working and hold the keys until they are wiped too. |
 | `isInitialized()` | `bool` | Whether the file exists. Says nothing about the number of profiles. Still `true` after a panic or an auto-wipe. |
 | `create(config, primaryPin, profile)` | `Admin` | Creates a vault with the real profile only. `AlreadyInitialized` if one exists. `wipe()` the returned `Admin` if you do not need it. |
@@ -213,6 +213,10 @@ on other profiles would show that they exist.
 | --- | --- |
 | `load()` | The stored bytes, or `null` if nothing was stored yet. |
 | `store(bytes)` | Replace the bytes **atomically**: a reader sees the old or the new content, never a mix. Return only when they are **on disk** (`fsync` of the file and, after a rename, of its directory; a database commit with full synchronisation). The attempt counter and the panic wipe rely on it: a write that is lost in a power cut gives back a guess or the wiped profile. |
+| `delete()` | Remove the bytes: `load` then returns `null`. Nothing stored is not an error. Return only when the removal is **on disk**. Only the library calls it, from `Vault.delete()` and `checkStorage`. |
+
+To erase the vault, call `Vault.delete()` and never remove the bytes yourself: an unlock that is still running would write
+the erased vault back, and the old PIN would open it. `Vault.delete()` waits for it.
 
 Throw `StorageError.Failed` on I/O errors, a full disk included. If more than one process can reach the storage, use
 `Vault.withStorageAndLockFile`, serialise writers yourself, or use `Vault.withFile`. Never return an older version
@@ -226,8 +230,8 @@ and returns one `StorageCheck` (`name`, `outcome`, `detail`) per check; `outcome
 `skipped`. Call it from an instrumented test or a debug build, on a **new, empty** location of the same kind the app
 uses (same file API, database or keychain class). It writes test data and leaves it behind; storage that already
 holds anything is refused before anything is written. Never call it on the vault itself. **Not tested:** whether the
-bytes are on disk when `store` returns (no check in a running process can see that), whether other processes are kept
-out, whether the storage can go back to an older version, and, in Rust, `Storage::delete`.
+bytes are on disk when `store` returns, or gone from it when `delete` does (no check in a running process can see that), whether other processes are kept
+out, and whether the storage can go back to an older version.
 
 | Check | Fails when |
 | --- | --- |
@@ -236,6 +240,7 @@ out, whether the storage can go back to an older version, and, in Rust, `Storage
 | `round_trip` | `load` does not return exactly the bytes stored (length, content, an error). |
 | `binary_safe` | All-zero, all-`0xFF`, every byte value, or bytes with CR, LF, NUL and invalid UTF-8 come back changed (a text or string conversion on the way). |
 | `replaces` | A later `store` does not replace an earlier one. |
+| `deletes` | After `delete` a `load` still returns something, also through `reopen`; `delete` of empty storage fails; or a `store` after it does not work. In Rust, a `warning` for a `Storage` without `delete`. |
 | `same_location` | What one instance stores is not what the other (`reopen`) loads. Skipped without `reopen`. |
 | `whole_files_while_writing` | A `load` during a `store` on another thread returns neither the old nor the new file, or nothing (in-place writes; a crash would leave a broken vault). Skipped unless `threads`; the Dart bindings always skip it, because a Dart callback on another thread aborts the process. |
 | `lock_excludes` | The lock the vault would take (the in-process lock, or `lockPath`) is granted twice at once or never released. |

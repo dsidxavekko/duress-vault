@@ -82,6 +82,30 @@ change the format ([SPEC §10.3](docs/SPEC.md#103-format-migration)).
 - The PIN scenario (Dart and Kotlin) can compare the currency, language and network of the decoy with those of the real
   wallet: pass them as `ScenarioScreen.settings`. Without them the report has a note.
 
+- `checkStorage` has a ninth check, `deletes`: after `delete` nothing may be left, also for a second instance.
+- `duress-check` finds a PIN or seed in SwiftUI's `@AppStorage` and `@SceneStorage`, in files written through
+  react-native-fs and expo-file-system, profile words in `AsyncStorage.multiSet` and in the block of Kotlin's
+  `logEvent(…) { param(…) }`, and a device secret made from `ANDROID_ID` through any context or one more variable.
+
+### Changed
+
+- **Action needed for storage of your own:** `VaultStorage` has a new method, `delete()`, and code that implements the
+  interface does not compile without it (in Python the call fails). Remove the bytes so that `load` returns nothing;
+  storage that holds nothing is not an error. `Vault.delete()` now works with `withStorage` and
+  `withStorageAndLockFile` and waits for a running unlock. Before, it failed with `Io` and the app removed the bytes
+  itself, and an unlock that was still running could write the erased vault back, so that the old PIN opened it again.
+  Erase only through `Vault.delete()`. Existing vaults and the file format are unchanged; apps on `withFile` need no
+  change.
+
+### Fixed
+
+- The iOS migration example could delete the old wallet before a restart if the Keychain failed once right after the
+  vault was made. If you copied it, set `movedInThisRun` before `create`.
+- The Kotlin unlock examples lost an open session when the coroutine was cancelled during the unlock, which left its keys
+  in memory until garbage collection. They now wipe it.
+- `duress-check` no longer reports missing backup rules when every vault and SDK file is in `noBackupFilesDir` or a cache
+  directory, nor TLS pins (`certificatePin`) and P2P seeds (`seedNodes`) as the PIN or the seed.
+
 ### Documentation
 
 - INTEGRATION.md §1 shows how to tell that the device key is kept in software only. §3 explains how to prepare for a
