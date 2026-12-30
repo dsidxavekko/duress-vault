@@ -144,13 +144,15 @@ val vault = withContext(Dispatchers.IO) {
     val secret = DeviceSecret.get(file)
     try { Vault.withFile(file.path, VaultConfig(deviceSecret = secret)) } finally { secret.fill(0) }
 }
-val session = try {
+var session: Session? = null
+try {
     withContext(Dispatchers.IO) {
         if (!vault.isInitialized()) vault.create(CreateConfig(KdfConfig()), realPin, Profile(seed, settingsJson)).wipe()
-        try { vault.unlock(pin) } catch (e: DuressException.InvalidPin) { null }
+        session = try { vault.unlock(pin) } catch (e: DuressException.InvalidPin) { null }
     }
 } catch (e: Exception) {
-    vault.close()   // any other error: do not leave the vault's keys in memory
+    session?.wipe()   // cancelled during the unlock (the screen is gone): nobody else gets this session
+    vault.close()     // on every error: do not leave the vault's keys in memory
     throw e
 }
 if (session == null) showWrongPin() else showWallet(session.profile())   // real or decoy: shown the same way

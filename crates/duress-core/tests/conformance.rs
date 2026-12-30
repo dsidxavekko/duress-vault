@@ -19,12 +19,13 @@ fn assert_clean(checks: &[Check]) {
     }
 }
 
-const ALL: [&str; 8] = [
+const ALL: [&str; 9] = [
     "starts_empty",
     "vault_round_trip",
     "round_trip",
     "binary_safe",
     "replaces",
+    "deletes",
     "same_location",
     "whole_files_while_writing",
     "lock_excludes",
@@ -68,18 +69,20 @@ fn storage_that_holds_data_is_refused_and_left_untouched() {
 type Bytes = Mutex<Option<Vec<u8>>>;
 type LoadFn = fn(&Bytes) -> io::Result<Option<Vec<u8>>>;
 type StoreFn = fn(&Bytes, &[u8]) -> io::Result<()>;
+type DeleteFn = fn(&Bytes) -> io::Result<()>;
 
-/// A storage whose `load` and `store` are given by closures over shared bytes, with a working in-process lock.
+/// A storage whose operations are given by closures over shared bytes, with a working in-process lock.
 struct Fake {
     data: Arc<Mutex<Option<Vec<u8>>>>,
     lock: Option<InProcessLock>,
     load: LoadFn,
     store: StoreFn,
+    delete: DeleteFn,
 }
 
 impl Fake {
     fn new(load: LoadFn, store: StoreFn) -> Self {
-        Self { data: Arc::default(), lock: Some(InProcessLock::new()), load, store }
+        Self { data: Arc::default(), lock: Some(InProcessLock::new()), load, store, delete: plain_delete }
     }
 }
 
@@ -92,12 +95,20 @@ fn plain_store(d: &Mutex<Option<Vec<u8>>>, b: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+fn plain_delete(d: &Mutex<Option<Vec<u8>>>) -> io::Result<()> {
+    *d.lock().unwrap() = None;
+    Ok(())
+}
+
 impl Storage for Fake {
     fn load(&self) -> io::Result<Option<Vec<u8>>> {
         (self.load)(&self.data)
     }
     fn store(&self, bytes: &[u8]) -> io::Result<()> {
         (self.store)(&self.data, bytes)
+    }
+    fn delete(&self) -> io::Result<()> {
+        (self.delete)(&self.data)
     }
     fn lock(&self) -> io::Result<StorageLock> {
         Ok(match &self.lock {
@@ -141,6 +152,45 @@ fn a_storage_that_ignores_later_stores_fails_replaces() {
         Ok(())
     }));
     assert_eq!(outcome(&checks, "replaces"), Outcome::Failed);
+}
+
+#[test]
+fn a_delete_that_does_not_delete_fails_deletes() {
+    let cases: [(DeleteFn, &str); 4] = [
+        (|_| Ok(()), "still returned"),
+        // Overwritten with nothing instead of removed: a later `load` returns empty bytes, not `None`.
+        (|d| plain_store(d, b""), "still returned 0 bytes"),
+        (|_| Err(io::Error::other("busy")), "delete failed: busy"),
+        (
+            |d| match d.lock().unwrap().take() {
+                Some(_) => Ok(()),
+                None => Err(io::Error::other("no such file")),
+            },
+            "delete of the empty storage failed: no such file",
+        ),
+    ];
+    for (delete, reason) in cases {
+        let checks = run(Fake { delete, ..Fake::new(plain_load, plain_store) });
+        assert_only_failure(&checks, "deletes", reason);
+    }
+}
+
+/// An instance that deletes only its own copy leaves the vault for every other instance.
+#[test]
+fn a_delete_the_second_instance_does_not_see_fails_deletes() {
+    let kept = Arc::new(Fake::new(plain_load, plain_store));
+    let keeps = Fake { data: kept.data.clone(), delete: |_| Ok(()), ..Fake::new(plain_load, plain_store) };
+    let checks = check_storage(Arc::new(keeps), Some(kept), false);
+    assert_eq!(outcome(&checks, "deletes"), Outcome::Failed);
+}
+
+#[test]
+fn a_storage_without_delete_gets_a_warning() {
+    let checks = run(Fake {
+        delete: |_| Err(io::Error::from(io::ErrorKind::Unsupported)),
+        ..Fake::new(plain_load, plain_store)
+    });
+    assert_eq!(outcome(&checks, "deletes"), Outcome::Warning);
 }
 
 #[test]
@@ -212,6 +262,9 @@ fn file_storage_with_a_lock_file_excludes_across_instances() {
         }
         fn store(&self, b: &[u8]) -> io::Result<()> {
             self.0.store(b)
+        }
+        fn delete(&self) -> io::Result<()> {
+            self.0.delete()
         }
         fn lock(&self) -> io::Result<StorageLock> {
             LockFile::new(self.0.path().with_extension("lk")).acquire()

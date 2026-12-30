@@ -92,12 +92,18 @@ private func manage(vault: Vault, realPin: Data, bip39Seed64: Data, decoyPin: Da
     _, setup, unlock, save, files, manage = snippets("docs/GETTING-STARTED.md", "kotlin")
     setup = setup.replace("import uniffi.duress_ffi.*", "")
     (directory / "Examples.kt").write_text("""import java.io.File
+import kotlin.contracts.*
 import uniffi.duress_ffi.*
 
 private class Context(val noBackupFilesDir: File)
 private object DeviceSecret { fun get(vaultFile: File): ByteArray = TODO() }
 private object Dispatchers { val IO = Unit }
-private fun <T> withContext(dispatcher: Unit, action: () -> T): T = action()
+// The contract of the real function: without it the examples could not use a variable that the block assigns.
+@OptIn(ExperimentalContracts::class)
+private fun <T> withContext(dispatcher: Unit, action: () -> T): T {
+    contract { callsInPlace(action, InvocationKind.EXACTLY_ONCE) }
+    return action()
+}
 private fun showWallet(profile: Profile) {}
 private fun showWrongPin() {}
 private fun overview(context: Context, realPin: ByteArray, seed: ByteArray,

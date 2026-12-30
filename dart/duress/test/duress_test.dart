@@ -25,6 +25,9 @@ class MemStorage implements VaultStorage {
     stores++;
     data = Uint8List.fromList(bytes);
   }
+
+  @override
+  void delete() => data = null;
 }
 
 class ForgetfulStorage extends MemStorage {
@@ -59,6 +62,13 @@ void main() {
       throwsA(isA<InvalidPinDuressException>()),
     );
     expect(st.data!.length, vaultFileLen());
+  });
+
+  test('delete erases the vault in the app storage', () {
+    v.delete();
+    expect(st.data, isNull);
+    expect(v.isInitialized(), isFalse);
+    v.delete(); // nothing there is not an error
   });
 
   test('panic wipes the real profile and opens the decoy', () {
@@ -293,7 +303,7 @@ void main() {
       reopen: storage,
       lockPath: null,
     );
-    expect(checks, hasLength(8));
+    expect(checks, hasLength(9));
     for (final c in checks) {
       final expected = c.name == 'whole_files_while_writing'
           ? CheckOutcome.skipped

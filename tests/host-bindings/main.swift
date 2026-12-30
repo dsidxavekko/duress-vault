@@ -8,6 +8,7 @@ final class Storage: VaultStorage, @unchecked Sendable {
     var data: Data?
     func load() throws -> Data? { data }
     func store(bytes: Data) throws { data = bytes }
+    func delete() throws { data = nil }
 }
 
 func expect(_ condition: Bool, _ message: String) {
@@ -52,6 +53,9 @@ expect(savedCopies == 0, "save freed \(savedCopies) blocks with the secret insid
 let (opened, readCopies) = try freed(secret) { try session.profile() }
 expect(opened.secret == secret && opened.settings == profile.settings, "the profile changed on its way")
 expect(readCopies == 0, "profile() freed \(readCopies) blocks with the secret inside")
+
+try vault.delete()
+expect(try !vault.isInitialized(), "delete left the vault in the app's storage")
 
 let deviceSecret = Data((0..<32).map { $0 ^ 0x5A })
 let (_, configCopies) = try freed(deviceSecret) {

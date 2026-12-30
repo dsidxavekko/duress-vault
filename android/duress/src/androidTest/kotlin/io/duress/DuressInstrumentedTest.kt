@@ -61,6 +61,7 @@ class DuressInstrumentedTest {
             stores++
             data = bytes.copyOf()
         }
+        override fun delete() { data = null }
     }
 
     private lateinit var st: MemStorage
@@ -327,6 +328,7 @@ class DuressInstrumentedTest {
             val kept = transform(bytes)
             synchronized(this) { data = kept }
         }
+        @Synchronized override fun delete() { data = null }
     }
 
     /** Keeps only what survives a round trip through UTF-8 text, as a text-only preference store would. */
@@ -342,7 +344,7 @@ class DuressInstrumentedTest {
         try {
             val storage = LockedStorage()
             val checks = checkStorage(storage, storage, File(dir, "c7.lock").path, true)
-            assertEquals(8, checks.size)
+            assertEquals(9, checks.size)
             for (c in checks) assertEquals("${c.name}: ${c.detail}", CheckOutcome.PASSED, c.outcome)
             val again = checkStorage(storage, null, null, false)
             assertEquals(listOf("starts_empty"), again.map { it.name })

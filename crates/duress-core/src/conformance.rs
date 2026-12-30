@@ -75,6 +75,7 @@ pub fn check_storage(storage: Arc<dyn Storage>, reopen: Option<Arc<dyn Storage>>
     checks.push(round_trip(storage.as_ref()));
     checks.push(binary_safe(storage.as_ref()));
     checks.push(replaces(storage.as_ref()));
+    checks.push(deletes(storage.as_ref(), reopen.as_deref()));
     checks.push(match &reopen {
         Some(other) => same_location(storage.as_ref(), other.as_ref()),
         None => skipped("same_location", "no second instance was given"),
@@ -167,6 +168,36 @@ fn replaces(s: &dyn Storage) -> Check {
         expect("load after replacing the bytes", s.load(), file)
     });
     check("replaces", result)
+}
+
+/// Leaves bytes behind like the other checks, so that a second run is still refused.
+fn deletes(s: &dyn Storage, reopen: Option<&dyn Storage>) -> Check {
+    const NAME: &str = "deletes";
+    let nothing = |what: &str, s: &dyn Storage| match s.load().map_err(|e| io(what, e))? {
+        None => Ok(()),
+        Some(b) => Err(format!("{what} still returned {} bytes", b.len())),
+    };
+    let (first, second) = (random_file(), random_file());
+    if let Err(e) = s.store(&first) {
+        return check(NAME, Err(io("store", e)));
+    }
+    match s.delete() {
+        Err(e) if e.kind() == io::ErrorKind::Unsupported => {
+            return Check {
+                name: NAME,
+                outcome: Outcome::Warning,
+                detail: "the storage has no delete, so Vault::delete fails: implement Storage::delete".into(),
+            }
+        }
+        Err(e) => return check(NAME, Err(io("delete", e))),
+        Ok(()) => {}
+    }
+    let result = nothing("load after a delete", s)
+        .and_then(|()| reopen.map_or(Ok(()), |other| nothing("load through the second instance after a delete", other)))
+        .and_then(|()| s.delete().map_err(|e| io("delete of the empty storage", e)))
+        .and_then(|()| s.store(&second).map_err(|e| io("store after a delete", e)))
+        .and_then(|()| expect("load after a delete and a store", s.load(), &second));
+    check(NAME, result)
 }
 
 fn same_location(a: &dyn Storage, b: &dyn Storage) -> Check {

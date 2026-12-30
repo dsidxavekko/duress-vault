@@ -35,6 +35,11 @@ impl VaultStorage for MemStorage {
         *self.data.lock().unwrap() = Some(bytes);
         Ok(())
     }
+
+    fn delete(&self) -> Result<(), StorageError> {
+        *self.data.lock().unwrap() = None;
+        Ok(())
+    }
 }
 
 /// A vault with a real profile (PIN 482915), a decoy (1379) and a panic PIN (0000) that opens the decoy.
@@ -340,6 +345,13 @@ impl VaultStorage for SharedFile {
             .and_then(|()| std::fs::rename(&tmp, &self.0))
             .map_err(|e| StorageError::Failed { msg: e.to_string() })
     }
+
+    fn delete(&self) -> Result<(), StorageError> {
+        match std::fs::remove_file(&self.0) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(StorageError::Failed { msg: e.to_string() }),
+            _ => Ok(()),
+        }
+    }
 }
 
 const PROCESS_ATTEMPTS: usize = 20;
@@ -391,8 +403,6 @@ fn a_file_vault_can_be_deleted_and_created_again() {
     assert!(!v.is_initialized().unwrap());
     v.create(FAST(), b"482915".to_vec(), prof("new")).unwrap();
     assert_eq!(secret(&v, b"482915").unwrap(), b"new");
-    let (_, foreign, _, _) = setup();
-    assert!(matches!(foreign.delete(), Err(DuressError::Io { .. })));
 }
 
 /// Two processes on one foreign storage with a shared lock file count every failed attempt, so auto-wipe fires
@@ -436,7 +446,7 @@ fn lock_file_is_empty_and_never_a_symlink() {
     }
 }
 
-/// A storage whose `store` reports success and may keep nothing, as a callback does that ends in an error the generated
+/// A storage whose `store` and `delete` report success and may do nothing, as a callback does that ends in an error the generated
 /// code cannot catch. Counts its calls.
 #[derive(Default)]
 struct ForgetfulStorage {
@@ -458,6 +468,81 @@ impl VaultStorage for ForgetfulStorage {
         }
         Ok(())
     }
+
+    fn delete(&self) -> Result<(), StorageError> {
+        if !*self.forget.lock().unwrap() {
+            *self.data.lock().unwrap() = None;
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn delete_erases_the_vault_in_the_apps_storage() {
+    let (st, v, _, _) = setup();
+    v.delete().unwrap();
+    assert!(st.data.lock().unwrap().is_none());
+    assert!(!v.is_initialized().unwrap());
+    assert!(matches!(secret(&v, b"482915"), Err(DuressError::NotInitialized)));
+    v.delete().unwrap(); // nothing there is not an error
+    v.create(FAST(), b"2468".to_vec(), prof("new")).unwrap();
+    assert_eq!(secret(&v, b"2468").unwrap(), b"new");
+}
+
+#[test]
+fn a_delete_that_removed_nothing_is_an_error() {
+    let st = Arc::new(ForgetfulStorage::default());
+    let v = Vault::with_storage(st.clone(), cfg()).unwrap();
+    v.create(FAST(), b"482915".to_vec(), prof("real")).unwrap();
+    *st.forget.lock().unwrap() = true;
+    assert!(matches!(v.delete(), Err(DuressError::Io { .. })));
+    *st.forget.lock().unwrap() = false;
+    v.delete().unwrap();
+    assert!(!v.is_initialized().unwrap());
+}
+
+/// Reports the next `store` and then takes its time, so that another thread can act in the middle of an unlock.
+#[derive(Default)]
+struct SlowStorage {
+    inner: MemStorage,
+    storing: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+}
+
+impl VaultStorage for SlowStorage {
+    fn load(&self) -> Result<Option<Vec<u8>>, StorageError> {
+        self.inner.load()
+    }
+
+    fn store(&self, bytes: Vec<u8>) -> Result<(), StorageError> {
+        if let Some(tx) = self.storing.lock().unwrap().take() {
+            tx.send(()).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        self.inner.store(bytes)
+    }
+
+    fn delete(&self) -> Result<(), StorageError> {
+        self.inner.delete()
+    }
+}
+
+/// An unlock stores the vault again. If `delete` did not wait for it, the erased wallet would come back.
+#[test]
+fn delete_waits_for_a_running_unlock_on_the_apps_storage() {
+    let st = Arc::new(SlowStorage::default());
+    let v = Vault::with_storage(st.clone(), cfg()).unwrap();
+    v.create(FAST(), b"482915".to_vec(), prof("real")).unwrap();
+    let (tx, storing) = std::sync::mpsc::channel();
+    *st.storing.lock().unwrap() = Some(tx);
+    std::thread::scope(|s| {
+        let typing = s.spawn(|| v.unlock(b"9999".to_vec()).err());
+        storing.recv().unwrap();
+        // Another `Vault` object on the same storage, as another screen of the app would have.
+        Vault::with_storage(st.clone(), cfg()).unwrap().delete().unwrap();
+        assert!(matches!(typing.join().unwrap(), Some(DuressError::InvalidPin)));
+    });
+    assert!(st.inner.data.lock().unwrap().is_none(), "the unlock wrote the erased vault back");
+    assert!(!v.is_initialized().unwrap());
 }
 
 #[test]
@@ -576,7 +661,7 @@ fn outcomes(checks: &[StorageCheck]) -> Vec<(&str, CheckOutcome)> {
 fn storage_checks_pass_for_working_storage_with_and_without_a_lock_file() {
     let st = Arc::new(MemStorage::default());
     let checks = check_storage(st.clone(), Some(st), None, true);
-    assert_eq!(checks.len(), 8);
+    assert_eq!(checks.len(), 9);
     assert!(checks.iter().all(|c| c.outcome == CheckOutcome::Passed), "{checks:?}");
 
     let dir = tempfile::tempdir().unwrap();

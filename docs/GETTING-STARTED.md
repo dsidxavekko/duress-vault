@@ -210,8 +210,15 @@ JSON. Together they may be up to 3,948 bytes (`maxProfileDataLen()`); larger dat
 One PIN field and an explicit **OK** button (never check on the N-th digit: that reveals the PIN length).
 
 ```kotlin
-val session = withContext(Dispatchers.IO) {
-    try { vault.unlock(pin) } catch (e: DuressException.InvalidPin) { null }
+var session: Session? = null
+try {
+    withContext(Dispatchers.IO) {
+        session = try { vault.unlock(pin) } catch (e: DuressException.InvalidPin) { null }
+    }
+} catch (e: Exception) {
+    session?.wipe()   // cancelled during the unlock (the screen is gone): `withContext` drops its result
+    vault.close()
+    throw e
 }
 if (session == null) showWrongPin() else showWallet(session.profile())
 
@@ -443,8 +450,9 @@ services, other processes and Flutter isolates may open the same vault. Never de
 
 **Storage you implement yourself.** Run `checkStorage` on it once, in an instrumented test, on a new and empty
 location of the same kind ([API.md](API.md#checking-an-implementation)): it shows a storage that is not binary-safe,
-keeps data only in the instance, or writes in place, before a user's vault depends on it. It cannot see whether `store`
-returns before the bytes are on disk; that is yours to ensure.
+keeps data only in the instance, writes in place or does not delete, before a user's vault depends on it. It cannot see
+whether `store` returns before the bytes are on disk; that is yours to ensure. Erase such a vault with `Vault.delete()`
+only, never by removing the bytes yourself: an unlock that is still running would write them back.
 
 ## 6. Timing and parameters
 
