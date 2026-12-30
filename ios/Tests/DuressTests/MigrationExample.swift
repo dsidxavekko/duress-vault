@@ -49,8 +49,10 @@ private actor MigratingWallet {
         }
         guard try old.exists() else { throw Failure.notSetUp }
         guard let secret = try old.open(pin: pin) else { throw Failure.wrongPin }
-        try create(secret: secret, pin: pin)
+        // Before the work: `create` can fail after it has made the vault, and the next unlock in this run would then take
+        // the vault for one that survived a restart.
         movedInThisRun = true
+        try create(secret: secret, pin: pin)
     }
 
     /// First launch, or a restore from the recovery phrase.
@@ -132,10 +134,14 @@ final class MigrationExample: XCTestCase {
     private final class FakeKey: DeviceKey, @unchecked Sendable {
         var value: Data?
         var fails = false
+        var calls = 0
+        /// The call that fails once, as the Keychain does when the phone locks at that moment.
+        var failingCall: Int?
         struct Unavailable: Error {}
 
         func secret(vaultFile: URL) throws -> Data {
-            if fails { throw Unavailable() }
+            calls += 1
+            if fails || calls == failingCall { throw Unavailable() }
             if let value { return value }
             if FileManager.default.fileExists(atPath: vaultFile.path) { throw DeviceKeyMissing() }
             let new = Data((0..<32).map { _ in UInt8.random(in: 0...255) })
@@ -210,6 +216,17 @@ final class MigrationExample: XCTestCase {
         XCTAssertNil(old.stored)
         gone = try await second.oldWalletIsGone()
         XCTAssertTrue(gone)
+    }
+
+    func testErrorAfterTheVaultIsMadeKeepsTheOldWalletUntilARestart() async throws {
+        let first = launch()
+        key.failingCall = 2  // the check right after the vault was created
+        await assertFails("key unavailable") { try await first.unlock(pin: self.pin) } _: { $0 is FakeKey.Unavailable }
+        XCTAssertTrue(vaultExists)
+        try await first.unlock(pin: pin)
+        XCTAssertNotNil(old.stored, "deleted before the vault opened in a new run")
+        try await launch().unlock(pin: pin)
+        XCTAssertNil(old.stored)
     }
 
     func testFailedDeletionIsTriedAgain() async throws {

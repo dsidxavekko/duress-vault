@@ -22,6 +22,7 @@ final class DuressTests: XCTestCase {
             stores += 1
             data = bytes
         }
+        func delete() throws { data = nil }
     }
 
     var st: MemStorage!
@@ -198,6 +199,7 @@ final class DuressTests: XCTestCase {
             let kept = transform(bytes)
             lock.withLock { data = kept }
         }
+        func delete() throws { lock.withLock { data = nil } }
         func transform(_ bytes: Data) -> Data { bytes }
     }
 
@@ -214,7 +216,7 @@ final class DuressTests: XCTestCase {
 
         let storage = LockedStorage()
         let checks = checkStorage(storage: storage, reopen: storage, lockPath: lock, threads: true)
-        XCTAssertEqual(checks.count, 8)
+        XCTAssertEqual(checks.count, 9)
         for c in checks {
             XCTAssertEqual(c.outcome, .passed, "\(c.name): \(c.detail)")
         }

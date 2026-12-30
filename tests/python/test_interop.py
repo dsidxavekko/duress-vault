@@ -22,6 +22,9 @@ class Mem(d.VaultStorage):
     def store(self, b):
         self.b = bytes(b)
 
+    def delete(self):
+        self.b = None
+
 
 FAST = d.CreateConfig(kdf=d.KdfConfig(m_cost_kib=64, t_cost=1, p_cost=1), max_attempts=0)
 

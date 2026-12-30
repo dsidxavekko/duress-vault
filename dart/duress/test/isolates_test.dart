@@ -27,6 +27,11 @@ class FileBytes implements VaultStorage {
     final next = File('${file.path}.new')..writeAsBytesSync(bytes, flush: true);
     next.renameSync(file.path);
   }
+
+  @override
+  void delete() {
+    if (file.existsSync()) file.deleteSync();
+  }
 }
 
 Vault open(String path) =>

@@ -153,7 +153,8 @@ cargo install cargo-semver-checks --version 0.52.0 --locked
 scripts/check-api.sh
 ```
 
-The [script](../scripts/check-api.sh) exports the pinned alpha.11 commit into a temporary directory.
+The [script](../scripts/check-api.sh) exports the pinned alpha.11 commit into a temporary directory. It adds the breaking
+changes made on purpose since then (`VaultStorage.delete`) to that copy, so that every other one still fails.
 A shallow clone may lack that commit. Check that the release history is available before interpreting
 an archive error as an API change. Review any reported item in both `duress-core` and `duress-ffi`.
 This compares default-feature Rust interfaces. It cannot establish mobile ABI compatibility, file

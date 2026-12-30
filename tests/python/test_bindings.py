@@ -30,6 +30,9 @@ class MemStorage(d.VaultStorage):
         self.stores += 1
         self.data = bytes(b)
 
+    def delete(self):
+        self.data = None
+
 
 class Bindings(unittest.TestCase):
     def setUp(self):
@@ -226,7 +229,7 @@ class StorageChecks(unittest.TestCase):
     def test_working_storage_passes_with_threads(self):
         st = MemStorage()
         checks = d.check_storage(st, st, None, True)
-        self.assertEqual(len(checks), 8)
+        self.assertEqual(len(checks), 9)
         for c in checks:
             self.assertEqual(c.outcome, d.CheckOutcome.PASSED, c)
 
