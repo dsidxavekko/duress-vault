@@ -101,6 +101,20 @@ class DeviceLog(unittest.TestCase):
         attempt = WORKFLOWS["ios.yml"].split("attempt_with_limit() {", 1)[1]
         self.assertLess(attempt.index("rm -f device.log"), attempt.index("tee device.log"))
 
+    def test_both_platforms_run_every_scenario_from_one_entry_point(self):
+        """Directory discovery launches the app once per file, and the second launch often hung on iOS."""
+        folder = ROOT / "demo/flutter/integration_test"
+        entry = (folder / "android_ci.dart").read_text(encoding="utf-8")
+        tests = sorted(folder.glob("*_test.dart"))
+        self.assertTrue(tests)
+        for test in tests:
+            alias = re.search(rf"(?m)^import '{re.escape(test.name)}' as (\w+);$", entry)
+            self.assertIsNotNone(alias, test.name)
+            self.assertRegex(entry, rf"(?m)^  {alias[1]}\.main\(\);$", test.name)
+        for text in (WORKFLOWS["ios.yml"], (ROOT / "scripts/ci-android-demo.sh").read_text(encoding="utf-8")):
+            runs = re.findall(r"(?m)^[^#\n]*\bflutter test (?:--no-pub )?(\S+)", text)
+            self.assertEqual(runs, ["integration_test/android_ci.dart"])
+
 
 class Workflows(unittest.TestCase):
     def test_actions_are_pinned_by_commit(self):
