@@ -484,12 +484,12 @@ The test loads the same `should_retry` function used by [Android CI](../scripts/
 | `VmServiceDisappearedException` or VM connection timeout while loading a Dart test file | Retry if attempts remain. |
 | Only `Service connection disposed`, a compilation error or another unrecognized failure | Stop and inspect the log. |
 
-The Android CI entry point [android_ci.dart](../demo/flutter/integration_test/android_ci.dart)
-runs both scenarios in one app process. Each test resets the demo before setup. The job starts
-adb before the emulator. Both tests share one APK installation and one Dart Development Service
+The CI entry point [android_ci.dart](../demo/flutter/integration_test/android_ci.dart)
+runs both scenarios in one app process. The iOS simulator job (`ios.yml`) uses it too. Each test
+resets the demo before setup. The Android job starts adb before the emulator. Both tests share one APK installation and one Dart Development Service
 connection. Flutter 3.50.1 uses this service for the integration test event stream.
 The entry point has no `_test.dart` suffix, so directory discovery still runs each standalone test
-once. Register new Android scenarios in the entry point as well.
+once. Register new scenarios in the entry point as well, or CI does not run them.
 
 After `flutter pub get`, the runner builds the debug APK once while checking emulator stability.
 A failed build stops the job before the first test. The runner allows up to three test attempts
