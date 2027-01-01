@@ -346,8 +346,8 @@ and on manual runs (`gh workflow run ios-arm64.yml`, e.g. before a release).
 The Android demo runs on every code push. Flutter sometimes loses the app's VM service on CI machines. See
 [Check iOS demo attempts](#check-ios-demo-attempts) and [Check Android retries](#check-android-retries).
 
-The iOS job selects a simulator and starts it in the background before the Rust builds, because the
-first boot can take minutes. Swift tests use the staged
+The iOS job selects a simulator and lets Xcode boot it on demand. Booting it in the background during
+the Rust steps made those several times slower. Swift tests use the staged
 XCFramework in `ios/` while the host exchange builds separate bindings in parallel. Both checks
 must pass. The job logs each duration and Xcode's build timing summary. The Rust cache includes
 dependencies for the Dart generator used by the four-language exchange. The first run with a new

@@ -153,12 +153,6 @@ class Workflows(unittest.TestCase):
         needs = re.search(r"(?m)^    needs: \[(.*)\]$", found["result"])[1].split(", ")
         self.assertEqual(set(needs), set(found) - {"result"})
 
-    def test_ios_simulator_starts_before_the_builds(self):
-        found = steps(jobs("ios.yml")["ios"])
-        boot = next(i for i, step in enumerate(found) if "simctl boot " in step)
-        build = next(i for i, step in enumerate(found) if "scripts/build-ios.sh" in step)
-        self.assertLess(boot, build)
-
     def test_every_job_has_a_time_limit(self):
         """GitHub lets a stuck job run for 6 hours. A job that calls a reusable workflow cannot set a limit."""
         for name in WORKFLOWS:
