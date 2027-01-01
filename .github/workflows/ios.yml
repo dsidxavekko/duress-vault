@@ -123,36 +123,8 @@ jobs:
           flutter pub get
           # Build first, outside the time limit: on Intel runners the Xcode build alone can take over 10 minutes.
           flutter build ios --simulator --debug -t integration_test/android_ci.dart
-          # One entry point runs both tests in one app launch, as on Android. Run as separate files, the second launch
-          # often hung without output after its Xcode build.
-          # On slow macOS runners Flutter sometimes fails, or hangs without output, connecting to the app's VM service.
-          # Each attempt (incremental rebuild, install, run) gets a hard 15-minute limit, then one retry; a real
-          # failure fails both runs.
-          attempt_with_limit() {
-            # A new file each time: a tee left over from a hung attempt keeps writing into the removed one, and a log
-            # from an earlier step is never read.
-            rm -f device.log
-            # pipefail: the attempt must fail with flutter test, not succeed with tee (a test can fail after it has
-            # printed its report line).
-            ( set -o pipefail; flutter test integration_test/android_ci.dart -d "$SIMULATOR" --dart-define=DURESS_CHECK_RUN_ID="$DURESS_CHECK_RUN_ID" 2>&1 | tee device.log ) &
-            local pid=$!
-            ( sleep 900 >/dev/null 2>&1 && echo "::warning::demo e2e hung for 15 minutes, stopping it" && pkill -TERM -P "$pid"; kill -TERM "$pid" ) 2>/dev/null &
-            local watchdog=$!
-            wait "$pid"
-            local rc=$?
-            pkill -P "$watchdog" 2>/dev/null || true; kill "$watchdog" 2>/dev/null || true
-            return "$rc"
-          }
-          for attempt in 1 2; do
-            if attempt_with_limit; then
-              # The integration checker's verdict over all three parts: the static scan of the demo and the report
-              # lines the PIN scenario and the timing test printed on the simulator.
-              cd ../.. && exec python3 -I tools/duress-check/duress_check.py --strict --all \
-                --run-id "$DURESS_CHECK_RUN_ID" --device-report demo/flutter/device.log demo/flutter
-            fi
-            echo "::warning::demo e2e attempt $attempt failed"
-          done
-          exit 1
+          # The attempts, their time limits and the checker: see the script.
+          ../../scripts/ci-ios-demo.sh "$SIMULATOR"
       # The demo's native tests: the device-secret recipe (stable value, concurrent first calls agree). Hosted in the
       # demo app for its Keychain entitlements; the Xcode project is ready after the demo build above.
       - name: Demo native tests
