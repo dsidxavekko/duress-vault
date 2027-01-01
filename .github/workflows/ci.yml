@@ -258,6 +258,7 @@ jobs:
       - run: python3 -I tests/python/test_doctor.py
       - run: python3 -I tests/python/test_workflows.py
       - run: python3 -I tests/python/test_check_yanked.py
+      - run: python3 -I tests/python/test_daytona_ci.py
       - run: bash tests/ci-android-retry.sh
       - run: bash tests/ci-ios-demo.sh
       - run: bash tests/release-gate.sh
