@@ -215,6 +215,7 @@ jobs:
       - uses: dart-lang/setup-dart@cee4e449d4fea02e63936d7de06aebedcd436e91 # v1.9.0
         with:
           sdk: "3.14.4" # pinned for releases: bump by hand
+          cache: false # download the SDK, do not take it from state that another workflow saved
       - env:
           VERSION: ${{ needs.gate.outputs.version }}
         run: scripts/test-package.sh dart "dist/duress-dart-$VERSION.zip"
@@ -235,6 +236,7 @@ jobs:
       - uses: dart-lang/setup-dart@cee4e449d4fea02e63936d7de06aebedcd436e91 # v1.9.0
         with:
           sdk: "3.14.4" # pinned for releases: bump by hand
+          cache: false # download the SDK, do not take it from state that another workflow saved
       - env:
           VERSION: ${{ needs.gate.outputs.version }}
         run: |

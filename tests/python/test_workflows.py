@@ -63,6 +63,8 @@ class ReleaseWorkflow(unittest.TestCase):
         for step in (s for job in self.jobs.values() for s in steps(job)):
             if "gradle/actions/setup-gradle" in step:
                 self.assertIn("cache-disabled: true", step)
+            if "dart-lang/setup-dart" in step:
+                self.assertRegex(step, r"(?m)^ +cache: false\b")
 
     def test_gate_checks_the_tag_and_withdrawn_crates(self):
         self.assertIn("scripts/verify-tag.sh", self.jobs["gate"])
