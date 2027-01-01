@@ -1,17 +1,23 @@
-"""Run one budgeted Linux check on Daytona v0.
+"""Run one budgeted Linux check on Daytona v2.
 
 The check is picked from a fixed list (``DAYTONA_CHECK``); each one has its own command timeout, and the
-sandbox TTL is set a few minutes above it, so a run's maximum cost is known before it starts.
+sandbox's lifetime is set a few minutes above it, so a run's maximum cost is known before it starts.
 """
 import os
 import re
 import shlex
 import time
 
-from daytona import CreateSandboxFromImageParams, Daytona, DaytonaConfig, Resources
+from daytona import Daytona, DaytonaConfig
+from daytona.v2 import ImageNotFoundError, Resources
 
 REPO = "https://github.com/dsidxavekko/duress-vault.git"
 RUST = "1.100.1"
+REGION = "eu"
+# Debian 12 with git, curl and a C compiler, pinned by digest (tag "bookworm" of 2026-12-19). Daytona imports it once
+# under a name made from the digest, and later runs use the import.
+IMAGE = "buildpack-deps@sha256:7b33840603e93b1a5ce7bcca1ea536e8bfcc2c2916f176a361641678fb125e4a"
+IMAGE_NAME = f"duress-ci-{IMAGE.split(':')[1][:12]}"
 # rustup-init is fetched as a versioned binary and checked against these SHA-256 values, which are the contents of
 # https://static.rust-lang.org/rustup/archive/<version>/<target>/rustup-init.sha256 as published for 1.29.4.
 RUSTUP = "1.29.4"
@@ -56,6 +62,16 @@ echo "model-soak passed $rounds rounds"
 }
 
 
+def ensure_image(client):
+    """Import the base image unless an earlier run did."""
+    try:
+        image = client.images.get(IMAGE_NAME, wait="ready", timeout=600)
+    except ImageNotFoundError:
+        image = client.images.pull(IMAGE, name=IMAGE_NAME, builder_sandbox={"region": REGION}, cpu_arch="amd64",
+                                   timeout=600)
+    if image.status != "ready":
+        raise SystemExit(f"Image {IMAGE_NAME} is {image.status}: {image.error}")
+
 def main():
     sha = os.environ["GITHUB_SHA"]
     if not re.fullmatch(r"[a-f0-9]{40}", sha):
@@ -66,30 +82,32 @@ def main():
     command_timeout, check_commands = CHECKS[check]
     print(f"Check: {check} (command timeout {command_timeout}s)", flush=True)
 
-    client = Daytona(DaytonaConfig(
-        api_key=os.environ["DAYTONA_API_KEY"],
-        api_url="https://app.daytona.io/api",
-    ))
+    client = Daytona(DaytonaConfig(api_key=os.environ["DAYTONA_API_KEY"])).v2
+    ensure_image(client)
     name = f"duress-ci-{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}"
     start = time.monotonic()
     sandbox = client.create(
-        CreateSandboxFromImageParams(
-            name=name,
-            target="eu",
-            image="daytonaio/sandbox:0.11.0",
-            resources=Resources(cpu=4, memory=8, disk=10),
-            public=False,
-            ephemeral=True,
-            auto_stop_interval=0,
-            ttl_minutes=command_timeout // 60 + 5,
-        ),
-        timeout=120,
+        IMAGE_NAME,
+        name=name,
+        region=REGION,
+        cpu_arch="amd64",
+        # One core is 2 vCPUs. The limits equal the requests, so the size and the price are fixed.
+        resources=Resources(cpu=2, cpu_max=2, memory_mib=8192, memory_max_mib=8192, disk_mib=10240, disk_max_mib=10240),
+        # Deleted by the server when its lifetime ends, also if this job is cancelled. No idle limit: a long test can
+        # look idle.
+        lifecycle_policy={
+            "timeout_seconds": (command_timeout // 60 + 5) * 60,
+            "on_timeout": "delete",
+            "idle_expiry_seconds": -1,
+        },
+        wait_seconds=120,
+        create_timeout_seconds=120,
     )
-    print(f"Sandbox ready after {time.monotonic() - start:.1f}s", flush=True)
     test_command = f"""
 set -euo pipefail
-mkdir repo
-cd repo
+export HOME="${{HOME:-/root}}"
+cd "$(mktemp -d)"
+echo "$(uname -m), $(nproc) CPUs"
 git init -q
 git remote add origin {REPO}
 git fetch -q --depth=1 origin {sha}
@@ -110,15 +128,20 @@ export CARGO_BUILD_JOBS=4 RUST_TEST_THREADS=4 RUSTFLAGS='-D warnings'
 {check_commands}
 """
     try:
-        result = sandbox.process.exec(f"bash -c {shlex.quote(test_command)}", timeout=command_timeout)
+        # create() also returns a sandbox that did not start in time.
+        if sandbox.state != "started":
+            raise SystemExit(f"Sandbox is {sandbox.state} after {time.monotonic() - start:.1f}s")
+        print(f"Sandbox ready after {time.monotonic() - start:.1f}s", flush=True)
+        result = sandbox.process.run(f"bash -c {shlex.quote(test_command)}", execution_timeout=command_timeout,
+                                     timeout=command_timeout + 60)
         # Keep remote output from being interpreted as GitHub workflow commands.
-        for line in result.result.splitlines():
+        for line in result.output.splitlines():
             print("sandbox |", line)
-        print(f"{check} returned {result.exit_code} after {time.monotonic() - start:.1f}s")
-        return result.exit_code
+        print(f"{check}: {result.reason}, exit code {result.exit_code}, after {time.monotonic() - start:.1f}s")
+        # A command that was stopped or lost may have no exit code. That is a failure too.
+        return result.exit_code if result.reason == "exited" and result.exit_code is not None else 1
     finally:
-        client.delete(sandbox, timeout=30, wait=True)
-
+        client.delete(sandbox, timeout=60)
 
 if __name__ == "__main__":
     raise SystemExit(main())

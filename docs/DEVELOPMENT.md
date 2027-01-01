@@ -905,17 +905,25 @@ Every run builds from scratch (no cargo cache), so it is slower than the
 cached GitHub jobs; the point is extra coverage on other hardware, not speed.
 Configure the GitHub environment `daytona-ci` to allow deployments from `main`
 only. Store a dedicated Daytona API key with sandbox management access as the
-environment secret `DAYTONA_API_KEY`. Use the Daytona v0 dashboard and API. Run
+environment secret `DAYTONA_API_KEY`. The key must also be allowed to delete
+sandboxes and import images. Use the Daytona v2 dashboard (app.daytona.com). Run
 the workflow from the Actions tab after its definition is on `main`, or with
 `gh workflow run daytona.yml -f check=<name>`.
 
-Each run requests 4 vCPU, 8 GiB RAM and 10 GiB of ephemeral disk. The
+Daytona is shutting down v0 for container sandboxes in January 2027, so the
+workflow uses v2 (SDK 2.x). The sandbox boots from a Debian image pinned by digest in
+[daytona-ci.py](../scripts/daytona-ci.py). The first run imports it into the
+Daytona project, and later runs reuse it. Run
+`python3 -I tests/python/test_daytona_ci.py` to check the script without an account.
+
+Each run requests 2 cores (4 vCPU), 8 GiB RAM and 10 GiB of ephemeral disk. The
 server-side lifetime starts at creation and also applies when the GitHub job is
 cancelled. Successful creation is followed by explicit deletion on completion
 or test failure. GitHub serializes runs. There are no persistent volumes, GPU
-resources, Mac reservations or ARM64 sandboxes (the Daytona v0 SDK has no
-architecture option). At $0.0504 per vCPU-hour, $0.0162 per GiB-hour and
-$0.000108 per billed GiB-hour, the sandbox costs about $0.33 per hour, so a
-run is capped at about $0.11 (`rust`) or $0.17 (the others). Check the current
+resources, Mac reservations or ARM64 sandboxes. At the list prices of 2027-01-01
+($0.0706 to $0.118 per core-hour depending on the processor, $0.0113 per
+GiB-hour of memory, times 1.15 for the EU region), the sandbox costs about $0.27
+to $0.38 per hour, so a run is capped at about $0.13 (`rust`) or $0.19 (the
+others). The image import is extra. Check the current
 organization rates and use an organization spending limit if you need a
 dollar-denominated cap across runs. Repeated dispatches each have their own budget.
