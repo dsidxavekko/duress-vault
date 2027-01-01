@@ -65,7 +65,7 @@ jobs:
           distribution: temurin
           java-version: "21"
           verify-signature: true # a failed check of a downloaded JDK stops the job; the default only warns
-      - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1.8.2
+      - uses: dart-lang/setup-dart@cee4e449d4fea02e63936d7de06aebedcd436e91 # v1.9.0
         with:
           sdk: stable
       - run: tools/duress doctor --platform ios --platform dart
