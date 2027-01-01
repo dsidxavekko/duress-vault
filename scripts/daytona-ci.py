@@ -9,7 +9,7 @@ import shlex
 import time
 
 from daytona import Daytona, DaytonaConfig
-from daytona.v2 import ImageNotFoundError, Resources
+from daytona.v2 import NotFoundError, Resources
 
 REPO = "https://github.com/dsidxavekko/duress-vault.git"
 RUST = "1.100.1"
@@ -66,7 +66,7 @@ def ensure_image(client):
     """Import the base image unless an earlier run did."""
     try:
         image = client.images.get(IMAGE_NAME, wait="ready", timeout=600)
-    except ImageNotFoundError:
+    except NotFoundError:  # the API answers a plain 404 here, not the SDK's ImageNotFoundError
         image = client.images.pull(IMAGE, name=IMAGE_NAME, builder_sandbox={"region": REGION}, cpu_arch="amd64",
                                    timeout=600)
     if image.status != "ready":
