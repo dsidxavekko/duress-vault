@@ -3,6 +3,8 @@ import contextlib
 import importlib.util
 import io
 import os
+import shlex
+import subprocess
 import sys
 import types
 import unittest
@@ -81,6 +83,17 @@ class DaytonaCheck(unittest.TestCase):
         _, client, _ = run(known=False)
         self.assertRegex(client.images.pull.call_args.args[0], r"@sha256:[0-9a-f]{64}$")
         self.assertEqual(client.images.pull.call_args.kwargs["name"], client.create.call_args.args[0])
+        # Run 53131182359: "region_id 'eu' is too broad for an image; name a narrower region".
+        self.assertRegex(client.images.pull.call_args.kwargs["builder_sandbox"]["region"], r"^eu-[a-z]+-[a-z]+-\d$")
+        self.assertEqual(client.create.call_args.kwargs["region"], "eu")
+
+    def test_remote_script_is_valid_and_keeps_the_installer_name(self):
+        """rustup-init saved as tmp.XXXX stops with "unknown proxy name: 'tmp'"."""
+        for check in ("rust", "v1-writers", "timing-repeat", "model-soak"):
+            command = shlex.split(run(check)[1].create.return_value.process.run.call_args.args[0])
+            self.assertEqual(command[:2], ["bash", "-c"])
+            self.assertEqual(subprocess.run(["bash", "-n", "-c", command[2]], capture_output=True).returncode, 0, check)
+            self.assertRegex(command[2], r'(?m)^rustup_init="[^"\n]*/rustup-init"')
 
     def test_remote_output_cannot_be_a_workflow_command(self):
         self.assertNotRegex(run()[2], r"(?m)^::")

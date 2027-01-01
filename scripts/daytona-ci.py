@@ -14,6 +14,9 @@ from daytona.v2 import NotFoundError, Resources
 REPO = "https://github.com/dsidxavekko/duress-vault.git"
 RUST = "1.100.1"
 REGION = "eu"
+# The import of an image needs one site: Daytona refuses "eu" as too broad for it. The sandbox may run anywhere in
+# REGION.
+IMAGE_REGION = "eu-central-fra-1"
 # Debian 12 with git, curl and a C compiler, pinned by digest (tag "bookworm" of 2026-12-19). Daytona imports it once
 # under a name made from the digest, and later runs use the import.
 IMAGE = "buildpack-deps@sha256:7b33840603e93b1a5ce7bcca1ea536e8bfcc2c2916f176a361641678fb125e4a"
@@ -67,7 +70,7 @@ def ensure_image(client):
     try:
         image = client.images.get(IMAGE_NAME, wait="ready", timeout=600)
     except NotFoundError:  # the API answers a plain 404 here, not the SDK's ImageNotFoundError
-        image = client.images.pull(IMAGE, name=IMAGE_NAME, builder_sandbox={"region": REGION}, cpu_arch="amd64",
+        image = client.images.pull(IMAGE, name=IMAGE_NAME, builder_sandbox={"region": IMAGE_REGION}, cpu_arch="amd64",
                                    timeout=600)
     if image.status != "ready":
         raise SystemExit(f"Image {IMAGE_NAME} is {image.status}: {image.error}")
@@ -118,7 +121,7 @@ case "$(uname -m)" in
   aarch64|arm64) rustup_target=aarch64-unknown-linux-gnu; rustup_sha={RUSTUP_SHA256["aarch64-unknown-linux-gnu"]} ;;
   *) echo "unsupported sandbox architecture: $(uname -m)" >&2; exit 1 ;;
 esac
-rustup_init="$(mktemp)"
+rustup_init="$(mktemp -d)/rustup-init" # the program looks at its own name
 curl -fsSLo "$rustup_init" "https://static.rust-lang.org/rustup/archive/{RUSTUP}/$rustup_target/rustup-init"
 echo "$rustup_sha  $rustup_init" | sha256sum -c -
 chmod +x "$rustup_init"
