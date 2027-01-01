@@ -343,15 +343,20 @@ workflow, even with `continue-on-error`. The same checks on Apple Silicon run se
 runs the Swift tests and host interoperability checks. Flutter is dropping Intel Macs and the demo took
 ~30 minutes there. The iOS demo and its native tests (`RunnerTests`) run on Apple Silicon daily
 and on manual runs (`gh workflow run ios-arm64.yml`, e.g. before a release).
-The Android demo runs on every code push. Flutter sometimes loses the app's VM service on CI machines, so the iOS demo
-(`ios.yml`) gets one retry with a 15-minute limit per attempt. For Android, see [Check Android retries](#check-android-retries).
+The Android demo runs on every code push. Flutter sometimes loses the app's VM service on CI machines. See
+[Check iOS demo attempts](#check-ios-demo-attempts) and [Check Android retries](#check-android-retries).
 
-The iOS job selects a simulator and lets Xcode boot it on demand. Swift tests use the staged
+The iOS job selects a simulator and starts it in the background before the Rust builds, because the
+first boot can take minutes. Swift tests use the staged
 XCFramework in `ios/` while the host exchange builds separate bindings in parallel. Both checks
 must pass. The job logs each duration and Xcode's build timing summary. The Rust cache includes
 dependencies for the Dart generator used by the four-language exchange. The first run with a new
 cache key builds those dependencies. Compare subsequent runs on the same runner architecture.
 Android enables the Gradle build cache for both the library and the Flutter demo.
+
+Only runs on `main` store a Rust cache. Other branches read it, so a branch that changes
+dependencies rebuilds them on every run. The repository's caches share 10 GB. The demo's widget
+tests run in the `Demo screens` job of `ci.yml`, which reads the cache of the bindings job.
 
 ### Run the build and tests
 

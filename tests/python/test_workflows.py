@@ -139,6 +139,26 @@ class Workflows(unittest.TestCase):
         self.assertEqual(len(pins), 1)
         self.assertRegex(next(iter(pins))[1], r"^[0-9a-f]{40}$")
 
+    def test_only_main_stores_rust_caches(self):
+        """Caches of branches and pull requests can push main's out of the 10 GB the repository has."""
+        found = [(name, step) for name in WORKFLOWS for job in jobs(name).values() for step in steps(job)
+                 if "Swatinem/rust-cache@" in step]
+        self.assertTrue(found)
+        for name, step in found:
+            self.assertRegex(step, r"(?m)^ +save-if: (false|\$\{\{ github\.ref == 'refs/heads/main' \}\})$", name)
+
+    def test_ci_result_waits_for_every_job(self):
+        """CI result is the required check: a job it does not wait for can fail unnoticed."""
+        found = jobs("ci.yml")
+        needs = re.search(r"(?m)^    needs: \[(.*)\]$", found["result"])[1].split(", ")
+        self.assertEqual(set(needs), set(found) - {"result"})
+
+    def test_ios_simulator_starts_before_the_builds(self):
+        found = steps(jobs("ios.yml")["ios"])
+        boot = next(i for i, step in enumerate(found) if "simctl boot " in step)
+        build = next(i for i, step in enumerate(found) if "scripts/build-ios.sh" in step)
+        self.assertLess(boot, build)
+
     def test_every_job_has_a_time_limit(self):
         """GitHub lets a stuck job run for 6 hours. A job that calls a reusable workflow cannot set a limit."""
         for name in WORKFLOWS:

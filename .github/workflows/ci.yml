@@ -1,6 +1,6 @@
 # Core checks on every push and pull request: Rust (format, lints, tests, minimum supported Rust), the independent
-# Python reader against the test vectors, the integration checker (tools/duress-check), and the generated Python
-# and Dart bindings.
+# Python reader against the test vectors, the integration checker (tools/duress-check), the generated Python and Dart
+# bindings, and the demo's screens.
 name: CI
 
 on:
@@ -27,6 +27,8 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
+  FLUTTER_VERSION: "3.50.1" # keep in sync with docs/DEVELOPMENT.md "Development environment"
+  FLUTTER_COMMIT: ae9b586f34a8443573f82ef57c3bf914a908cbf7 # the commit of that tag; a moved tag stops the job
 
 jobs:
   # Same rule as paths-ignore above, for pull requests: does the change touch anything besides documentation?
@@ -71,7 +73,11 @@ jobs:
         with:
           toolchain: "1.100.1" # pinned: bump by hand together with the other workflows (DEVELOPMENT.md)
           components: rustfmt, clippy
+      # Only main stores a Rust cache, which every branch can read. The repository's caches share 10 GB, and those of
+      # branches can push main's out.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --all --check
       - run: cargo fmt --manifest-path fuzz/Cargo.toml --check
       - run: cargo clippy --locked --workspace --all-targets --features duress-core/insecure-test-rng -- -D warnings
@@ -109,6 +115,8 @@ jobs:
         with:
           toolchain: "1.100.1" # pinned: bump by hand together with the other workflows (DEVELOPMENT.md)
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo test --locked --workspace --features duress-core/insecure-test-rng
       - run: cargo test --locked -p duress-core
       - name: Cargo.lock unchanged
@@ -129,6 +137,8 @@ jobs:
         with:
           toolchain: "1.100.1"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo install cargo-semver-checks --version 0.52.0 --locked
       - name: Compare public API to alpha.11
         run: scripts/check-api.sh
@@ -150,6 +160,8 @@ jobs:
         with:
           toolchain: "1.100.1" # pinned: bump by hand together with the other workflows (DEVELOPMENT.md)
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # Welch's t-test across real, duress, panic and wrong PINs; prints medians and t values.
       - run: cargo test --locked -p duress-core --release --test timing -- --ignored --test-threads=1 --nocapture
 
@@ -170,6 +182,8 @@ jobs:
           toolchain: "1.100.1" # pinned: bump by hand together with the other workflows (DEVELOPMENT.md)
           components: llvm-tools
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # Pinned like the other tools installed with cargo install; Dependabot cannot bump it.
       - run: cargo install cargo-llvm-cov --locked --version 0.9.4
       - run: cargo llvm-cov --locked --workspace --features duress-core/insecure-test-rng --summary-only --fail-under-lines 95
@@ -188,6 +202,8 @@ jobs:
         with:
           toolchain: "1.89" # keep in sync with rust-version in Cargo.toml
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo check --locked -p duress-core -p duress-ffi
       # Android needs a newer Rust: before 1.98 the code compiles for Android, but File::lock returns "not supported"
       # there. scripts/build-android.sh refuses older versions; this is the oldest one it accepts.
@@ -262,6 +278,8 @@ jobs:
         with:
           toolchain: "1.100.1" # pinned: bump by hand together with the other workflows (DEVELOPMENT.md)
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.x"
@@ -281,6 +299,50 @@ jobs:
           dart test
       - run: python3 -I scripts/check-doc-examples.py
 
+  demo-screens:
+    # The demo's widget tests need no phone. They run here so that the Android job can start its emulator sooner.
+    name: Demo screens
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.100.1" # pinned: bump by hand together with the other workflows (DEVELOPMENT.md)
+      # The same build as the bindings job, so its cache is read and no second one is stored.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: bindings
+          save-if: false
+      - run: LANGUAGES=dart scripts/gen-bindings.sh
+      # The Flutter SDK from its release tag. subosito/flutter-action is not used: it calls actions/cache by tag, and
+      # the repository requires every action, nested ones included, to be pinned to a full commit SHA.
+      - name: Cache the Flutter SDK
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.tool_cache }}/flutter-${{ env.FLUTTER_VERSION }}
+          key: flutter-${{ runner.os }}-${{ runner.arch }}-${{ env.FLUTTER_VERSION }}
+      - name: Install Flutter
+        env:
+          FLUTTER_DIR: ${{ runner.tool_cache }}/flutter-${{ env.FLUTTER_VERSION }}
+        run: |
+          if [ ! -x "$FLUTTER_DIR/bin/flutter" ]; then
+            git clone --depth 1 --branch "$FLUTTER_VERSION" https://github.com/flutter/flutter.git "$FLUTTER_DIR"
+          fi
+          test "$(git -C "$FLUTTER_DIR" rev-parse HEAD)" = "$FLUTTER_COMMIT"
+          echo "$FLUTTER_DIR/bin" >> "$GITHUB_PATH"
+          "$FLUTTER_DIR/bin/flutter" --version
+      - name: Fetch demo dependencies
+        working-directory: demo/flutter
+        run: flutter pub get
+      - name: Test demo screens and interrupted setup
+        working-directory: demo/flutter
+        run: flutter test --no-pub test
+
   guide-examples:
     name: Documentation examples
     needs: changes
@@ -295,6 +357,8 @@ jobs:
         with:
           toolchain: "1.100.1" # pinned: bump by hand together with the other workflows (DEVELOPMENT.md)
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.x"
@@ -316,7 +380,7 @@ jobs:
   # skipped for a documentation-only change, fails otherwise.
   result:
     name: CI result
-    needs: [changes, rust, rust-arm64, compatibility, timing, coverage, msrv, reference, checker, bindings, guide-examples]
+    needs: [changes, rust, rust-arm64, compatibility, timing, coverage, msrv, reference, checker, bindings, demo-screens, guide-examples]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
