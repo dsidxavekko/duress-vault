@@ -1,0 +1,24 @@
+#!/bin/bash
+# CI only: stands before the real xcrun in PATH while ci-ios-demo.sh runs `flutter test`.
+#
+# Flutter 3.50.1 runs `simctl launch` just before `log stream` and then waits for a line the app prints at its start. On
+# a slow runner the app prints it before the stream reads anything, and Flutter waits forever. So the launch is held
+# back until the stream says that it reads, or for LAUNCH_HOLD seconds at most. All other calls pass through, also those
+# of build tools that clear the environment.
+# /bin/bash: Flutter calls xcrun through `arch -arm64e`, which a bash from elsewhere may not support.
+set -u
+REAL_XCRUN="${REAL_XCRUN:-/usr/bin/xcrun}"
+[ -n "${STREAM_LOG:-}" ] || exec "$REAL_XCRUN" "$@"
+
+case "$*" in
+  "simctl spawn "*" log stream "*)
+    exec "$REAL_XCRUN" "$@" > >(tee -a "$STREAM_LOG") 2> >(tee -a "$STREAM_LOG" >&2)
+    ;;
+  "simctl launch "*)
+    for _ in $(seq 1 "${LAUNCH_HOLD:-60}"); do
+      grep -q 'Filtering the log data' "$STREAM_LOG" 2>/dev/null && break
+      sleep 1
+    done
+    ;;
+esac
+exec "$REAL_XCRUN" "$@"
