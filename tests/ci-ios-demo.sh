@@ -5,7 +5,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/repo/scripts" "$work/repo/demo/flutter" "$work/bin"
-cp "$root/scripts/ci-ios-demo.sh" "$work/repo/scripts/"
+cp -R "$root/scripts/ci-ios-demo.sh" "$root/scripts/ci-ios-bin" "$work/repo/scripts/"
 
 # Each call of flutter takes the next word of $PLAN.
 cat > "$work/bin/flutter" <<'S'
@@ -13,6 +13,10 @@ cat > "$work/bin/flutter" <<'S'
 n=$(($(cat "$WORK/calls") + 1)); echo "$n" > "$WORK/calls"
 echo "[ +1 ms] Xcode build done.   1,0s"
 case $(echo "$PLAN" | cut -d' ' -f"$n") in
+  # As Flutter does: launch first, then the stream. The app's line counts only if the stream reads by then.
+  race) xcrun simctl launch udid app & xcrun simctl spawn udid log stream --style json > "$WORK/stream"; wait
+        grep -q "VM service" "$WORK/stream" || exit 1
+        echo "VM Service URL on device: x"; echo "All tests passed!" ;;
   pass) echo "VM Service URL on device: x"; echo "All tests passed!" ;;
   fail) echo "VM Service URL on device: x"; exit 1 ;;
   hang) echo "Waiting for VM Service port to be available..."; sleep 60 & echo $! >> "$WORK/children"; wait ;;
@@ -22,9 +26,19 @@ esac
 S
 cat > "$work/bin/xcrun" <<'S'
 #!/usr/bin/env bash
-# The simulator keeps the lines of earlier launches, so the search must begin with the attempt.
-[[ "$*" == *"log show --start 20"* ]] || exit 1
-if [ -n "$APP_LINE" ]; then echo "$APP_LINE"; fi
+echo "$*" >> "$WORK/xcrun"
+case "$*" in
+  # The simulator keeps the lines of earlier launches, so the search must begin with the attempt.
+  *"log show --start 20"*) if [ -n "$APP_LINE" ]; then echo "$APP_LINE"; fi ;;
+  *"log show"*) exit 1 ;;
+  "simctl launch udid app") touch "$WORK/launched" ;;
+  "simctl launch "*) [ "$APP_LINE" != broken ] ;;
+  *"log stream"*) sleep 2; if [ -e "$WORK/launched" ]; then early=1; fi; echo "Filtering the log data using x"
+    for _ in 1 2 3 4 5; do
+      if [ -z "${early:-}" ] && [ -e "$WORK/launched" ]; then echo "The Dart VM service is listening"; break; fi
+      sleep 1
+    done ;;
+esac
 S
 printf '#!/usr/bin/env bash\necho "checker ran"\n' > "$work/bin/python3"
 chmod +x "$work"/bin/*
@@ -34,7 +48,7 @@ check() {
   local name=$1 plan=$2 app=$3 want=$4 calls=$5 dir="$work/$1" rc=0 text child
   shift 5
   mkdir -p "$dir"; cp -R "$work/repo" "$dir/repo"; echo 0 > "$dir/calls"; : > "$dir/children"
-  WORK=$dir PLAN=$plan APP_LINE=$app VM_LIMIT=2 ATTEMPT_LIMIT=5 PATH="$work/bin:$PATH" \
+  WORK=$dir PLAN=$plan APP_LINE=$app VM_LIMIT="${VM_LIMIT:-2}" ATTEMPT_LIMIT="${ATTEMPT_LIMIT:-5}" PATH="$work/bin:$PATH" \
     "$dir/repo/scripts/ci-ios-demo.sh" udid > "$dir/out" 2>&1 || rc=$?
   if [ "$rc" != "$want" ] || [ "$(cat "$dir/calls")" != "$calls" ]; then
     echo "$name: exit $rc, $(cat "$dir/calls") attempts; expected $want and $calls" >&2; cat "$dir/out" >&2; return 1
@@ -55,6 +69,8 @@ check hang-then-pass "hang pass" "$line" 0 2 "2 s after the Xcode build" "waitin
 check always-hangs "hang hang hang" "" 1 3 "no VM service line from the app" & pids+=($!)
 check ignores-stop "deaf pass" "" 0 2 "checker ran" & pids+=($!)
 check late-hang "late pass" "$line" 0 2 "5 s after its start" "after the VM service was found" & pids+=($!)
+VM_LIMIT=20 ATTEMPT_LIMIT=20 check slow-stream "race" "" 0 1 "first launch of the app finished" "checker ran" & pids+=($!)
+check warm-up-fails "pass" broken 0 1 "the first launch of the app failed" "checker ran" & pids+=($!)
 check fails-twice "fail fail pass" "" 1 2 "attempt 2 failed" & pids+=($!)
 check hang-and-failures "hang fail pass" "" 0 3 "checker ran" & pids+=($!)
 rc=0
