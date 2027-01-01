@@ -95,14 +95,12 @@ class ReleaseWorkflow(unittest.TestCase):
 
 class DeviceLog(unittest.TestCase):
     def test_every_attempt_starts_without_a_device_log(self):
-        android = (ROOT / "scripts/ci-android-demo.sh").read_text(encoding="utf-8")
-        loop = android.split("\nfor attempt in ", 1)[1]
-        self.assertLess(loop.index("rm -f device.log"), loop.index("flutter test"))
-        attempt = WORKFLOWS["ios.yml"].split("attempt_with_limit() {", 1)[1]
-        self.assertLess(attempt.index("rm -f device.log"), attempt.index("tee device.log"))
+        for script, start in (("ci-android-demo.sh", "\nfor attempt in "), ("ci-ios-demo.sh", "\nrun_attempt() {")):
+            attempt = (ROOT / "scripts" / script).read_text(encoding="utf-8").split(start, 1)[1]
+            self.assertLess(attempt.index("rm -f device.log"), attempt.index("flutter test"), script)
 
     def test_both_platforms_run_every_scenario_from_one_entry_point(self):
-        """Directory discovery launches the app once per file, and the second launch often hung on iOS."""
+        """Directory discovery launches the app once per file, and every launch can hang on iOS."""
         folder = ROOT / "demo/flutter/integration_test"
         entry = (folder / "android_ci.dart").read_text(encoding="utf-8")
         tests = sorted(folder.glob("*_test.dart"))
@@ -111,9 +109,11 @@ class DeviceLog(unittest.TestCase):
             alias = re.search(rf"(?m)^import '{re.escape(test.name)}' as (\w+);$", entry)
             self.assertIsNotNone(alias, test.name)
             self.assertRegex(entry, rf"(?m)^  {alias[1]}\.main\(\);$", test.name)
-        for text in (WORKFLOWS["ios.yml"], (ROOT / "scripts/ci-android-demo.sh").read_text(encoding="utf-8")):
-            runs = re.findall(r"(?m)^[^#\n]*\bflutter test (?:--no-pub )?(\S+)", text)
-            self.assertEqual(runs, ["integration_test/android_ci.dart"])
+        self.assertIn("scripts/ci-ios-demo.sh", WORKFLOWS["ios.yml"])
+        for script in ("ci-android-demo.sh", "ci-ios-demo.sh"):
+            text = (ROOT / "scripts" / script).read_text(encoding="utf-8")
+            runs = re.findall(r"(?m)^ *(?:timeout [^#\n]*)?flutter test (?:--no-pub |-v )?(\S+)", text)
+            self.assertEqual(runs, ["integration_test/android_ci.dart"], script)
 
 
 class Workflows(unittest.TestCase):

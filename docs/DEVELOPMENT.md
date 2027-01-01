@@ -192,6 +192,7 @@ router that its tests run but the tool does not credit. Measure in a clean targe
 | `crates/duress-ffi/src` (unit tests) | The zeroing allocator hands back only zeroed blocks, also after `realloc`; the Dart isolate router reaches only the storage of the isolate that is calling, and isolate numbers never repeat | 8 |
 | `crates/duress-dart-gen` | The patches to the generated Dart code: each one is applied to formatted and unformatted code and stops the generator when the code it expects is gone; the command line, and bindings generated from the real library | 9 |
 | `tests/python/test_doctor.py` | Version boundaries, startup diagnostics, optional platforms, JSON and troubleshooting hints; the Android SDK and NDK the doctor checks are the ones `scripts/build-android.sh` uses (`ANDROID_SDK_ROOT` alone, an empty newer NDK directory, version order, a missing NDK stops the build); `android-paths --export` lines quote paths, work under `eval`, skip a missing NDK and refuse a missing SDK | 18 |
+| `tests/ci-ios-demo.sh` | iOS demo attempts: stopped hangs, retries, real failures, no process left running; stand-ins for Flutter and the simulator | 7 cases |
 | `tests/ci-android-retry.sh` | Emulator disconnects, timeouts and mixed failure logs without a device | 14 cases |
 | `tests/python/test_release_assets.py` | Pack synthetic platform outputs, check version and file mismatches, repacking, checksums, exported functions, class names, static library members and size warnings | 17 |
 | `tests/python/test_release_notes.py` | Tag selection, dry-run notes, Markdown links and rejection of missing, empty or duplicate changelog sections | 5 |
@@ -470,6 +471,18 @@ the placeholder inputs.
 For code changes, the bindings job checks Rust and Dart. The iOS job checks Kotlin and Swift
 during host interop. For guide-only pull requests, the dedicated macOS job runs both commands
 without starting an emulator or simulator.
+
+### Check iOS demo attempts
+
+The iOS job runs the demo through [ci-ios-demo.sh](../scripts/ci-ios-demo.sh). On GitHub's macOS
+runners `flutter test` often hangs after its Xcode build. The script stops an attempt if Flutter
+has not found the app's VM service 3 minutes after the build, or after 15 minutes in any case, and
+tries again, at most three attempts in all. A second failure that is not a hang is final.
+
+After a hang the job prints how far Flutter came and whether the app had named its VM service in
+the simulator's log. If it had, Flutter missed the line. The full `flutter test -v` output of every
+attempt is in the job output. Run `bash tests/ci-ios-demo.sh` to exercise the attempts without
+Flutter or a simulator.
 
 ### Check Android retries
 
