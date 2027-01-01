@@ -12,15 +12,15 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[2]
 
 
-class ImageNotFoundError(Exception):
-    pass
+class NotFoundError(Exception):
+    """What the API raised for an image that was never imported (run 53129074267), not ImageNotFoundError."""
 
 
 def run(check="rust", *, known=True, state="started", reason="exited", exit_code=0, error=None):
     """The exit status of main() (or the exception it raised), the v2 client and the printed text."""
     client = mock.Mock()
     image = types.SimpleNamespace(status="ready", error=None)
-    client.images.get.side_effect = None if known else ImageNotFoundError()
+    client.images.get.side_effect = None if known else NotFoundError()
     client.images.get.return_value = client.images.pull.return_value = image
     sandbox = client.create.return_value
     sandbox.state = state
@@ -30,7 +30,8 @@ def run(check="rust", *, known=True, state="started", reason="exited", exit_code
     sdk.Daytona = lambda config: types.SimpleNamespace(v2=client)
     sdk.DaytonaConfig = dict
     v2 = types.ModuleType("daytona.v2")
-    v2.ImageNotFoundError, v2.Resources = ImageNotFoundError, dict
+    v2.NotFoundError, v2.Resources = NotFoundError, dict
+    v2.ImageNotFoundError = type("ImageNotFoundError", (NotFoundError,), {})
     env = {"GITHUB_SHA": "a" * 40, "GITHUB_RUN_ID": "1", "GITHUB_RUN_ATTEMPT": "1", "DAYTONA_API_KEY": "test",
            "DAYTONA_CHECK": check}
     spec = importlib.util.spec_from_file_location("daytona_ci", ROOT / "scripts/daytona-ci.py")
