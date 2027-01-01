@@ -36,17 +36,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # A new simulator needs up to four minutes for its first boot. Start it now, in the background, so that it is
-      # ready when the Rust libraries are built. The demo step waits for the boot to finish.
-      - name: Pick and start a simulator
-        run: |
-          UDID=$(xcrun simctl list devices available -j | python3 -c '
-          import json, sys
-          devices = json.load(sys.stdin)["devices"]
-          print(next(d["udid"] for runtime, ds in sorted(devices.items(), reverse=True) if "iOS" in runtime
-                     for d in ds if d["name"].startswith("iPhone")))')
-          echo "SIMULATOR=$UDID" >> "$GITHUB_ENV"
-          nohup xcrun simctl boot "$UDID" > "$RUNNER_TEMP/simulator-boot.log" 2>&1 &
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: "1.100.1" # pinned: bump by hand together with the other workflows (DEVELOPMENT.md)
@@ -80,6 +69,15 @@ jobs:
         with:
           sdk: stable
       - run: tools/duress doctor --platform ios --platform dart
+      # Not started earlier: its first boot, run beside the Rust steps, made them several times slower (2027-01-01).
+      - name: Pick a simulator
+        run: |
+          UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          print(next(d["udid"] for runtime, ds in sorted(devices.items(), reverse=True) if "iOS" in runtime
+                     for d in ds if d["name"].startswith("iPhone")))')
+          echo "SIMULATOR=$UDID" >> "$GITHUB_ENV"
       - name: Swift tests and v1 interoperability
         shell: bash
         run: |
@@ -122,8 +120,7 @@ jobs:
         if: inputs.demo
         working-directory: demo/flutter
         run: |
-          cat "$RUNNER_TEMP/simulator-boot.log"
-          xcrun simctl boot "$SIMULATOR" || true # already booted, unless the start above failed
+          xcrun simctl boot "$SIMULATOR" || true
           xcrun simctl bootstatus "$SIMULATOR"
           flutter pub get
           # Build first, outside the time limit: on Intel runners the Xcode build alone can take over 10 minutes.
