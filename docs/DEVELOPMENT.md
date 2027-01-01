@@ -358,6 +358,18 @@ Only runs on `main` store a Rust cache. Other branches read it, so a branch that
 dependencies rebuilds them on every run. The repository's caches share 10 GB. The demo's widget
 tests run in the `Demo screens` job of `ci.yml`, which reads the cache of the bindings job.
 
+A run looks for a cache of its own branch first, then for one of `main`. A branch that stored Rust
+caches before this rule keeps reading them, although nothing updates them. List the caches of a
+branch and delete such entries by id:
+
+```bash
+gh cache list --ref refs/heads/<branch> --limit 100
+gh cache delete <id>
+```
+
+Before deleting, check that `main` has an entry with the same key up to the last part, which is the
+hash of the lock files and manifests. Without one, the next run on the branch builds from scratch.
+
 ### Run the build and tests
 
 ```bash
