@@ -1558,10 +1558,7 @@ class Scanner:
 
     def _judge_allow(self, src: Source, pos: int, value: str, what: str) -> bool:
         """True if decoys without a device secret are allowed, which it reports."""
-        if re.fullmatch(r"(?:\w+\s*\.\s*)*[A-Za-z_]\w*", value) and value not in ("true", "True"):
-            name = value.split(".")[-1].strip()
-            value = "" if self._varies(src, name) else (self._definition(src, name) or "").strip()
-        if value in ("true", "True"):
+        if self._may_be_true(src, value):
             self.add_at("device-secret", src, pos, f"{what} allows decoys and panic PINs without a device secret")
             return True
         return False
@@ -1574,6 +1571,78 @@ class Scanner:
     UNIT_MS = {"milliseconds": 1, "seconds": 1000, "minutes": 60000}
     KT_CHOICE = re.compile(r"if\s*\(")
     DEBUG_WORDS = {"debug", "test", "tests", "testing", "profile", "dev"}
+    NOT_WORDS = {"not", "non", "no", "disabled"}
+    PLAIN_NAME = re.compile(r"(?:\w+\s*\.\s*)*([A-Za-z_]\w*)")
+
+    @staticmethod
+    def _split_top(text: str, op: str) -> list[str]:
+        """`text` split at every `op` outside brackets."""
+        parts, depth, at, i = [], 0, 0, 0
+        while i < len(text):
+            if text[i] in "([{":
+                depth += 1
+            elif text[i] in ")]}":
+                depth -= 1
+            elif depth == 0 and text.startswith(op, i):
+                parts.append(text[at:i])
+                i += len(op)
+                at = i
+                continue
+            i += 1
+        return [*parts, text[at:]]
+
+    def _in_release(self, src: Source, cond: str, depth: int = 0) -> bool | None:
+        """What a condition gives in a release build, or None if it can be either. Names are judged by their constant
+        value, else by their words: `kDebugMode` is false there, `isRelease` and `!kDebugMode` are true."""
+        cond = cond.strip()
+        while cond.startswith("(") and _skip_group(cond, 0, "(", ")") == len(cond) and cond.endswith(")"):
+            cond = cond[1:-1].strip()
+        if not cond or len(cond) > 600 or depth > 8:
+            return None
+        if cond in ("true", "True", "false", "False"):
+            return cond in ("true", "True")
+        if branches := self._branches(cond):
+            picked = self._release_branches(src, branches, depth)
+            values = {self._in_release(src, b, depth + 1) for b in picked}
+            return values.pop() if len(values) == 1 else None
+        for op, decides in (("||", True), ("&&", False)):
+            parts = self._split_top(cond, op)
+            if len(parts) > 1:
+                values = [self._in_release(src, p, depth + 1) for p in parts]
+                return decides if decides in values else None if None in values else not decides
+        if cond.startswith("!"):
+            value = self._in_release(src, cond[1:], depth + 1)
+            return None if value is None else not value
+        flip, compared = False, False
+        for op in ("!=", "=="):
+            sides = [s.strip().strip("=").strip() for s in self._split_top(cond, op)]
+            if len(sides) == 2:
+                compared, flip = True, op == "!="
+                for literal, other in (sides, sides[::-1]):
+                    if literal in ("true", "false"):
+                        value = self._in_release(src, other, depth + 1)
+                        return None if value is None else value == ((literal == "true") != flip)
+                break
+        if (m := self.PLAIN_NAME.fullmatch(cond)) and not self._varies(src, m.group(1)):
+            value = self._in_release(src, self._definition(src, m.group(1)) or "", depth + 1)
+            if value is not None:
+                return value
+        found = set(words(cond))
+        debug, release = bool(found & self.DEBUG_WORDS), "release" in found
+        if debug == release or (release and not m and not compared):
+            return None
+        return release != (flip != bool(found & self.NOT_WORDS))
+
+    def _release_branches(self, src: Source, branches: tuple[str, str, str], depth: int = 0) -> tuple[str, ...]:
+        """The values of a condition that a release build can use."""
+        chosen = self._in_release(src, branches[0], depth + 1)
+        return branches[1:] if chosen is None else (branches[1] if chosen else branches[2],)
+
+    def _may_be_true(self, src: Source, value: str, depth: int = 0) -> bool:
+        """Whether a flag is true in a release build, or in one branch that a release build can use."""
+        if len(value) <= 600 and depth <= 8 and (branches := self._branches(value.strip())):
+            return any(self._may_be_true(src, b, depth + 1) for b in self._release_branches(src, branches))
+        return self._in_release(src, value) is True
 
     def _duration_sum(self, args: str) -> str | None:
         """`milliseconds: 100, seconds: 1` as an integer expression in milliseconds."""
@@ -1587,15 +1656,12 @@ class Scanner:
 
     def _millis(self, src: Source, value: str) -> int | None:
         """The milliseconds an expression gives: an integer expression, a `Duration` turned into milliseconds, or the
-        lower branch of a condition. With a condition about debug or test builds the higher branch counts: a release
-        build may use that one."""
+        lower branch of a condition. With a condition about the build type only the branch of a release build counts."""
         value = value.strip()
         if not value or len(value) > 600:
             return None
         if branches := self._branches(value):
-            known = [self._millis(src, b) for b in branches[1:]]
-            if set(words(branches[0])) & self.DEBUG_WORDS:
-                return None if None in known else max(known)
+            known = [self._millis(src, b) for b in self._release_branches(src, branches)]
             return min((k for k in known if k is not None), default=None)
 
         def named(m: re.Match) -> str:

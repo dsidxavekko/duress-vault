@@ -129,7 +129,7 @@ alpha.11 support v1 only. Use disposable test data. See the [format description]
 | `Session.upgradeToV2()` | Same migration after a primary unlock. A v1 decoy gets `InvalidPin`. |
 | `Session.changePin(newPin)` | Changes the PIN that opened the session, on v2. See [below](#pin-changes-from-a-session). |
 | `vaultV2FileLen()` | Returns 16,929 bytes. Custom storage must accept both lengths during rollout. |
-| `maxSessionRotations()` | Returns 5: how many `Session.changePin` calls a v2 vault accepts between two primary unlocks. |
+| `maxSessionRotations()` | Returns 5: how many `Session.changePin` calls a v2 vault accepts from all decoy and panic sessions together between two primary unlocks, and from each primary session. |
 
 In an app, call `upgradeToV2()` only on the admin handle that `create` returned, for every new vault. Do not offer an
 upgrade of an existing v1 vault and show no feature that needs v2 on one: it would work in a wallet without decoys and

@@ -106,6 +106,10 @@ change the format ([SPEC §10.3](docs/SPEC.md#103-format-migration)).
   in memory until garbage collection. They now wipe it.
 - `duress-check` no longer reports missing backup rules when every vault and SDK file is in `noBackupFilesDir` or a cache
   directory, nor TLS pins (`certificatePin`) and P2P seeds (`seedNodes`) as the PIN or the seed.
+- `duress-check` judges `minUnlockMs` under a condition about the build type by the value a release build uses. Before,
+  `kDebugMode ? 750 : 0` passed, and the correct `kReleaseMode ? 750 : 0` was reported.
+- `duress-check` finds `allowWithoutDeviceSecret` turned on by an expression (`!false`, `lowEnd ? true : false`), not only by
+  `true` or a constant. A value that is true only in debug builds still passes.
 
 ### Documentation
 
@@ -153,9 +157,13 @@ change the format ([SPEC §10.3](docs/SPEC.md#103-format-migration)).
   `MigratingWallet` per run of the app and not to bind Face ID during the move. SPEC calls the minimum attempt time a floor.
 - v2: API.md says what to do when the app is killed between `create` and `upgradeToV2()`, and SPEC §5 that a damaged panic slot
   blocks a decoy's PIN change only in v1.
+- The Swift unlock example in GETTING-STARTED.md wipes the `Vault`, as the Kotlin one and the README do. The checks that
+  docs/AGENTS.md asks for before an integration is done include the PIN scenario and the timing check for native Android too.
 
 ### Project
 
+- The fuzz target `vault_ops` resets its count of session PIN changes only when the primary PIN is entered. Before, a decoy or
+  panic unlock reset it too, so it could not notice a vault that gives the changes back to a decoy.
 - Fuzzing covers crafted v2 files: `parse_inner` parses the v2 trailer and `vault_ops` starts from forged v2 envelopes too. A property
   test in the core runs random calls on such files on stable Rust.
 - The Python reference raises `UnsupportedVersion` for the version bytes 3 to 15, as SPEC §5 says, instead of `Corrupt`.

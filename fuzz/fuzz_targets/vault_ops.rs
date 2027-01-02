@@ -159,6 +159,25 @@ fn plaintext(body: &Body, keys: &[[u8; 32]; 6]) -> Vec<u8> {
     pt
 }
 
+/// Whether `pin` opens the primary profile of `file`, tried on copies. `unlock` tells a PIN that opens something from one
+/// that does not, and `open_admin` answers `InvalidPin` exactly when that is no primary (`Corrupt` is a primary whose
+/// directory does not match the file, which resets the stored count all the same).
+fn opens_primary(device_secret: Option<[u8; 32]>, file: &[u8], pin: &[u8]) -> bool {
+    let copy = || {
+        let storage = Arc::new(MemoryStorage::new());
+        storage.replace(Some(file.to_vec()));
+        vault(storage, device_secret)
+    };
+    copy().unlock(pin).is_ok() && !matches!(copy().open_admin(pin), Err(Error::InvalidPin))
+}
+
+fn vault(storage: Arc<MemoryStorage>, device_secret: Option<[u8; 32]>) -> Vault {
+    Vault::new(
+        storage,
+        VaultOptions { device_secret, min_unlock_duration: Duration::ZERO, allow_without_device_secret: true },
+    )
+}
+
 fuzz_target!(|input: Input| testing::with_seed(input.seed, || run(&input)));
 
 fn run(input: &Input) {
@@ -189,32 +208,34 @@ fn run(input: &Input) {
 
     let storage = Arc::new(MemoryStorage::new());
     storage.replace(Some(file));
-    let vault = Vault::new(
-        storage.clone(),
-        VaultOptions { device_secret, min_unlock_duration: Duration::ZERO, allow_without_device_secret: true },
-    );
+    let vault = vault(storage.clone(), device_secret);
 
     let mut session = None;
     let mut admin = None;
     let mut known: Vec<ProfileId> = Vec::new();
     let mut len = if v2.is_some() { V2_FILE_LEN } else { FILE_LEN };
-    // Counted session PIN changes since the last attempt that may have opened the primary profile.
-    let mut changes = 0;
+    // PIN changes that decoy and panic sessions have used up (SPEC, "Session PIN change"): what the crafted file says, then
+    // one more for each, and 0 again only when the primary PIN is entered.
+    let mut shared = input.v2.as_ref().map_or(0, |v2| v2.session_rotations);
+    // For a session of the primary profile, the changes made through it; `None` for any other session.
+    let mut own: Option<u32> = None;
     for op in input.ops.iter().take(24) {
         match op {
             Op::Unlock(p) => {
-                let r = vault.unlock(pin(*p));
-                if !matches!(r, Err(Error::InvalidPin)) {
-                    changes = 0;
-                }
-                if let Ok(s) = r {
+                let before = storage.snapshot().unwrap();
+                if let Ok(s) = vault.unlock(pin(*p)) {
                     session = Some(s);
+                    own = opens_primary(device_secret, &before, pin(*p)).then_some(0);
+                    if own.is_some() {
+                        shared = 0;
+                    }
                 }
             }
             Op::OpenAdmin(p) => {
+                let before = storage.snapshot().unwrap();
                 let r = vault.open_admin(pin(*p));
-                if !matches!(r, Err(Error::InvalidPin)) {
-                    changes = 0;
+                if !matches!(r, Err(Error::InvalidPin)) && opens_primary(device_secret, &before, pin(*p)) {
+                    shared = 0;
                 }
                 if let Ok(a) = r {
                     admin = Some(a);
@@ -293,8 +314,9 @@ fn run(input: &Input) {
             Op::SessionChangePin(p) => {
                 if let Some(s) = session.as_mut() {
                     if matches!(s.change_pin(pin(*p)), Ok(()) | Err(Error::PinInUse)) {
-                        changes += 1;
-                        assert!(changes <= MAX_SESSION_ROTATIONS, "more session PIN changes than the limit");
+                        let used = own.as_mut().unwrap_or(&mut shared);
+                        assert!(*used < MAX_SESSION_ROTATIONS, "more session PIN changes than the limit");
+                        *used += 1;
                     }
                 }
             }

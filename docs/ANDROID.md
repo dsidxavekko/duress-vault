@@ -373,4 +373,4 @@ What this integration does not cover yet, and why:
 - **The number of 32-hex files** shows how many profiles have files of their own (step 5).
 - **A decoy cannot change its own PIN** (step 4). This is a limit of format v1, not a missing call: the decoy's key is
   also held by the real profile's directory and by panic PINs, which a decoy session cannot update (SPEC §10.5).
-  The [v2 preview](API.md#experimental-v2) adds `Session.changePin` after migration. Alpha.8 has no such call.
+  The [v2 preview](API.md#experimental-v2) adds `Session.changePin` after migration. Releases through alpha.11 have no such call.

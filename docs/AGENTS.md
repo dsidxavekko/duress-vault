@@ -144,8 +144,10 @@ Translations if the app has them, in its existing terminology.
 - [ ] On a device or emulator: real PIN, decoy PIN and a wrong PIN, each after a restart; the decoy's screens and
       settings look like those of an install without a decoy; the app locks in the background; removing the decoy; a
       file listing of the app's data with and without a decoy.
-- [ ] Flutter apps: the PIN scenario and the timing check pass, and `duress_check.py --all --device-report` joins
-      them with the scan into one PASS.
+- [ ] Flutter and native Android apps: the PIN scenario and the timing check pass (`package:duress`, or `io.duress.check`
+      in the AAR, [ANDROID.md](ANDROID.md#scripted-checks-in-instrumented-tests)), and `duress_check.py --all
+      --device-report` joins them with the scan into one PASS. Native iOS apps have no such package: cover the same steps
+      with XCTest and report that coverage separately.
 - [ ] A release build with R8 starts and unlocks (if the project's rules allow building it).
 
 ## Report

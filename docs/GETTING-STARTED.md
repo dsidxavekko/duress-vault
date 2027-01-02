@@ -230,6 +230,7 @@ vault.close()
 ```
 
 ```swift
+defer { vault.wipe() }  // on every path, also after an error; an open session keeps working without it
 let session: Session?
 do {
     session = try await Task.detached { try vault.unlock(pin: pin) }.value
