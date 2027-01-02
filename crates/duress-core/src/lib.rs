@@ -91,6 +91,7 @@ pub mod fuzzing {
     /// Decodes a slot plaintext. A decoded slot must re-encode, and decoding that must give the same encoding.
     pub fn decode_slot(pt: &[u8]) {
         if let Ok(c) = SlotContent::decode(pt) {
+            assert_eq!(pt.len(), SLOT_PLAINTEXT_LEN, "a slot of a wrong length was decoded");
             let once = c.encode().expect("a decoded slot must re-encode");
             let again = SlotContent::decode(&once).expect("a re-encoded slot must decode").encode().unwrap();
             assert_eq!(*once, *again, "slot encoding is not stable");

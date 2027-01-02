@@ -87,6 +87,9 @@ change the format ([SPEC §10.3](docs/SPEC.md#103-format-migration)).
 - `duress-check` finds a PIN or seed in SwiftUI's `@AppStorage` and `@SceneStorage`, in files written through
   react-native-fs and expo-file-system, profile words in `AsyncStorage.multiSet` and in the block of Kotlin's
   `logEvent(…) { param(…) }`, and a device secret made from `ANDROID_ID` through any context or one more variable.
+- `duress-check` has two rules for the v2 preview. `v2-upgrade` (error): `upgradeToV2()` on a session, which fails for a
+  decoy's PIN. `v2-pin-change` (warning): `PinChangeLimit` and `PinInUse` get different answers, or the app reads the number of
+  changes. With `--strict` the warning fails the check.
 
 ### Changed
 
@@ -164,6 +167,8 @@ change the format ([SPEC §10.3](docs/SPEC.md#103-format-migration)).
 
 - The fuzz target `vault_ops` resets its count of session PIN changes only when the primary PIN is entered. Before, a decoy or
   panic unlock reset it too, so it could not notice a vault that gives the changes back to a decoy.
+- The fuzz targets `parse_inner` and `decode_slot` also try the input as it is and lengths just beside the valid ones.
+  `scripts/build-android.sh` compares the whole Rust version, so a future Rust 2.0 is not refused.
 - Fuzzing covers crafted v2 files: `parse_inner` parses the v2 trailer and `vault_ops` starts from forged v2 envelopes too. A property
   test in the core runs random calls on such files on stable Rust.
 - The Python reference raises `UnsupportedVersion` for the version bytes 3 to 15, as SPEC §5 says, instead of `Corrupt`.

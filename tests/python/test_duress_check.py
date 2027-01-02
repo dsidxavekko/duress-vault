@@ -5005,6 +5005,80 @@ class PinCheckAndMoreStores(unittest.TestCase):
         self.assertEqual(self.found({"lib/main.dart": "void f(Alarm a) { a.addPanic(p); }\n"}, "pin-check"), [])
         self.assertEqual(self.found({self.KT: "import io.duress.*\nfun addPanic(p: Int) {}\n"}, "pin-check"), [])
 
+    def test_v2_upgrade_of_a_session(self):
+        dart, kt = "import 'package:duress/duress.dart';\n", "import io.duress.*\n"
+        java, swift = "import io.duress.*;\n", "import Duress\n"
+        for rel, text, expected in (
+            ("lib/a.dart", dart + "void f(Vault v) { v.unlock(pin: p).upgradeToV2(); }\n", True),
+            ("lib/a.dart", dart + "void f(Vault v) {\n  final s = v.unlock(pin: p);\n  s.upgradeToV2();\n}\n", True),
+            ("lib/a.dart", dart + "class W { Session? _open; void f() { _open!.upgradeToV2(); } }\n", True),
+            (self.KT, kt + "fun f(s: Session) = s.upgradeToV2()\n", True),
+            (self.KT, kt + "fun f(v: Vault) {\n    val s = try { v.unlock(p) } finally { done() }\n    s.upgradeToV2()\n}\n", True),
+            (self.JAVA, java + "class W { void f(Session s) { s.upgradeToV2(); } }\n", True),
+            ("ios/Runner/A.swift", swift + "func f(v: Vault) throws { try v.unlock(pin: p).upgradeToV2() }\n", True),
+            # The way the guide shows, and a setup that is finished after a crash.
+            ("lib/a.dart", dart + "void f(Vault v) { final a = v.create(config: c, primaryPin: p, profile: q); a.upgradeToV2(); }\n", False),
+            (self.KT, kt + "fun f(v: Vault) = v.openAdmin(p).use { it.upgradeToV2() }\n", False),
+            (self.KT, kt + "fun f(v: Vault) { val a = v.openAdmin(p); a.upgradeToV2() }\n", False),
+            ("lib/main.dart", "void f(Db v) { v.unlock(p).upgradeToV2(); }\n", False),  # not the library
+        ):
+            with self.subTest(text):
+                self.assertEqual([s for _, s in self.found({rel: text}, "v2-upgrade")], ["error"] if expected else [])
+
+    def test_v2_answers_of_a_pin_change(self):
+        dart, kt = "import 'package:duress/duress.dart';\n", "import io.duress.*\n"
+        java, swift = "import io.duress.*;\n", "import Duress\n"
+        bad, good = ["warning"], []
+        for rel, text, expected in (
+            ("lib/a.dart", dart + "void f(Session s) { try { s.changePin(newPin: n); }\n"
+             " on PinChangeLimitDuressException { show('Too many changes'); }\n"
+             " on PinInUseDuressException catch (e) { show('In use'); } }\n", bad),
+            ("lib/a.dart", dart + "void f(Session s) { try { s.changePin(newPin: n); }\n"
+             " on PinChangeLimitDuressException { show('Not now'); }\n"
+             " on PinInUseDuressException catch (e) { show( 'Not now' ); } }\n", good),
+            ("lib/a.dart", dart + "String t(Object e) => switch (e) {\n  PinInUseDuressException() => 'In use',\n"
+             "  PinChangeLimitDuressException() => 'Limit',\n  _ => 'Error',\n};\n", bad),
+            ("lib/a.dart", dart + "String t(Object e) => switch (e) {\n"
+             "  PinInUseDuressException() || PinChangeLimitDuressException() => 'Not now',\n  _ => 'Error',\n};\n", good),
+            ("lib/a.dart", dart + "String t(Object e) => e is PinChangeLimitDuressException ? 'Limit' : 'Error';\n", bad),
+            (self.KT, kt + "fun t(e: DuressException) = when (e) {\n    is DuressException.PinInUse -> R.string.used\n"
+             "    is DuressException.PinChangeLimit -> R.string.limit\n    else -> R.string.error\n}\n", bad),
+            (self.KT, kt + "fun t(e: DuressException) = when (e) {\n    is DuressException.PinInUse,\n"
+             "    is DuressException.PinChangeLimit -> R.string.not_now\n    else -> R.string.error\n}\n", good),
+            (self.KT, kt + "fun f(s: Session) = try { s.changePin(n) } catch (e: DuressException.PinChangeLimit) { limit() }"
+             " catch (e: DuressException.PinInUse) { used() }\n", bad),
+            (self.KT, kt + "fun f(s: Session) = try { s.changePin(n) } catch (e: DuressException.PinChangeLimit) { no() }"
+             " catch (e: DuressException.PinInUse) { no() }\n", good),
+            (self.JAVA, java + "class W { void f(Session s) { try { s.changePin(n); }\n"
+             " catch (DuressException.PinInUse | DuressException.PinChangeLimit e) { refuse(); } } }\n", good),
+            ("ios/Runner/A.swift", swift + "func t(e: DuressError) -> String {\n  switch e {\n  case .PinInUse: return \"used\"\n"
+             "  case .PinChangeLimit: return \"limit\"\n  default: return \"error\"\n  }\n}\n", bad),
+            ("ios/Runner/A.swift", swift + "func t(e: DuressError) -> String {\n  switch e {\n"
+             "  case .PinInUse, .PinChangeLimit: return \"not now\"\n  default: return \"error\"\n  }\n}\n", good),
+            # The limit falls through to the general message.
+            (self.KT, kt + "fun f(s: Session) = try { s.changePin(n) } catch (e: DuressException.PinInUse) { used() }"
+             " catch (e: DuressException) { failed() }\n", bad),
+            (self.KT, kt + "fun f(s: Session) = try { s.changePin(n) } catch (e: DuressException.PinInUse) { refused() }"
+             " catch (e: DuressException) { refused() }\n", good),
+            # An admin call may say that the PIN is in use; passing the error on says nothing.
+            (self.KT, kt + "fun f(a: Admin) = try { a.addDecoy(n, p) } catch (e: DuressException.PinInUse) { used() }\n", good),
+            (self.KT, kt + "fun f(s: Session) = try { s.changePin(n) } catch (e: DuressException.PinChangeLimit) { throw e }\n", good),
+            (self.KT, kt + "fun left(n: Int) = maxSessionRotations().toInt() - n\n", bad),
+            (self.KT, "import io.duress.DuressException.PinChangeLimit\nfun f() { go() }\n", good),
+        ):
+            with self.subTest(text):
+                self.assertEqual([s for _, s in self.found({rel: text}, "v2-pin-change")], expected)
+
+    def test_v2_rules_stay_fast(self):
+        head = "import 'package:duress/duress.dart';\n"
+        for text in ("on PinChangeLimitDuressException { a(); }\n" * 8000, "PinChangeLimitDuressException " * 20000,
+                     "s.upgradeToV2();\n" * 3000, "PinInUseDuressException || PinChangeLimitDuressException ? " * 8000,
+                     "s.changePin(a);\n" + "on PinInUseDuressException { b(); }\n" * 8000):
+            with self.subTest(text[:40]):
+                start = time.monotonic()
+                self.found({"lib/a.dart": head + text}, "v2-pin-change")
+                self.assertLess(time.monotonic() - start, 10)
+
     def test_java_entities(self):
         self.assertEqual(self.found({self.JAVA: """\
             @Entity(tableName = "w", indices = {@Index("address")})

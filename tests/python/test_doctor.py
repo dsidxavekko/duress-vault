@@ -218,6 +218,21 @@ class AndroidPaths(unittest.TestCase):
         self.assertIn("No Android NDK found", p.stderr)
         self.assertFalse(record.exists())
 
+    @unittest.skipUnless(shutil.which("bash"), "needs bash")
+    def test_build_script_checks_the_rust_version(self):
+        # Without an SDK the script stops right after the version check, before anything is built.
+        stub = self.root / "bin"
+        stub.mkdir()
+        env = {"PATH": f"{stub}:{os.environ['PATH']}", "ANDROID_SDK_ROOT": str(self.root / "none")}
+        for version, refused in (("1.97.1", True), ("1.98.0", False), ("1.100.1", False), ("2.0.0", False),
+                                 ("1.99.0-nightly", False)):
+            with self.subTest(version):
+                (stub / "rustc").write_text(f'#!/bin/sh\necho "rustc {version} (0123456789 2027-01-01)"\n')
+                (stub / "rustc").chmod(0o755)
+                p = subprocess.run(["bash", str(REPO / "scripts/build-android.sh")], env=env, capture_output=True, text=True)
+                self.assertNotEqual(p.returncode, 0)
+                self.assertEqual("Android needs Rust 1.98" in p.stderr, refused, p.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

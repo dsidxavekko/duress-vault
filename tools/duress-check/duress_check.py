@@ -134,6 +134,22 @@ RULES = {
         "typing error away from the real PIN wipes the wallet by accident.",
         "§3",
     ),
+    "v2-upgrade": (
+        "error",
+        "Vault migrated to format v2 from an unlocked session",
+        "Call upgradeToV2 only on the Admin that create returned, for every new vault (or that openAdmin returned, to "
+        "finish a setup the app was killed in). On a session it works for the real PIN and fails for a decoy's, which "
+        "gives the decoy away. An existing v1 vault moves to v2 by a reset and restore.",
+        "§3",
+    ),
+    "v2-pin-change": (
+        "warning",
+        "A refused PIN change says why",
+        "Show one message for PinInUse and PinChangeLimit, in every profile, for example \"This PIN cannot be used now\". "
+        "Never say that a limit was reached and never show how many changes are left: the count is not restored by a "
+        "decoy's PIN, so it tells the decoy from the real wallet.",
+        "§3",
+    ),
     "app-storage": (
         "warning",
         "Vault in storage the app implements",
@@ -1296,6 +1312,7 @@ class Scanner:
         self._scan_protos()
         self._scan_gradle()
         self._scan_pin_check()
+        self._scan_v2()
 
     # Comments are blanked in `code`; the Dart import is a string, so `code` is searched and not `skel`.
     USES_LIBRARY = re.compile(r"package:duress/|(?<![\w.])(?:io|uniffi)\.duress\b|\bimport\s+Duress(?:FFI)?\b")
@@ -1312,6 +1329,124 @@ class Scanner:
                 if name in ("addPanic", "add_panic") and src.skel[max(0, start - 80):start].rstrip().endswith("."):
                     self.add_at("pin-check", src, start, f"{name}(…) sets up a panic PIN, but the app never calls "
                                 "checkPins")
+
+    # ---- format v2: the migration and the answers of Session.changePin
+    LIMIT_NAMES = ("PinChangeLimit", "PinChangeLimitDuressException")
+    IN_USE_NAMES = ("PinInUse", "PinInUseDuressException")
+    # Calls whose PinInUse may have a message of its own: only the owner gets there.
+    ADMIN_PIN_CALLS = {"addDecoy", "addPanic", "changePrimaryPin", "changeProfilePin", "openAdmin"}
+    # Migrations and error handlers looked at per file; each is compared with the whole file.
+    V2_HANDLERS = 100
+
+    def _scan_v2(self) -> None:
+        if not any(self.USES_LIBRARY.search(s.code) for s in self.sources):
+            return
+        for src in self.sources:
+            if src.lang in ("dart", "kt", "java", "swift"):
+                self._scan_v2_upgrade(src)
+                self._scan_v2_pin_change(src)
+
+    def _scan_v2_upgrade(self, src: Source) -> None:
+        typed: dict[str, bool] = {}  # whether a name is declared as a Session, one pass over the file per name
+        for pos in src.positions("upgradeToV2")[:self.V2_HANDLERS]:
+            chain = src.chain(pos)
+            if not chain:
+                continue  # a declaration, or a method of the app's own
+            session = re.search(r"(?<!\w)unlock\s*\(", chain) is not None
+            if not session and (m := re.fullmatch(r"(?:(?:this|self)\s*[?!]*\.\s*)?([A-Za-z_]\w*)\s*[?!]*\.\s*", chain)):
+                name = m.group(1)
+                if name not in typed:
+                    typed[name] = re.search(rf"(?<!\w)Session\s*[?!]?\s+{name}(?!\w)|(?<!\w){name}\s*:\s*Session(?!\w)",
+                                            src.skel) is not None
+                value = "" if typed[name] else self._definition_at(src, name, pos) or ""
+                session = typed[name] or re.search(r"\.\s*unlock\s*\(", value) is not None
+            if session:
+                self.add_at("v2-upgrade", src, pos, "upgradeToV2() on a session: it fails for a decoy's PIN")
+
+    def _scan_v2_pin_change(self, src: Source) -> None:
+        for name, _, start, _, _ in src.calls():
+            if name == "maxSessionRotations" and not re.search(r"\b(?:fun|func|int)\s+$", src.line_before(start)):
+                self.add_at("v2-pin-change", src, start, "maxSessionRotations() in the app: the number of PIN changes must "
+                            "not be shown")
+        limits = [p for n in self.LIMIT_NAMES for p in src.positions(n)]
+        whole = None
+        for pos in limits[:self.V2_HANDLERS]:
+            if (answer := self._answer(src, pos)) is None:
+                continue
+            whole = whole if whole is not None else re.sub(r"\s+", "", src.code)
+            if whole.count(answer) < 2 and not self._shares_answer(src, pos):
+                self.add_at("v2-pin-change", src, pos, "PinChangeLimit gets an answer of its own")
+        if limits or any(c[0] in self.ADMIN_PIN_CALLS for c in src.calls()):
+            return
+        # PinInUse has a message, and the limit falls through to another one.
+        if change := next((c[2] for c in src.calls() if c[0] == "changePin" and src.chain(c[2])), None):
+            for pos in [p for n in self.IN_USE_NAMES for p in src.positions(n)][:self.V2_HANDLERS]:
+                answer = self._answer(src, pos)
+                if answer is not None and re.sub(r"\s+", "", src.code).count(answer) < 2:
+                    self.add_at("v2-pin-change", src, change, "changePin(…) handles PinInUse but not PinChangeLimit, so "
+                                "the two get different answers")
+                    break
+
+    def _shares_answer(self, src: Source, pos: int) -> bool:
+        """True if the same handler is for PinInUse too: `case .PinInUse, .PinChangeLimit:`."""
+        at = self._answer_at(src, pos)
+        return any(self._answer_at(src, p) == at for n in self.IN_USE_NAMES for p in src.positions(n) if abs(p - pos) < 400)
+
+    def _answer(self, src: Source, pos: int) -> str | None:
+        """What the app does for the error named at pos, without white space; None if nothing or only a rethrow."""
+        span = self._answer_at(src, pos)
+        text = re.sub(r"\s+", "", src.code[slice(*span)]) if span else ""
+        return None if re.fullmatch(r"\{?(?:rethrow|throw\w*|break|continue)?;?\}?", text) else text
+
+    def _answer_at(self, src: Source, pos: int) -> tuple[int, int] | None:
+        """Where the code of the handler for the error named at pos is: a catch block, a branch of `when` or `switch`, or
+        the value of `e is PinChangeLimit ? … : …`. None if the name is used in another way."""
+        skel, i = src.skel, pos
+        end = min(len(skel), pos + 400)
+        while i < end:
+            c = skel[i]
+            if c == "{":
+                return i, src.group_end(i)
+            if c in ":?" or skel.startswith(("->", "=>"), i):
+                if c == "?" and skel[i + 1:i + 2] in (".", "?", ":"):
+                    return None
+                start = i + (1 if c in ":?" else 2)
+                while start < len(skel) and skel[start].isspace():
+                    start += 1
+                if skel[start:start + 1] == "{":
+                    return start, src.group_end(start)
+                return start, self._answer_end(src, start, c)
+            if c in ";}":
+                return None
+            if c == "(":
+                i = src.group_end(i)
+                continue
+            if c == "\n" and skel[max(0, i - 200):i].rstrip()[-1:] not in (",", "|", "(") \
+                    and not re.match(r"\s*[{|&)?]|\s*->|\s*=>", skel[i:i + 200]):
+                return None
+            i += 1
+        return None
+
+    @staticmethod
+    def _answer_end(src: Source, start: int, opener: str) -> int:
+        """Where a branch without braces ends: at the next `case` after a `:`, else at the end of the expression."""
+        skel, i = src.skel, start
+        end = min(len(skel), start + 2000)
+        while i < end:
+            c = skel[i]
+            if c in "([{":
+                i = src.group_end(i)
+                continue
+            if c in ")]}" or c == "," and opener != ":":
+                return i
+            if opener == "?" and c == ":":
+                return i
+            if opener == ":" and re.match(r"(?:case|default)\b", skel[i:i + 8]) and not skel[i - 1].isalnum():
+                return i
+            if opener in "-=" and c in ";\n" and i > start:
+                return i
+            i += 1
+        return end
 
     def _named(self, args: str, name: str) -> str | None:
         m = re.search(r"(?<![\w.])" + name + r"\s*[:=]\s*([^,\n)]+)", args)
