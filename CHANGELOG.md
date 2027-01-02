@@ -128,6 +128,8 @@ PIN is used ([SPEC §10.3](docs/SPEC.md#103-format-migration-full-only-in-a-mana
 
 ### Project
 
+- The fuzz targets `parse_inner` and `decode_slot` also try the input as it is and lengths just beside the valid ones.
+  `scripts/build-android.sh` compares the whole Rust version, so a future Rust 2.0 is not refused.
 - The Python reference raises `UnsupportedVersion` for the version bytes 2 to 15, as SPEC §5 says, instead of `Corrupt`.
 - The zeroing allocator no longer makes a `&mut [u8]` to memory that may be uninitialised, which Rust does not define. What it wipes
   is unchanged.
