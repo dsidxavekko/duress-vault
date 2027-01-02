@@ -75,6 +75,10 @@ PIN is used ([SPEC §10.3](docs/SPEC.md#103-format-migration-full-only-in-a-mana
   in memory until garbage collection. They now wipe it.
 - `duress-check` no longer reports missing backup rules when every vault and SDK file is in `noBackupFilesDir` or a cache
   directory, nor TLS pins (`certificatePin`) and P2P seeds (`seedNodes`) as the PIN or the seed.
+- `duress-check` judges `minUnlockMs` under a condition about the build type by the value a release build uses. Before,
+  `kDebugMode ? 750 : 0` passed, and the correct `kReleaseMode ? 750 : 0` was reported.
+- `duress-check` finds `allowWithoutDeviceSecret` turned on by an expression (`!false`, `lowEnd ? true : false`), not only by
+  `true` or a constant. A value that is true only in debug builds still passes.
 
 ### Documentation
 
@@ -119,6 +123,8 @@ PIN is used ([SPEC §10.3](docs/SPEC.md#103-format-migration-full-only-in-a-mana
   statements about the key that signs releases, test counts and the backup rules.
 - API.md says to call `wipe()` on a Swift `Vault`, as INTEGRATION.md does, and the Swift snippets do. IOS.md says to keep one
   `MigratingWallet` per run of the app and not to bind Face ID during the move. SPEC calls the minimum attempt time a floor.
+- The Swift unlock example in GETTING-STARTED.md wipes the `Vault`, as the Kotlin one and the README do. The checks that
+  docs/AGENTS.md asks for before an integration is done include the PIN scenario and the timing check for native Android too.
 
 ### Project
 

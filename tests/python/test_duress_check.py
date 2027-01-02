@@ -2194,6 +2194,48 @@ class GuardrailValues(unittest.TestCase):
         self.assertEqual(self.dart("stored ?? 0"), [])
         self.assertEqual(self.kotlin("stored ?: 0uL"), [])
 
+    def test_condition_about_the_build_type(self):
+        """Only the value of a release build counts, whichever way round the condition is written."""
+        off = [("unlock-padding", "error")]
+        for value in ("kDebugMode ? 750 : 0", "!kDebugMode ? 0 : 750", "(!kDebugMode) ? 0 : 750", "kReleaseMode ? 0 : 750",
+                      "kDebugMode == false ? 0 : 750", "kDebugMode || lowEnd ? 0 : 750", "!kDebugMode && lowEnd ? 0 : 750",
+                      "kDebugMode ? 750 : lowEnd ? 0 : 750", "flavor != 'debug' ? 0 : 750"):
+            with self.subTest(value=value):
+                self.assertEqual(self.dart(value), off)
+        for value in ("!kDebugMode ? 750 : 0", "kReleaseMode ? 750 : 0", "kDebugMode && lowEnd ? 0 : 750",
+                      "kDebugMode || kProfileMode ? 0 : 750", "kDebugMode == true ? 0 : 750", "flavor == 'debug' ? 0 : 750"):
+            with self.subTest(value=value):
+                self.assertEqual(self.dart(value), [])
+        self.assertEqual(self.kotlin("if (BuildConfig.DEBUG) 750uL else 0uL"), off)
+        self.assertEqual(self.kotlin('if (BuildConfig.BUILD_TYPE == "release") 0uL else 750uL'), off)
+        self.assertEqual(self.kotlin("if (!BuildConfig.DEBUG) 750uL else 0uL"), [])
+        # A constant says more than its name.
+        self.assertEqual(self.dart("isDebug ? 0 : 750", "const isDebug = true;\n"), off)
+        self.assertEqual(self.dart("isDebug ? 0 : 750", "const isDebug = kDebugMode;\n"), [])
+
+    def test_decoys_without_a_secret_as_an_expression(self):
+        bad = [("device-secret", "error")]
+        for value, expected in (
+            ("!false", bad), ("(true)", bad), ("lowEnd ? true : false", bad), ("kDebugMode ? false : true", bad),
+            ("!kDebugMode", bad), ("true || lowEnd", bad),
+            ("!true", []), ("lowEnd ? false : false", []), ("kDebugMode ? true : false", []), ("kDebugMode", []),
+            ("lowEnd", []), ("true && lowEnd", []),
+        ):
+            with self.subTest(value=value):
+                self.assertEqual(self.found("lib/v.dart", "final c = VaultConfig(deviceSecret: s, "
+                                            f"allowWithoutDeviceSecret: {value});\n"), expected)
+        path = "android/app/src/main/kotlin/w/V.kt"
+        self.assertEqual(self.found(path, "val allow = !false\nfun c() = VaultConfig(s, 750uL, allow)\n"), bad)
+        self.assertEqual(self.found(path, "fun c() = VaultConfig(s, 750uL, if (BuildConfig.DEBUG) true else false)\n"), [])
+
+    def test_hostile_conditions_scan_fast(self):
+        start = time.process_time()
+        for value in ("!" * 590 + "a", "(" * 290 + "a" + ")" * 290, "a ? " * 140 + "0", "a||" * 190 + "a",
+                      "a?b:" * 140 + "0", "!" * 50000 + "a"):
+            self.dart(value)
+            self.found("lib/v.dart", f"final c = VaultConfig(deviceSecret: s, allowWithoutDeviceSecret: {value});\n")
+        self.assertLess(time.process_time() - start, 30)
+
     def test_device_secret_that_is_none(self):
         bad = [("device-secret", "error")]
         self.assertEqual(self.kotlin("750uL", "SecureRandom().generateSeed(32)"), bad)
