@@ -149,6 +149,14 @@ class Workflows(unittest.TestCase):
         for name, step in found:
             self.assertRegex(step, r"(?m)^ +save-if: (false|\$\{\{ github\.ref == 'refs/heads/main' \}\})$", name)
 
+    def test_the_dart_sdk_is_not_cached(self):
+        """setup-dart caches it unless told not to: about 250 MB per platform to save a short download."""
+        found = [(name, step) for name in WORKFLOWS for job in jobs(name).values() for step in steps(job)
+                 if "dart-lang/setup-dart@" in step]
+        self.assertTrue(found)
+        for name, step in found:
+            self.assertRegex(step, r"(?m)^ +cache: false\b", name)
+
     def test_ci_result_waits_for_every_job(self):
         """CI result is the required check: a job it does not wait for can fail unnoticed."""
         found = jobs("ci.yml")

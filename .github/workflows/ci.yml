@@ -287,6 +287,7 @@ jobs:
       - uses: dart-lang/setup-dart@cee4e449d4fea02e63936d7de06aebedcd436e91 # v1.9.0
         with:
           sdk: stable
+          cache: false # about 250 MB per platform of the cache limit, for a download of seconds
       - run: LANGUAGES="python dart" scripts/gen-bindings.sh
       - run: python3 tests/python/test_bindings.py
       - run: python3 tests/python/test_interop.py
@@ -366,6 +367,7 @@ jobs:
       - uses: dart-lang/setup-dart@cee4e449d4fea02e63936d7de06aebedcd436e91 # v1.9.0
         with:
           sdk: stable
+          cache: false # about 250 MB per platform of the cache limit, for a download of seconds
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin

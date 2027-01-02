@@ -357,6 +357,9 @@ Android enables the Gradle build cache for both the library and the Flutter demo
 Only runs on `main` store a Rust cache. Other branches read it, so a branch that changes
 dependencies rebuilds them on every run. The repository's caches share 10 GB. The demo's widget
 tests run in the `Demo screens` job of `ci.yml`, which reads the cache of the bindings job.
+The Dart SDK is not cached (`cache: false` in every `setup-dart` step): it took about 250 MB per
+platform and downloads in seconds. After an update of Gradle or `Cargo.lock` on `main`, the entries it
+replaced stay until they have not been used for seven days.
 
 A run looks for a cache of its own branch first, then for one of `main`. A branch that stored Rust
 caches before this rule keeps reading them, although nothing updates them. List the caches of a

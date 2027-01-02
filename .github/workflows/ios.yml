@@ -68,6 +68,7 @@ jobs:
       - uses: dart-lang/setup-dart@cee4e449d4fea02e63936d7de06aebedcd436e91 # v1.9.0
         with:
           sdk: stable
+          cache: false # about 250 MB per platform of the cache limit, for a download of seconds
       - run: tools/duress doctor --platform ios --platform dart
       # Not started earlier: its first boot, run beside the Rust steps, made them several times slower (2027-01-01).
       - name: Pick a simulator
