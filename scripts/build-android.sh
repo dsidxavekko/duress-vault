@@ -6,8 +6,8 @@ cd "$(dirname "$0")/.."
 # The standard library locks files on Android only since Rust 1.98. Older versions compile, but there every operation on
 # a vault file fails with "lock() not supported".
 rust=$(rustc --version)
-minor=$(cut -d. -f2 <<<"$rust")
-if [ "$minor" -lt 98 ]; then
+IFS=. read -r major minor _ <<<"${rust#rustc }"
+if [ "$major" -eq 1 ] && [ "$minor" -lt 98 ]; then
   echo "Android needs Rust 1.98 or newer (File::lock); found $rust" >&2
   exit 1
 fi
