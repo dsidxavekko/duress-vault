@@ -339,8 +339,9 @@ profile is open (A5, out of scope).
   must offer it, with the same screens. Offer it only in vaults that were migrated right after creation; a v1 vault,
   whatever PIN was typed, shows no such entry. Show one message for every refusal (`PinInUse` and `PinChangeLimit`), in
   every profile, for example "This PIN cannot be used now". Never say that a limit was reached or why, never show a
-  remaining count, and do not tell the user to unlock with another PIN. The limit is 5 changes between two primary
-  unlocks, shared by all profiles, so do not call it on your own (for example to test a PIN). See
+  remaining count, and do not tell the user to unlock with another PIN. The limit is 5 changes, for the decoys together
+  between two primary unlocks and for the real profile in each session, so do not call it on your own (for example to
+  test a PIN). See
   [API.md](API.md#pin-changes-from-a-session).
 - **A panic PIN must not be a typing error away from another PIN.** Nothing asks for confirmation, by design, so a
   mistyped real PIN that happens to be the panic PIN wipes the wallet. Before `create`, `addDecoy`, `addPanic` and

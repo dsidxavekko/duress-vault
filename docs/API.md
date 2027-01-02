@@ -159,12 +159,14 @@ A v2 file written by an earlier build of this preview (16,925 bytes) is `Corrupt
   envelope in an older copy of the file opens no later version of the primary's slot.
 - A v1 file gets `InvalidArgument`, a stale handle `InvalidPin`. An empty new PIN is `InvalidArgument` before any
   storage access.
-- All sessions of a vault, primary, decoy and panic alike, share `maxSessionRotations()` = 5 attempts. Each one is
-  stored before the PIN is compared, so a `PinInUse` refusal counts as much as a success. After the fifth, every
-  session gets `PinChangeLimit` and nothing is written.
-- Only a successful `unlock` or `openAdmin` with the primary PIN resets the count. Decoy, panic and wrong PINs do not.
-  After a panic there is no primary left, so once the attempts are used no PIN can change any more; the decoy and
-  panic PINs keep unlocking.
+- Decoy and panic sessions of a vault share `maxSessionRotations()` = 5 attempts. Each one is stored before the PIN is
+  compared, so a `PinInUse` refusal counts as much as a success. After the fifth, every such session gets
+  `PinChangeLimit` and nothing is written.
+- A primary session also has 5 attempts, counted in the session object and not in the file, so that a decoy unlocked
+  later still has all of its own. Locking and unlocking with the primary PIN gives them back.
+- Only a successful `unlock` or `openAdmin` with the primary PIN resets the stored count. Decoy, panic and wrong PINs
+  do not. After a panic there is no primary left, so once the attempts are used no PIN can change any more; the decoy
+  and panic PINs keep unlocking.
 - The call takes at least `minUnlockMs`. It does not change the failed-attempt counter and never wipes anything.
 - `Admin` PIN changes are neither counted nor limited.
 - A primary session's change also replaces the profile's data key. A decoy or panic session's change keeps it: see
@@ -259,7 +261,7 @@ there a `Storage` whose `lock` takes nothing gets a `warning` from `lock_exclude
 | `Corrupt` | The file is damaged, or was sealed with another device secret (key lost or replaced, file copied from another phone or restored from a backup). A panic PIN whose own slot is broken can return it too, and the error does not say whether anything was wiped: a slot that decrypts but is malformed wipes every other profile first, a slot too damaged to authenticate causes **no panic wipe** (v2; in v1 such a PIN is simply a wrong PIN, `InvalidPin`). From `Session.save`, `Session.setSettings` or an `Admin` call it can also mean **this handle is stale**: its slot changed through another handle (a PIN change, a removal, a panic). | From `unlock`/`openAdmin`: treat the vault as lost on this device and offer restore from the seed backup; do not delete the file automatically. From a session or admin call: drop the handle and unlock again; only if that fresh `unlock` also returns `Corrupt` is the vault unreadable. If `unlock` with the real PIN works and `openAdmin` keeps returning `Corrupt`, another slot is damaged: the real profile is intact, but decoys and panic PINs cannot be managed in this file. That is no reason for an automatic reset. Never offer a reset on a stale handle's error. |
 | `ProfileTooLarge` | `secret` + `settings` above the limit. | Move bulky data into SDK files (`blobName`/`blobKey`). |
 | `PinInUse` | An occupied slot already uses the proposed PIN. | From an admin call: ask for a different PIN. From `Session.changePin` (v2): show the same message as for `PinChangeLimit`, for example "This PIN cannot be used now", and do not give the reason; the refusal uses up one of the [limited changes](#pin-changes-from-a-session). |
-| `PinChangeLimit` | v2 `Session.changePin` after 5 attempts since the last primary unlock. | Show the same message as for `PinInUse`, in every profile, and do not give the reason. See [PIN changes from a session](#pin-changes-from-a-session). |
+| `PinChangeLimit` | v2 `Session.changePin` after 5 attempts: of all decoy and panic sessions since the last primary unlock, or of this primary session. | Show the same message as for `PinInUse`, in every profile, and do not give the reason. See [PIN changes from a session](#pin-changes-from-a-session). |
 | `NoFreeSlot` | Four slots already used. | Remove a decoy or panic PIN first. |
 | `UnknownProfile` | An id not in `profiles()`. | Refresh the list. |
 | `InUse` | Removing a decoy that a panic PIN still opens, or (v1 only) changing a decoy's PIN while a damaged panic PIN (listed without `opens`) exists. | Remove that panic PIN first; if it is still wanted, add it again afterwards (there is no call that points a panic PIN at another decoy). A damaged one that is listed can only be removed; one that no longer decrypts is not listed, and management returns `Corrupt` (see `profiles()`). |

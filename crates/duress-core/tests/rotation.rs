@@ -1,4 +1,4 @@
-//! PIN rotation on format v2 (SPEC §5): the shared limit on session PIN changes, what resets it, storage failures
+//! PIN rotation on format v2 (SPEC §5): the limits on session PIN changes, what resets them, storage failures
 //! and data key replacement.
 
 use std::io;
@@ -186,19 +186,84 @@ fn retyping_ones_own_pin_never_wipes_and_never_counts_as_a_wrong_pin() {
     assert_eq!(failed_attempts(&st), 1);
 }
 
+/// Changes made in the real profile must not be missing in a decoy unlocked later: in a vault without another profile an
+/// unlock always gives all of them, so an earlier refusal would show that there is one.
 #[test]
-fn the_limit_is_one_for_all_sessions_and_identical_for_each() {
-    let (v, st, _) = setup(0);
-    let mut primary = v.unlock(PRIMARY).unwrap();
-    let mut decoy = v.unlock(DECOY).unwrap();
-    for _ in 0..3 {
-        assert!(matches!(primary.change_pin(DECOY), Err(Error::PinInUse)));
+fn changes_in_the_primary_session_leave_a_decoy_all_of_its_own() {
+    for used in 0..=MAX_SESSION_ROTATIONS as usize {
+        for refused in [false, true] {
+            let (v, st, _) = setup(0);
+            let mut primary = v.unlock(PRIMARY).unwrap();
+            for i in 0..used {
+                if refused {
+                    assert!(matches!(primary.change_pin(DECOY), Err(Error::PinInUse)));
+                } else {
+                    primary.change_pin(format!("real-{i}").as_bytes()).unwrap();
+                }
+                assert_eq!(rotations(&st), 0);
+            }
+            drop(primary);
+            rotate(&v, "1379", MAX_SESSION_ROTATIONS as usize);
+            assert_eq!(rotations(&st), MAX_SESSION_ROTATIONS);
+        }
     }
-    for _ in 0..2 {
+}
+
+/// A primary session is limited too, for as long as its handle lives, by whatever mix of successes and refusals. Only
+/// the primary PIN gives a new handle. What decoys used up does not limit it, and it does not give anything back to them.
+#[test]
+fn a_primary_session_has_its_own_limit() {
+    let (v, st, _) = setup(0);
+    let mut admin = v.open_admin(PRIMARY).unwrap();
+    let mut decoy = v.unlock(DECOY).unwrap();
+    for _ in 0..MAX_SESSION_ROTATIONS {
         assert!(matches!(decoy.change_pin(PRIMARY), Err(Error::PinInUse)));
     }
-    // Unlocking the primary would reset the count, so its session is the one opened above.
-    for session in [&mut primary, &mut decoy] {
+    // The session inside an admin handle counts as well, and its admin calls do not reset the count.
+    admin.session_mut().change_pin(b"222222").unwrap();
+    admin.change_pin(PinTarget::Primary, b"333333").unwrap();
+    let mut primary = admin.into_session();
+    for _ in 1..MAX_SESSION_ROTATIONS {
+        assert!(matches!(primary.change_pin(DECOY), Err(Error::PinInUse)));
+    }
+    let before = st.inner.snapshot();
+    for guess in [DECOY, PANIC, b"fresh"] {
+        assert!(matches!(primary.change_pin(guess), Err(Error::PinChangeLimit)));
+    }
+    assert_eq!(st.inner.snapshot(), before, "a refused change writes nothing");
+    assert_eq!(rotations(&st), MAX_SESSION_ROTATIONS, "the decoy's count stays");
+    assert!(matches!(decoy.change_pin(b"fresh"), Err(Error::PinChangeLimit)));
+
+    v.unlock(b"333333").unwrap().change_pin(b"444444").unwrap();
+    assert_eq!(rotations(&st), 0);
+}
+
+/// A session writes as often whichever kind it is, whatever the answer.
+#[test]
+fn every_kind_of_session_writes_as_often() {
+    for pin in [PRIMARY, DECOY, PANIC] {
+        let (v, st, _) = setup(0);
+        let mut session = v.unlock(pin).unwrap();
+        for (new, free) in [(&b"2468"[..], true), (b"2468", false)] {
+            let writes = st.stores.load(Ordering::SeqCst);
+            assert_eq!(session.change_pin(new).is_ok(), free, "{pin:?}");
+            assert_eq!(st.stores.load(Ordering::SeqCst) - writes, 2, "{pin:?}");
+        }
+    }
+}
+
+#[test]
+fn decoy_and_panic_sessions_share_the_stored_limit() {
+    let (v, st, _) = setup(0);
+    let mut decoy = v.unlock(DECOY).unwrap();
+    let mut other = v.unlock(DECOY).unwrap();
+    for session in [&mut decoy, &mut other] {
+        for _ in 0..2 {
+            assert!(matches!(session.change_pin(PRIMARY), Err(Error::PinInUse)));
+        }
+    }
+    assert!(matches!(decoy.change_pin(PRIMARY), Err(Error::PinInUse)));
+    for session in [&mut decoy, &mut other] {
         let writes = st.stores.load(Ordering::SeqCst);
         assert!(matches!(session.change_pin(b"fresh"), Err(Error::PinChangeLimit)));
         assert_eq!(st.stores.load(Ordering::SeqCst), writes);
@@ -280,7 +345,7 @@ fn a_refused_write_at_either_store_of_a_session_change() {
             // The second write: the change stays counted, the old PIN and the session keep working.
             st.fail_in.store(2, Ordering::SeqCst);
             assert!(matches!(session.change_pin(new), Err(Error::Io(_))));
-            assert_eq!(rotations(&st), 1);
+            assert_eq!(rotations(&st), if pin == PRIMARY { 0 } else { 1 });
             assert!(matches!(secret(&v, b"2468"), Err(Error::InvalidPin)));
             session.set_settings(b"still mine").unwrap();
             if !collide {
@@ -288,7 +353,11 @@ fn a_refused_write_at_either_store_of_a_session_change() {
                 assert_eq!(secret(&v, new).unwrap(), expected);
                 assert!(matches!(secret(&v, pin), Err(Error::InvalidPin)));
             } else {
-                assert!(matches!(session.change_pin(new), Err(Error::PinInUse)));
+                // The failed call used up one change, so four are left, in the primary's handle too.
+                for _ in 1..MAX_SESSION_ROTATIONS {
+                    assert!(matches!(session.change_pin(new), Err(Error::PinInUse)));
+                }
+                assert!(matches!(session.change_pin(new), Err(Error::PinChangeLimit)));
                 assert_eq!(secret(&v, pin).unwrap(), expected);
             }
         }
@@ -355,10 +424,11 @@ fn a_replaced_pin_can_be_set_again() {
         let old = inner(&st);
         session.change_pin(B).unwrap();
         assert!(matches!(secret(&v, a), Err(Error::InvalidPin)));
-        // Looked at before the next unlock of the primary, which would reset the count.
-        assert_eq!(rotations(&st), 1);
+        // The primary counts in its handle, the others in the file.
+        let stored = |n: u32| if a == PRIMARY { 0 } else { n };
+        assert_eq!(rotations(&st), stored(1));
         session.change_pin(a).unwrap();
-        assert_eq!(rotations(&st), 2);
+        assert_eq!(rotations(&st), stored(2));
         assert!(matches!(secret(&v, B), Err(Error::InvalidPin)));
         assert_eq!(secret(&v, a).unwrap(), expected);
 
@@ -482,8 +552,9 @@ fn changed(a: &[u8], b: &[u8]) -> (Vec<usize>, Vec<usize>) {
     (differ(HEADER, SLOT), differ(HEADER + SLOT_COUNT * SLOT, ENVELOPE))
 }
 
-/// Someone who can open the outer layer of two copies must not learn from a PIN change which kind of profile made it:
-/// each kind rewrites one slot and the envelope of the same slot, that of the PIN that was typed.
+/// Someone who can open the outer layer of two copies must not learn from the slots which kind of profile changed its PIN:
+/// each kind rewrites one slot and the envelope of the same slot, that of the PIN that was typed. The stored count does
+/// tell: it stays for the primary and grows for the others (SPEC, "What the limit does not hide").
 #[test]
 fn a_session_change_rewrites_the_same_parts_for_every_kind() {
     for pin in [PRIMARY, DECOY, PANIC] {

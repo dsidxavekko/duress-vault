@@ -436,9 +436,9 @@ the existing XChaCha20-Poly1305 encoding (24-byte nonce, 32-byte encrypted rando
 the v1 PIN-derived slot key and the v2 slot AAD followed by ASCII `/pin-wrap`. Every occupied slot
 uses an independent random data key for its payload. Empty envelopes are random. Wiping randomizes
 the slot and its envelope. The directory and panic references now contain data keys.
-`session_rotations` counts PIN change attempts made from sessions (below). `MAX_SESSION_ROTATIONS` is 5: any u32
-value parses, and a value of 5 or more means that the limit is reached. A file of 16,925 bytes, written by an earlier
-build of this preview, is `Corrupt`; there is no compatibility code for it.
+`session_rotations` counts PIN change attempts made from decoy and panic sessions (below). `MAX_SESSION_ROTATIONS` is
+5: any u32 value parses, and a value of 5 or more means that the limit is reached. A file of 16,925 bytes, written by
+an earlier build of this preview, is `Corrupt`; there is no compatibility code for it.
 
 Migration validates and decodes referenced slots, replaces all keys and panic references, sets `session_rotations`
 to 0 and stores once under the storage lock. Profile storage keys, settings, IDs, counters and KDF parameters
@@ -465,12 +465,15 @@ unknown, and the attempt changes nothing except the counter:
    ("upgrade required"). A stale handle gets `InvalidPin`.
 2. Argon2id for the new PIN runs outside the storage lock, also when the limit is reached. The call then reloads the
    file under the lock and repeats every check.
-3. If `session_rotations >= 5`, the result is `PinChangeLimit` and nothing is written. Primary, decoy and panic
-   sessions get the same result.
-4. Otherwise `session_rotations` is increased by one and **stored durably before the new PIN is compared** with the
-   slots. A PIN that opens any slot now, the session's own included, gets `PinInUse`, after a second store. On success a
-   second store writes the new envelope and the slot with the same index, sealed again with a fresh nonce, for every
-   kind of session. The increment is never given back.
+3. If the count is 5 or more, the result is `PinChangeLimit` and nothing is written, the same for every kind of
+   session. For decoy and panic sessions the count is `session_rotations`. A **primary session counts in memory**, from 0
+   in every new handle, and neither reads nor changes `session_rotations`. Changes made in the real profile would
+   otherwise be missing in a decoy unlocked later, whereas in a vault without another profile every unlock gives all 5.
+4. Otherwise the file is stored, **before the new PIN is compared** with the slots, with `session_rotations` increased
+   by one for a decoy or panic session and unchanged for the primary, whose own count goes up once that store
+   succeeds. A PIN that opens any slot now, the session's own included, gets `PinInUse`, after a second store. On
+   success a second store writes the new envelope and the slot with the same index, sealed again with a fresh nonce,
+   for every kind of session. The increment is never given back.
 5. The call never touches `failed_attempts` and never wipes anything. It takes at least `min_unlock_duration`.
 6. Only a successful **primary** attempt (`unlock` or `open_admin`) resets `session_rotations` to 0, in its final
    write. A decoy or panic PIN, a wrong PIN and an auto-wipe leave the value as it is. PIN changes through the admin
@@ -493,10 +496,17 @@ who already knows them can test.
 
 **What the limit does not hide.** An observer who knows this design, holds the decoy PIN and uses up the 5 changes
 can see that locking the app and unlocking with that PIN again does not restore them. That proves that it is not the
-primary PIN, because a primary unlock always restores them. It is the price of closing an unlimited oracle. At most 5 guesses are possible between two primary
-unlocks. After a panic there is no primary left to reset the count: once the 5 changes are used, no PIN can
-change any more, and the decoy and panic PINs keep unlocking. Someone who can write the file (§9) can also restore an older copy, and without a device secret can set the
-counter directly.
+primary PIN, because a primary unlock always restores them. It is the price of closing an unlimited oracle. Decoy and
+panic sessions get at most 5 guesses between two primary unlocks; a primary session gets 5 for each time the primary PIN
+is entered. After a panic there is no primary left to reset the count: once the 5 changes are used, no PIN can change
+any more, and the decoy and panic PINs keep unlocking. Someone who can write the file (§9) can also restore an older
+copy, and without a device secret can set the counter directly.
+
+Someone who can open the outer layer (it needs the device secret, if there is one) learns the same from one copy of the
+file: `session_rotations` above 0 means that a decoy or panic session tried to change its PIN. In two copies, a changed
+envelope with an unchanged count is a change by the primary or through the admin view. The count could hide this only by
+including the primary's changes, and then the decoy's user interface would show them to anyone who holds the decoy PIN.
+Whoever opens the outer layer can also guess PINs without the app and without any limit (§9).
 
 **Data keys on a PIN change.**
 

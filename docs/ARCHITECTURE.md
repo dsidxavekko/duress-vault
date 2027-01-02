@@ -11,7 +11,7 @@
 ## Components
 
 The diagrams describe **v1**. In the [v2 preview](SPEC.md#experimental-v2-profile-pin-rotation)
-four 72-byte key envelopes and a 4-byte count of session PIN changes increase the file size to 16,929 bytes. The
+four 72-byte key envelopes and a 4-byte count of PIN changes from decoy and panic sessions increase the file size to 16,929 bytes. The
 PIN-derived key unwraps a slot’s data key. A session can change its PIN, at most 5 times between two primary unlocks.
 A primary PIN change also replaces the data key. A decoy or panic session keeps it, because the directory and the panic
 slots hold it, and writes a new envelope and seals the slot of the typed PIN again, so that two copies of the file show the

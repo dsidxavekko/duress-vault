@@ -445,6 +445,7 @@ impl Vault {
                 key,
                 profile,
                 panic: None,
+                own_rotations: 0,
             },
         })
     }
@@ -493,6 +494,7 @@ impl Vault {
             key: o.key,
             profile: o.profile,
             panic: o.panic,
+            own_rotations: 0,
         }
     }
 
@@ -515,6 +517,8 @@ pub struct Session {
     profile: StoredProfile,
     /// `Some` only when a panic PIN opened this decoy session.
     panic: Option<PanicEntry>,
+    /// PIN changes this handle tried while it held the primary profile ([`Session::change_pin`]). Never stored.
+    own_rotations: u32,
 }
 
 impl Session {
@@ -592,11 +596,13 @@ impl Session {
     /// Keeping a history would put more data derived from PINs in the file and give another answer that depends on them.
     ///
     /// A PIN that already opens a slot, this session's own included, is refused with [`Error::PinInUse`], so this
-    /// call tells whether a PIN is in use. To bound that, the vault allows [`MAX_SESSION_ROTATIONS`] calls between
-    /// two unlocks of the primary profile, counted together for every session; after that the call returns
-    /// [`Error::PinChangeLimit`], the same for every kind of session, and writes nothing. A call is counted durably
-    /// before the PIN is compared and is never given back. This call neither changes the failed-attempt counter nor
-    /// wipes anything. It takes at least `min_unlock_duration`. An empty new PIN is rejected before any storage access.
+    /// call tells whether a PIN is in use. To bound that, [`MAX_SESSION_ROTATIONS`] calls are allowed; after that
+    /// the call returns [`Error::PinChangeLimit`], the same for every kind of session, and writes nothing. Decoy and
+    /// panic sessions share one count in the file, which only an unlock of the primary profile resets. A primary
+    /// session counts in this handle and leaves the stored count alone: otherwise a decoy unlocked later would have
+    /// fewer changes left than a vault without another profile gives. A call is counted before the PIN is compared, in
+    /// the file durably, and is never given back. This call neither changes the failed-attempt counter nor wipes
+    /// anything. It takes at least `min_unlock_duration`. An empty new PIN is rejected before any storage access.
     ///
     /// On the primary profile the data key is replaced too, so an older envelope cannot open data written from now
     /// on. A decoy or panic session keeps its data key and only seals the slot again, because the primary's directory
@@ -604,7 +610,8 @@ impl Session {
     /// decoy, until the PIN is changed through [`Admin::change_pin`].
     ///
     /// Limit of the deniability: an observer who knows this design, holds a decoy PIN and uses up the changes can see
-    /// that locking and unlocking with that PIN does not restore them, which suggests it is not the primary PIN.
+    /// that locking and unlocking with that PIN does not restore them, which suggests it is not the primary PIN. Someone
+    /// who can open the outer layer of the file reads the same from a stored count above zero.
     pub fn change_pin(&mut self, new_pin: &[u8]) -> Result<()> {
         check_pin(new_pin)?;
         let start = Instant::now();
@@ -651,12 +658,17 @@ impl Session {
             return Err(Error::Corrupt);
         }
         if counted {
-            if file.session_rotations >= MAX_SESSION_ROTATIONS {
+            // The primary's changes stay out of the file, where a decoy unlocked later would miss them. Every unlock of
+            // the primary resets the stored count anyway, so a count per handle allows no more guesses per unlock.
+            let primary = content.kind() == SlotKind::Primary;
+            if (if primary { self.own_rotations } else { file.session_rotations }) >= MAX_SESSION_ROTATIONS {
                 return Err(Error::PinChangeLimit);
             }
-            // Count the change durably before comparing.
-            file.session_rotations += 1;
+            // Count the change before comparing, durably if it is in the file. The primary stores here too, so that
+            // every kind of session writes as often and a refused write costs none of them a change.
+            file.session_rotations += u32::from(!primary);
             self.shared.store(&guard, &file)?;
+            self.own_rotations += u32::from(primary);
         }
         if file.any_opens(&pin) {
             if counted {
@@ -1777,9 +1789,16 @@ mod tests {
                         },
                         (3 | 4, ..) => admin = vault.open_admin(pin).ok().or(admin),
                         (5, Some(s), _) => {
+                            let own = before.read_slot(s.index as usize, &s.key);
+                            let primary = own.is_ok_and(|c| c.kind() == SlotKind::Primary);
+                            let tried = s.own_rotations;
                             if matches!(s.change_pin(pin), Ok(()) | Err(Error::PinInUse)) {
-                                prop_assert!(before.session_rotations < MAX_SESSION_ROTATIONS);
-                                session_changes = 1;
+                                if primary {
+                                    prop_assert!(tried < MAX_SESSION_ROTATIONS && s.own_rotations == tried + 1);
+                                } else {
+                                    prop_assert!(before.session_rotations < MAX_SESSION_ROTATIONS);
+                                    session_changes = 1;
+                                }
                             }
                         }
                         (6, Some(s), _) => drop(s.save(profile(&[x]))),
@@ -1798,7 +1817,7 @@ mod tests {
                     let stored = storage.snapshot().unwrap();
                     prop_assert_eq!((stored[0], stored.len()), (2, V2_FILE_LEN));
                     let after = vault.shared.load().unwrap();
-                    // Only an attempt may reset the count, and only a session's PIN change adds to it.
+                    // Only an attempt may reset the count, and only a decoy or panic session's PIN change adds to it.
                     prop_assert!(
                         after.session_rotations == before.session_rotations.wrapping_add(session_changes)
                             || (call < 5 && after.session_rotations == 0)

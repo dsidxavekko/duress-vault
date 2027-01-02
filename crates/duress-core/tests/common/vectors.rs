@@ -198,7 +198,8 @@ pub fn scenarios_v2() -> Vec<Scenario> {
             name: "03-rotated-pins",
             description: "Migrated to v2, then the real profile and the decoy each rotate their own PIN from \
                           their own session. The old PINs stop working; the panic PIN still opens the decoy \
-                          because it holds the decoy's data key, not its PIN.",
+                          because it holds the decoy's data key, not its PIN. Only the decoy's change is in the \
+                          stored count.",
             seed: [9; 32],
             device_secret: Some([0x9b; 32]),
             kdf: KDF,

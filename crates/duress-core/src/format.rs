@@ -25,8 +25,8 @@ const ROTATIONS_LEN: usize = 4;
 const V2_TRAILER_LEN: usize = SLOT_COUNT * WRAP_LEN + ROTATIONS_LEN;
 pub const V2_INNER_LEN: usize = INNER_LEN + V2_TRAILER_LEN;
 pub const V2_FILE_LEN: usize = FILE_LEN + V2_TRAILER_LEN;
-/// PIN changes that [`crate::Session::change_pin`] allows between two unlocks of the primary profile. One count for
-/// the whole vault, the same for every kind of session (SPEC §5).
+/// PIN changes that [`crate::Session::change_pin`] allows: to all decoy and panic sessions together between two unlocks
+/// of the primary profile, and to each primary session (SPEC, "Experimental v2").
 pub const MAX_SESSION_ROTATIONS: u32 = 5;
 const KEY_LEN: usize = 32;
 const SLOT_HEADER_LEN: usize = 1 + 4;
@@ -89,7 +89,7 @@ pub struct Header {
 #[derive(Clone)]
 pub struct VaultFile {
     pub wraps: Option<Vec<Vec<u8>>>,
-    /// Session PIN changes since the last primary unlock. Stored in v2 only; `0` in v1.
+    /// PIN changes from decoy and panic sessions since the last primary unlock. Stored in v2 only; `0` in v1.
     pub session_rotations: u32,
     pub header: Header,
     pub slots: Vec<Vec<u8>>,

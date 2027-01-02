@@ -440,9 +440,9 @@ impl Session {
         open(&self.inner, |s| Ok(s.upgrade_to_v2()?))
     }
 
-    /// Changes the PIN that opens this session's profile (v2 only). At most `max_session_rotations()` calls, counted
-    /// across all sessions of the vault, are accepted between two primary unlocks; later ones fail with
-    /// `PinChangeLimit`. A PIN already in use, this session's own included, fails with `PinInUse` and still counts.
+    /// Changes the PIN that opens this session's profile (v2 only). At most `max_session_rotations()` calls are accepted;
+    /// later ones fail with `PinChangeLimit`. Decoy and panic sessions share one stored count, which only a primary
+    /// unlock resets; a primary session has a count of its own, so that its changes do not show in a decoy. A PIN already in use, this session's own included, fails with `PinInUse` and still counts.
     /// The call never counts toward auto-wipe.
     pub fn change_pin(&self, new_pin: Vec<u8>) -> Result<()> {
         let new_pin = Zeroizing::new(new_pin);
@@ -657,7 +657,8 @@ pub fn vault_v2_file_len() -> u64 {
     core::V2_FILE_LEN as u64
 }
 
-/// How many `Session.change_pin` calls a v2 vault accepts between two primary unlocks.
+/// How many `Session.change_pin` calls a v2 vault accepts: from all decoy and panic sessions together between two primary
+/// unlocks, and from each primary session.
 #[uniffi::export]
 pub fn max_session_rotations() -> u32 {
     core::MAX_SESSION_ROTATIONS

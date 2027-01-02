@@ -514,7 +514,13 @@ fn v2_session_pin_changes_are_limited_until_a_primary_unlock() {
     assert!(matches!(relocked.change_pin(b"2000".to_vec()), Err(DuressError::PinChangeLimit)));
 
     // Nothing was wiped; the primary unlock resets the limit.
-    assert_eq!(secret(&v, b"482915").unwrap(), b"real");
+    // Changes in the real profile count in its own session and take none from the decoy.
+    let primary = v.unlock(b"482915".to_vec()).unwrap();
+    assert_eq!(primary.profile().unwrap().secret, b"real");
+    for _ in 0..limit {
+        assert!(matches!(primary.change_pin(b"1379".to_vec()), Err(DuressError::PinInUse)));
+    }
+    assert!(matches!(primary.change_pin(b"2000".to_vec()), Err(DuressError::PinChangeLimit)));
     let decoy = v.unlock(b"1379".to_vec()).unwrap();
     for i in 0..limit {
         decoy.change_pin(format!("200{i}").into_bytes()).unwrap();

@@ -126,7 +126,14 @@ class Bindings(unittest.TestCase):
         with self.assertRaises(d.DuressError.PinChangeLimit):
             v.unlock(b"1379").change_pin(b"2000")
 
-        self.assertEqual(bytes(v.unlock(b"482915").profile().secret), b"real")  # nothing was wiped; resets the limit
+        primary = v.unlock(b"482915")  # nothing was wiped; resets the limit
+        self.assertEqual(bytes(primary.profile().secret), b"real")
+        # Changes in the real profile count in its own session and take none from the decoy.
+        for _ in range(limit):
+            with self.assertRaises(d.DuressError.PinInUse):
+                primary.change_pin(b"1379")
+        with self.assertRaises(d.DuressError.PinChangeLimit):
+            primary.change_pin(b"2000")
         decoy = v.unlock(b"1379")
         for i in range(limit):
             decoy.change_pin(f"200{i}".encode())

@@ -97,7 +97,7 @@ struct Model {
     primary_alive: bool,
     primary_secret: Vec<u8>,
     profiles: BTreeMap<ProfileId, Entry>,
-    /// Session PIN changes since the last unlock of the primary profile.
+    /// Session PIN changes stored since the last unlock of the primary profile; its own sessions store none.
     rotations: u32,
 }
 
@@ -243,7 +243,9 @@ fn run_with(ops: Vec<Op>, v2_at_start: bool) -> std::result::Result<(), TestCase
                     prop_assert!(matches!(got, Err(Error::PinChangeLimit)));
                     continue;
                 }
-                m.rotations += 1;
+                if !opens_real {
+                    m.rotations += 1;
+                }
                 if m.pin_in_use(&new) {
                     prop_assert!(matches!(got, Err(Error::PinInUse)));
                     continue;
@@ -436,21 +438,24 @@ impl Attempts {
 
 const COUNTED_SECRET: [u8; 32] = [6; 32];
 
-/// `failed_attempts` as stored in the file, read as `docs/SPEC.md` §3 describes it and not through the library.
-fn stored_attempts(st: &MemoryStorage) -> u32 {
+/// `failed_attempts` and, on v2, `session_rotations` (0 on v1) as stored in the file, read as `docs/SPEC.md` describes
+/// them and not through the library.
+fn stored_counts(st: &MemoryStorage) -> (u32, u32) {
     let file = st.snapshot().unwrap();
     let mut key = Key::default();
     Hkdf::<Sha256>::new(Some(b"duress/v1/outer"), &COUNTED_SECRET).expand(b"outer-key", &mut key).unwrap();
     let inner = XChaCha20Poly1305::new(&key)
         .decrypt(XNonce::from_slice(&file[1..25]), Payload { msg: &file[25..], aad: &file[..1] })
         .unwrap();
-    u32::from_le_bytes(inner[16..20].try_into().unwrap())
+    let rotations = if file[0] == 2 { &inner[inner.len() - 4..] } else { &[0; 4] };
+    (u32::from_le_bytes(inner[16..20].try_into().unwrap()), u32::from_le_bytes(rotations.try_into().unwrap()))
 }
 
-/// A vault with a decoy, a panic PIN and auto-wipe armed. After every step the stored counter must equal the model's:
+/// A vault with a decoy, a panic PIN and auto-wipe armed. After every step both stored counters must equal the model's:
 /// a wrong PIN counts, only the real PIN resets the count, a decoy or panic PIN leaves it alone, and reaching the limit
 /// wipes everything. After a panic the real PIN is a wrong PIN and the decoy keeps opening. Session PIN changes (v2)
-/// share one count that only the real PIN resets; they never count as wrong PINs. So whoever holds a decoy PIN gets at
+/// from a decoy or panic session share one count that only the real PIN resets, those from the real profile are not
+/// stored, and none counts as a wrong PIN. So whoever holds a decoy PIN gets at
 /// most `max_attempts` wrong PINs and, on v2, `MAX_SESSION_ROTATIONS` answers about PINs in use, in any order.
 fn run_auto_wipe(steps: Vec<(u8, u8)>, max_attempts: u32, v2: bool) -> std::result::Result<(), TestCaseError> {
     let st = Arc::new(MemoryStorage::new());
@@ -522,7 +527,9 @@ fn run_auto_wipe(steps: Vec<(u8, u8)>, max_attempts: u32, v2: bool) -> std::resu
                     } else if m.rotations >= MAX_SESSION_ROTATIONS {
                         prop_assert!(matches!(got, Err(Error::PinChangeLimit)));
                     } else {
-                        m.rotations += 1;
+                        if opens != Opens::Real {
+                            m.rotations += 1;
+                        }
                         if m.opens(&new) != Opens::Nothing {
                             prop_assert!(matches!(got, Err(Error::PinInUse)));
                         } else {
@@ -537,7 +544,7 @@ fn run_auto_wipe(steps: Vec<(u8, u8)>, max_attempts: u32, v2: bool) -> std::resu
                 }
             }
         }
-        prop_assert_eq!(stored_attempts(&st), m.failed, "step {}: {:?}", n, m);
+        prop_assert_eq!(stored_counts(&st), (m.failed, m.rotations), "step {}: {:?}", n, m);
     }
     // Final sweep, the panic PIN last: whatever happened, the decoy opens unless auto-wipe destroyed it.
     for pin in [m.decoy.clone(), m.primary.clone(), m.panic.clone(), m.decoy.clone(), m.primary.clone()] {
@@ -547,7 +554,7 @@ fn run_auto_wipe(steps: Vec<(u8, u8)>, max_attempts: u32, v2: bool) -> std::resu
             Opens::Decoy | Opens::Panic => prop_assert_eq!(got.ok(), Some(b"DECOY".to_vec())),
             Opens::Nothing => prop_assert!(matches!(got, Err(Error::InvalidPin))),
         }
-        prop_assert_eq!(stored_attempts(&st), m.failed, "final: {:?}", m);
+        prop_assert_eq!(stored_counts(&st), (m.failed, m.rotations), "final: {:?}", m);
     }
     Ok(())
 }

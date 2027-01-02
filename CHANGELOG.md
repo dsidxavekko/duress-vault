@@ -34,12 +34,13 @@ change the format ([SPEC §10.3](docs/SPEC.md#103-format-migration)).
   `upgrade_to_v2` refreshes the migrating session's profile. `open_admin` rejects an empty PIN like `unlock`.
   `FileStorage` refuses a path without a file name and a non-regular file at the vault path (a FIFO no longer blocks
   the read).
-- v2: a session's `change_pin` is limited to 5 attempts between two primary unlocks, shared by all sessions, because
-  its `PinInUse` answer shows whether a guessed PIN is in use. Each attempt is stored before the PIN is compared and is
-  not given back; after the fifth the call returns the new error `PinChangeLimit`. Only a successful primary `unlock`
-  or `open_admin` resets the count. The call no longer counts a failed attempt and never wipes the vault, so retyping
-  your own PIN cannot destroy it. `Admin` PIN changes are not limited. Apps can read the limit with
-  `maxSessionRotations()`.
+- v2: a session's `change_pin` is limited to 5 attempts, because its `PinInUse` answer shows whether a guessed PIN is
+  in use. Decoy and panic sessions share one count between two primary unlocks; each attempt is stored before the PIN
+  is compared and is not given back. After the fifth the call returns the new error `PinChangeLimit`. Only a
+  successful primary `unlock` or `open_admin` resets the count. A primary session counts its own 5 attempts in memory:
+  in the file they would be missing in a decoy unlocked later and show that another profile exists. The call no longer
+  counts a failed attempt and never wipes the vault, so retyping your own PIN cannot destroy it. `Admin` PIN changes
+  are not limited. Apps can read the limit with `maxSessionRotations()`.
 - v2: a primary PIN change, and an admin change of a decoy or panic PIN, now replaces the slot's data key. A decoy or
   panic session's change keeps it, as does an admin change while a damaged panic slot exists.
 - v2: a decoy or panic session's PIN change now also seals the slot of that PIN again, as a primary's always did. Before,
